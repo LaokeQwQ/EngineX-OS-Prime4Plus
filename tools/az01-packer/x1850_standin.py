@@ -15,6 +15,10 @@ What the recording does not show is a player that leaves a question open. --rule
 As long as it is on it remembers a player by its place on the cable (its address), not by its id: Engine takes a new id at every start, and in #583 the channels
 lasted over a restart of the players all the same, and were lost with the mixer's.
 The player number is written about a second after the call, whatever the rule (in the recording 0.14 s after the count).
+The recording is of a first start only, with the mixer on already: it connects in the instant of the player's first announcement, takes the BeatInfo
+stream at once and asks 0.1 s later. What a real mixer does when a player goes and comes back it does not show. This one guesses: when it hears a new id
+or port it calls anew, takes the stream and asks everything again. A player that is called before it is ready sends one short message on the stream
+(stop) and no beats; this one, like the recorded mixer, never takes the stream a second time on the same call.
 
     x1850_standin.py --ip 169.254.58.19 --log <file> [--rule colours|answers|open]      in the network namespace of the mixer
 Commands, one a line on stdin: connect (the Engine Connect button is held), release, fader <channel> <0..1>, again (it hangs up and calls anew), state. Log: one JSON object a line.
@@ -85,6 +89,8 @@ class Unit:
         self.answers, self.wanted, self.sm, self.alive, self.answered_at, self.introduced = known.setdefault(ip, {}), [], None, True, None, False
         self.beat = None  # the line of BeatInfo
         self.beats = []  # [moves, tempo] of every entry of the last BeatInfo message
+        self.beat_count, self.beat_at = 0, None  # BeatInfo messages on this call, and when the last came
+        self.fresh = {}  # what the player has answered on this call alone: after it was restarted, its old answers say nothing
         self.send_lock = threading.Lock()
 
     def run(self):
@@ -142,18 +148,25 @@ class Unit:
 
     def listen(self, s):
         """BeatInfo, about 30 times a second: tempo and place in the beat, one entry for each layer. The first two are what the mixer takes for Layers A and B."""
-        places = []
+        places, seen = [], set()
         try:
             while True:
                 b = exact(s, struct.unpack(">I", exact(s, 4))[0])
+                if len(b) < 16:  # not a message of beats: a player that was asked while it started sends one first
+                    log("beatinfo short", unit=self.ip, hex=b.hex(), after=round(time.time() - self.called, 2))
+                    continue
                 kind, _at, n = struct.unpack(">IqI", b[:16])
+                if (kind, n) not in seen:
+                    seen.add((kind, n))
+                    log("beatinfo", unit=self.ip, kind=kind, decks=n, after=round(time.time() - self.called, 2))
                 if kind != 2:
                     continue
                 now = [struct.unpack(">ddd", b[16 + 24 * i:40 + 24 * i]) for i in range(n)]
                 places = (places + [[x[0] for x in now]])[-6:]  # 0.2 s
                 self.beats = [[len({p[i] for p in places if len(p) > i}) > 1, round(x[2], 1)] for i, x in enumerate(now)]
-        except (OSError, ConnectionError, struct.error):
-            pass
+                self.beat_count, self.beat_at = self.beat_count + 1, time.time()
+        except (OSError, ConnectionError, struct.error) as e:
+            log("beatinfo ended", unit=self.ip, why=repr(e)[:80], after=round(time.time() - self.called, 2))
 
     def close(self):
         self.alive = False
@@ -171,9 +184,11 @@ class Unit:
     def ask_all(self):
         try:
             time.sleep(0.09)
+            log("asking", unit=self.ip)
             for x in ASKS:
                 self.send(ASK, x)
                 time.sleep(0.05)
+            log("asked all", unit=self.ip)
             time.sleep(0.2)
             with lock:
                 self.check()
@@ -197,6 +212,7 @@ class Unit:
                 if path not in self.answers:
                     log("answer", unit=self.ip, path=path, value=value)
                 self.answers[path] = value
+                self.fresh[path] = value
                 self.check()
             elif kind == SET and rest[:4] != b"\xff\xff\xff\xff":
                 value = json.loads(rest[4:].decode("utf-16-be"))
@@ -302,7 +318,8 @@ def hear(sock):
 
 def state():
     return {"assignment": {n: owner(n) for n in assignment}, "units": {ip: {"number": numbers.get(ip), "id": uuid(u.token), "open": [x for x in ASKS if x not in u.answers],
-                                                     "answers": u.answers, "beats": u.beats, "colours": [u.answers.get(x, {}).get("color") for x in ASKS[2:4]], "asked_channels": u.wanted.count("/Mixer/NumberOfChannels")} for ip, u in units.items()}}
+                                                     "answers": u.answers, "beats": u.beats, "fresh": u.fresh, "unanswered": [x for x in ASKS if x not in u.fresh],
+                                                     "called_at": u.called, "beat_count": u.beat_count, "beat_age": None if u.beat_at is None else round(time.time() - u.beat_at, 2), "colours": [u.answers.get(x, {}).get("color") for x in ASKS[2:4]], "asked_channels": u.wanted.count("/Mixer/NumberOfChannels")} for ip, u in units.items()}}
 
 
 def main():

@@ -12,6 +12,7 @@
 #define SC_MS_DEFAULT_RATE 48000u
 #define SC_MS_RING 393216u /* 4000 ms * 96 + pitch-window headroom */
 #define SC_MS_FADE 1920u  /* 20 ms */
+#define SC_MS_FIRST 192u  /* the recording of an echo begins with a fade of so many samples: it begins in the middle of a wave, and that edge came back as a click */
 struct sc_pfx_ms {
     float *l, *r; /* SC_MS_RING samples each, one block; NULL until sc_ms_prepare. Read only while `ready` is 2 */
     unsigned pos, valid, fade;
@@ -128,8 +129,9 @@ static inline float sc_ms_shift(const struct sc_pfx_ms *s, const float *buf,
 }
 static inline float sc_ms_tap(const struct sc_pfx_ms *s, const float *buf, float delay, int mode) {
     if (mode == 4 || mode == SC_MS_LOW_CUT_ECHO) return sc_ms_read(s, buf, delay);
-    /* The pitch shifter reads up to one window ahead of `delay`, half of it on average: on the beat its middle is the echo. */
-    const float mid = s->beats ? 0.5f : 0.0f;
+    /* The pitch shifter reads up to one window ahead of `delay`, half of it on average: at a time one hears (a beat division, or PX
+     * Delay Time in ms) its middle is the echo. */
+    const float mid = s->beats || s->samples > 0.0f ? 0.5f : 0.0f;
     float w = sc_ms_window(delay, mode == 1 ? 4096.0f : 3072.0f);
     float a = sc_ms_shift(s, buf, delay + mid * w, w, s->head);
     if (mode == 1) return a;
@@ -264,6 +266,7 @@ static inline void sc_ms_mix(struct sc_pfx_ms *s, float dl, float dr, float *l, 
         fb_l = mode == 4 ? sc_ms_sat(tl * 1.35f) * feedback : sc_ms_sat(tl * feedback);
         fb_r = mode == 4 ? sc_ms_sat(tr * 1.35f) * feedback : sc_ms_sat(tr * feedback);
     }
+    if (s->valid < SC_MS_FIRST) send *= (float)(s->valid + 1u) * (1.0f / (float)(SC_MS_FIRST + 1u));
     s->l[s->pos] = sc_ms_clean(dl * send + fb_l);
     s->r[s->pos] = sc_ms_clean(dr * send + fb_r);
     if (++s->pos == SC_MS_RING) s->pos = 0;

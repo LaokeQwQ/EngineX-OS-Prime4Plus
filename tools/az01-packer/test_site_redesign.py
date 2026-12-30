@@ -14,16 +14,19 @@ LANG_DIRS = ("en", "zh-CN", "zh-TW")
 # The download names follow the release version (rootfs-overlay/etc/enginex/version.txt), so the
 # expected sets are built from it and the test stays valid for every release.
 RELEASE_VERSION = (REPO_ROOT / "rootfs-overlay/etc/enginex/version.txt").read_text(encoding="utf-8").strip()
+# The release the site links to; the files of a re-release have its number in their names, -r02 (discussion 554).
+RELEASE_TAG = re.search(r'^  const TAG = "([^"]*)";', (REPO_ROOT / "docs/site/content.js").read_text(encoding="utf-8"), re.M)[1]
+REVISION = "-r%02d" % int(RELEASE_TAG.split("-r")[1]) if "-r" in RELEASE_TAG else ""
 
 EXPECTED_INSTALLERS = {
-    f"EngineX-Installer-{RELEASE_VERSION}-windows-amd64.zip",
-    f"EngineX-Installer-{RELEASE_VERSION}-macos-arm64.zip",
-    f"EngineX-Installer-{RELEASE_VERSION}-macos-amd64.zip",
-    f"EngineX-Installer-{RELEASE_VERSION}-linux-amd64.tar.gz",
+    f"EngineX-Installer-{RELEASE_VERSION}{REVISION}-windows-amd64.zip",
+    f"EngineX-Installer-{RELEASE_VERSION}{REVISION}-macos-arm64.zip",
+    f"EngineX-Installer-{RELEASE_VERSION}{REVISION}-macos-amd64.zip",
+    f"EngineX-Installer-{RELEASE_VERSION}{REVISION}-linux-amd64.tar.gz",
 }
 
 EXPECTED_IMAGES = {
-    f"{prefix}-{RELEASE_VERSION}-EngineX-OS-{model}-Update.img"
+    f"{prefix}-{RELEASE_VERSION}-EngineX-OS-{model}{REVISION}-Update.img"
     for prefix, model in (
         ("SC5000", "Denon-SC5000-Prime-JP07"),
         ("SC5000M", "Denon-SC5000M-Prime-JP08"),
@@ -111,12 +114,12 @@ class SiteRedesignTest(unittest.TestCase):
 
     def test_all_20_download_urls_format_in_readmes_and_site(self):
         url_re = re.compile(
-            r"^https://github\.com/Cd1s/EngineX-OS/releases/(?:latest/download|download/[^/\s]+)/[A-Za-z0-9._-]+$"
+            r"^https://github\.com/Cd1s/EngineX-OS/releases/download/" + re.escape(RELEASE_TAG) + r"/[A-Za-z0-9._-]+$"
         )
         expected_all = EXPECTED_INSTALLERS | EXPECTED_IMAGES
         for name in READMES:
             text = (REPO_ROOT / name).read_text(encoding="utf-8")
-            urls = re.findall(r"https://github\.com/Cd1s/EngineX-OS/releases/latest/download/[^\s)\"']+", text)
+            urls = re.findall(r"https://github\.com/Cd1s/EngineX-OS/releases/download/[^\s)\"']+", text)
             self.assertEqual(len(urls), 20, f"{name}: expected 20 download URLs")
             for u in urls:
                 self.assertRegex(u, url_re, f"{name}: malformed download URL {u}")

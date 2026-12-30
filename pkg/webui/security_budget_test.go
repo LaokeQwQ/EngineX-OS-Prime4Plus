@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,7 +82,7 @@ func TestSecurityAuditBrowserOriginTuples(t *testing.T) {
 			r.RemoteAddr = "127.0.0.1:32100"
 		}
 		if tc.forward {
-			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8081}))
+			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(ForwardAddr))))
 		}
 		r.Header.Set("X-Forwarded-Proto", "https")
 		if got := s.matchesBrowserOrigin(r, tc.origin); got != tc.want {
@@ -93,7 +94,7 @@ func TestSecurityAuditBrowserOriginTuples(t *testing.T) {
 	r := httptest.NewRequest("POST", "/", nil)
 	r.RemoteAddr = "127.0.0.1:32100"
 	r.Host = "unregistered.example"
-	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8081}))
+	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.TCPAddrFromAddrPort(netip.MustParseAddrPort(ForwardAddr))))
 	if s.matchesBrowserOrigin(r, "http://unregistered.example") || s.matchesBrowserOrigin(r, "https://unregistered.example") {
 		t.Fatal("ambiguous named tunnel needs an explicit public URL")
 	}

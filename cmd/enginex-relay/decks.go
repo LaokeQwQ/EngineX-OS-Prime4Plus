@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -18,6 +19,22 @@ import (
 )
 
 const deckOnlineTTL = 2 * time.Minute
+
+func cleanConsoleURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Hostname() == "" {
+		return ""
+	}
+	return raw
+}
 
 type deckInfo struct {
 	ID         string    `json:"id"`                   // 唯一标识，如主机序列号/NetworkId 或 IP
@@ -57,7 +74,7 @@ func (d deckInfo) view(now time.Time) deckView {
 		Version:    d.Version,
 		Role:       d.Role,
 		LANIP:      d.LANIP,
-		ConsoleURL: d.ConsoleURL,
+		ConsoleURL: cleanConsoleURL(d.ConsoleURL),
 		LoggedIn:   loggedIn,
 		LastSeen:   d.LastSeen,
 		Online:     !d.LastSeen.IsZero() && now.Sub(d.LastSeen) < deckOnlineTTL,
@@ -196,7 +213,8 @@ func (ds *deckStore) upsert(in deckInfo) deckInfo {
 	in.Model = strings.TrimSpace(in.Model)
 	in.Version = strings.TrimSpace(in.Version)
 	in.Name = strings.TrimSpace(in.Name)
-	in.ConsoleURL = strings.TrimSpace(in.ConsoleURL)
+	rawConsoleURL := strings.TrimSpace(in.ConsoleURL)
+	in.ConsoleURL = cleanConsoleURL(rawConsoleURL)
 	in.AccessCode = strings.TrimSpace(in.AccessCode)
 
 	if in.ID == "" {
@@ -237,11 +255,11 @@ func (ds *deckStore) upsert(in deckInfo) deckInfo {
 	code := cmp.Or(in.AccessCode, old.AccessCode)
 
 	consoleURL := in.ConsoleURL
-	if consoleURL == "" {
+	if rawConsoleURL == "" {
 		if lanIP != "" {
-			consoleURL = "http://" + lanIP + ":8080"
+			consoleURL = cleanConsoleURL("http://" + lanIP + ":8080")
 		} else {
-			consoleURL = old.ConsoleURL
+			consoleURL = cleanConsoleURL(old.ConsoleURL)
 		}
 	}
 

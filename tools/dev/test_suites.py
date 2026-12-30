@@ -109,6 +109,13 @@ class CoverageTest(unittest.TestCase):
         workflow = (REPO / ".github/workflows/tests-arm.yml").read_text(encoding="utf-8")
         self.assertIn('{print "=" $2}', workflow)
 
+    def test_a_choice_that_names_nothing_is_no_result_here_either(self):
+        """--local said "0 units ... nothing new failed" with exit code 0, which read like a pass: the names had been given without their kind."""
+        r = subprocess.run([sys.executable, str(REPO / "tools/dev/suites.py"), "--local", "--no-queue", "--no-base", "--only", "az04-hook"],
+                           capture_output=True, text=True, timeout=110)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("nothing is called az04-hook", r.stderr)
+
     def test_a_short_go_package_can_be_asked_for_by_name(self):
         chosen = suites.choose(self.units, mock.Mock(only="go:internal/redirect,sh:tests/test_rkb_switch"))
         self.assertEqual([(u["id"].split("#")[0], u.get("only")) for u in chosen],
@@ -426,6 +433,28 @@ class GoUnitTest(unittest.TestCase):
             self.assertEqual((one["ran"], one["failed"]), (["one/x TestA"], []))
             self.assertEqual(list((Path(tmp) / "work/bin").iterdir()), [])
 
+    def test_a_package_in_a_module_of_its_own(self):
+        """A Mod of a community author brings its own go.mod (docs/mods/src/track-tags/src): it is built there, also a package below it, next to the tree's own."""
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            tree = Path(tmp) / "tree"
+            files = {"go.mod": "module example.com/a/b\n\ngo 1.24\n",
+                     "tools/dev/c-tests.txt": "",
+                     "one/x/x_test.go": 'package x\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+                     "mods/tags/src/go.mod": "module some-tags\n\ngo 1.24\n",
+                     "mods/tags/src/main.go": 'package main\nimport "some-tags/web"\nfunc main() { web.Run() }\n',
+                     "mods/tags/src/main_test.go": 'package main\nimport "testing"\nfunc TestE(t *testing.T) { main() }\n',
+                     "mods/tags/src/web/web.go": "package web\nfunc Run() {}\n",
+                     "mods/tags/src/web/web_test.go": 'package web\nimport "testing"\nfunc TestF(t *testing.T) { t.Error("no") }\n'}
+            for name, text in files.items():
+                (tree / name).parent.mkdir(parents=True, exist_ok=True)
+                (tree / name).write_text(text)
+            subprocess.run(["git", "init", "-q", str(tree)], check=True)
+            runner = suites.Runner({"head": tree}, Path(tmp) / "work")
+            unit = next(u for u in runner.units.values() if u["kind"] == "gotest")
+            r = runner.run(dict(id=unit["id"], key="k"))
+            self.assertEqual(sorted(r["ran"]), ["mods/tags/src TestE", "mods/tags/src/web TestF", "one/x TestA"], r)
+            self.assertEqual((r["passed"], [t for t, _ in r["failed"]]), (2, ["mods/tags/src/web TestF"]), r)
+
 
 class GoEventsTest(unittest.TestCase):
     """What test2json prints, turned into rows."""
@@ -462,6 +491,16 @@ class GoEventsTest(unittest.TestCase):
                         {"Action": "fail", "Package": self.P, "Test": "TestA", "Elapsed": 1},
                         {"Action": "fail", "Package": self.P})
         self.assertEqual(r["failed"], [["pkg/x TestA", "x_test.go:1: no\n"]])
+
+    def test_the_words_of_a_test_come_before_a_long_log(self):
+        loud = {"Package": self.P, "Test": "TestLoud"}
+        noise = [dict(loud, Action="output", Output=f"2026/12/26 19:32:37 line {i} of the program's log\n") for i in range(200)]
+        r = self.events(dict(loud, Action="run"), {"Action": "output", "Package": self.P, "Test": "TestLoud/one", "Output": "    loud_test.go:12: three are missing\n"},
+                        *noise, dict(loud, Action="fail", Elapsed=1), {"Action": "fail", "Package": self.P})
+        [[name, text]] = r["failed"]
+        self.assertTrue(text.startswith("    loud_test.go:12: three are missing\n[...]\n"), text[:200])
+        self.assertIn("line 199 of", text)
+        self.assertLessEqual(len(text), 2600)
 
     def test_a_skip_gives_its_reason(self):
         r = self.events({"Action": "output", "Package": self.P, "Test": "TestA", "Output": "    x_test.go:9: needs root\n"},

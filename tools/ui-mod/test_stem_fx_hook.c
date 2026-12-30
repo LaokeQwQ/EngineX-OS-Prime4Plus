@@ -56,6 +56,8 @@ static int stems_read(void *self, float *const *ch, uint32_t channels, int64_t a
 static _Alignas(4096) void *stems_vtable[1024] = {[2] = (void *)stems_read};
 enum { MIX = 1024 }; /* the most frames Engine mixes at once */
 
+static double reverse_pivot;
+static double reverse_track_place(const void *spot, double at) { (void)spot; return 2.0 * reverse_pivot - at; }
 static _Alignas(8) unsigned char sas[4][1024], deck[4][0x2000], qobj[4][16], playback[4][64], pads[4][64], cb[16];
 static uint32_t parts_on[4];  /* StemsPadController's four booleans */
 static float gain[4][4];      /* where each part's ramp is */
@@ -86,9 +88,12 @@ static int plain_mix(unsigned d) { /* every part is on: Engine plays the track i
     PUT(sas[d], build->ls_sas_active_src_off, uint32_t, !all);
     return all;
 }
+static void fx_pad(unsigned d, unsigned k);
+static int press_inside; /* set: the FX pad comes while Engine reads the next block, and the other sound device has counted one of its own just before */
 static int engine_read(void *self, float *const *ch, uint32_t channels, int64_t start, uint32_t n) {
     unsigned d = (unsigned)(((unsigned char *)self - sas[0]) / sizeof sas[0]);
     (void)channels;
+    if (press_inside) { press_inside = 0; sfx_ticks++; fx_pad(d, VOCAL); }
     static float in[8][MIX];
     int64_t pos = start - track_at;
     if (plain_mix(d)) {
@@ -214,6 +219,11 @@ static void engine_starts(void) {
     memset(ls_singles, 0, sizeof ls_singles);
     memset(licensed, 0, sizeof licensed);
     for (unsigned d = 0; d < 4; d++) {
+        /* test_watch leaves a native Stems load pending. A fresh Engine has
+         * neither an active nor a pending one; otherwise ls_hold correctly
+         * refuses Live Stems for every subsequent session on that deck. */
+        PUT(sas[d], build->ls_sas_active_src_off, uint32_t, 0);
+        PUT(sas[d], build->ls_sas_pending_src_off, uint32_t, 0);
         PUT(sas[d], build->ls_sas_playback_state_off, void *, playback[d]);
         PUT(playback[d], build->ls_sas_direction_off, uint32_t, 0);
         tempos[d].vtable = (void *)tempo_vtable;
@@ -333,6 +343,7 @@ static float match(unsigned k, uint32_t from, uint32_t n, int64_t first, float *
 enum { P = 50 * READ }; /* and where in it the pad is pressed */
 static unsigned the_part = VOCAL;
 static void s_press(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, the_part); play(d, s, 14 * BEAT, READ); }
+static void s_press_inside(unsigned d, struct song *s) { play(d, s, P, READ); press_inside = 1; play(d, s, 3 * BEAT, READ); }
 static void s_plain(unsigned d, struct song *s) { play(d, s, P, READ); press(d, the_part, 0); play(d, s, 3 * BEAT, READ); press(d, the_part, 0); play(d, s, BEAT, READ); }
 static void s_back(unsigned d, struct song *s) { play(d, s, P, READ); fx_pad(d, 0); play(d, s, 40 * READ, READ); fx_pad(d, 0); play(d, s, BEAT, READ); press(d, BASS, 0); play(d, s, BEAT, READ); }
 static void s_back_plain_pad(unsigned d, struct song *s) { play(d, s, P, READ); press(d, DRUMS, 0); fx_pad(d, 0); play(d, s, 40 * READ, READ); press(d, 0, 0); play(d, s, BEAT, READ); }
@@ -404,14 +415,14 @@ static void test_press(void) {
         float g = match(the_part, P + 1000, BEAT - 1000, AT - BEAT, &rest);
         CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "part %u: first repeat %.4f of the part one beat ago, %.4f left over", the_part, g, rest);
         double before = 0;
-        for (int b = 0; b < 12; b++) {
+        for (int b = 0; b < (int)SC_SFX_PASSES; b++) {
             double e = 0;
             for (uint32_t i = P + b * BEAT + 1000; i < (uint32_t)P + (b + 1) * BEAT - 1000; i++) e += added(i) * added(i);
             e = sqrt(e / (BEAT - 2000));
             CHECK(e > 0 && (!b || e < 0.62 * before), "part %u: repeat %d is not quieter (%.6f after %.6f)", the_part, b, e, before);
             before = e;
         }
-        CHECK(same(P + 12 * BEAT, heard.n), "part %u: something rings after 12 beats", the_part);
+        CHECK(same(P + SC_SFX_PASSES * BEAT, heard.n), "part %u: something rings after ten beats", the_part);
         /* The three others: with the part itself silent there is nothing to repeat, and not one bit may differ. */
         only(-1); loud[the_part] = 0;
         both(s_press);
@@ -429,7 +440,10 @@ static void test_press(void) {
         only(-1);
     }
     the_part = VOCAL;
-    puts("press: 12 repeats one beat apart, the others bit for bit the same, no step at the edges");
+    both(s_press_inside);
+    float g = match(VOCAL, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+    CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "a press while the deck reads a block, after another block was counted: first repeat %.4f, %.4f left over", g, rest);
+    puts("press: ten repeats one beat apart, the others bit for bit the same, no step at the edges");
 }
 
 /* One repeat is one beat of the track, counted at the track's own sample rate, whatever the sound card runs at. */
@@ -467,7 +481,7 @@ static void test_ends(void) {
     both(s_load_same);
     CHECK(most(P, Q) > 0.05f && same(Q + (single ? 2 * SFX_SINGLE : 0), heard.n), "a new track at the address of the last one starts with an old echo");
     both(s_load_elsewhere);
-    CHECK(most(Q, Q + 1000) > 0.05f && most(P + 10 * BEAT, P + 11 * BEAT) > 0, "a load on another deck ends the echo");
+    CHECK(most(Q, Q + 1000) > 0.05f && most(P + (SC_SFX_PASSES - 1) * BEAT, P + SC_SFX_PASSES * BEAT) > 0, "a load on another deck ends the echo");
     both(s_load_without);
     CHECK(most(P, Q) > 0.05f && same(Q + (single ? 2 * SFX_SINGLE : 0), heard.n), "a new track without Stems starts with an old echo");
     /* the deck still played the old track when the load began: none of that is on the tape of the new one */
@@ -523,7 +537,7 @@ static void test_place(void) {
     both(s_backwards);
     CHECK(isfinite(most(0, heard.n)) && most(0, heard.n) < 1.0f, "a deck that ran backwards");
     both(s_two);
-    CHECK(same(P + 30 * READ + 12 * BEAT, heard.n) && most(P + 12 * BEAT, P + 30 * READ + 12 * BEAT) > 0, "two parts out: each has its own 12 beats");
+    CHECK(same(P + 30 * READ + SC_SFX_PASSES * BEAT, heard.n) && most(P + SC_SFX_PASSES * BEAT, P + 30 * READ + SC_SFX_PASSES * BEAT) > 0, "two parts out: each has its own ten beats");
     /* a track that does not start at the deck's zero, and Stems that start somewhere else in their file */
     track_at = 5000;
     stems_at = 0;
@@ -556,8 +570,8 @@ static void test_place(void) {
                   c[i].name, b, k.low, k.high, want, k.beside);
             printf("  %s, repeat %d: level %.3f to %.3f, %+.1f ms\n", c[i].name, b, k.low, k.high, k.beside / 48.0);
         }
-        CHECK(same(pressed_at + 12 * BEAT + Q + 280 * 13, heard.n), "%s: it rings on after 12 beats of what is heard", c[i].name);
-        CHECK(most(pressed_at + 11 * BEAT, pressed_at + 12 * BEAT - 4000) > 0, "%s: it is over too soon", c[i].name);
+        CHECK(same(pressed_at + SC_SFX_PASSES * BEAT + Q + 280 * 13, heard.n), "%s: it rings on after ten beats of what is heard", c[i].name);
+        CHECK(most(pressed_at + (SC_SFX_PASSES - 1) * BEAT, pressed_at + SC_SFX_PASSES * BEAT - 4000) > 0, "%s: it is over too soon", c[i].name);
     }
     ahead = 0;
     make_track();
@@ -595,8 +609,8 @@ static void test_without_key_lock(void) {
             const double g = xy / yy, rest = sqrt(fmax(0, xx - g * xy) / xx), want = SC_SFX_FIRST * pow(SC_SFX_FEEDBACK, b);
             CHECK(g > 0.93 * want && g < 1.01 * want && rest < (b ? 0.2 : 0.01), "speed %.3f, repeat %d: level %.3f (not %.3f), %.3f left over", single, b + 1, g, want, rest);
         }
-        const uint32_t end = P + (uint32_t)(12 * BEAT / single) + 200;
-        CHECK(most(end - (uint32_t)(5000 / single), end - 600) > 0 && same(end, heard.n), "speed %.3f: not over after 12 beats of the track", single);
+        const uint32_t end = P + (uint32_t)(SC_SFX_PASSES * BEAT / single) + 200;
+        CHECK(most(end - (uint32_t)(5000 / single), end - 600) > 0 && same(end, heard.n), "speed %.3f: not over after ten beats of the track", single);
         const float own = jump_in(P + 2000, P + 9000);
         CHECK(jump_in(P - 10, P + 2000) <= own * 1.05f && jump_in(P + 9000, heard.n) <= own * 1.05f, "speed %.3f: a step", single);
     }
@@ -717,7 +731,7 @@ static void test_knobs(void) {
             if (!(turned >> k & 1u)) { CHECK(same(0, heard.n), "%s knob: part %u changed", c[i].name, k); continue; }
             g = match(k, Q + 1000, BEAT - 1000, AT - BEAT, &rest);
             CHECK(fabsf(g - SC_SFX_FIRST) < (single ? 0.02f : 0.002f) && rest < (single ? 0.03f : 0.002f), "%s knob, part %u: the first repeat has %.4f of the part, as a pad's has %.2f; %.4f left over", c[i].name, k, g, SC_SFX_FIRST, rest);
-            CHECK(most(Q + 11 * BEAT, Q + 12 * BEAT - 600) > 0 && same(Q + 12 * BEAT + F, heard.n), "%s knob, part %u: not over after 12 beats", c[i].name, k);
+            CHECK(most(Q + (SC_SFX_PASSES - 1) * BEAT, Q + SC_SFX_PASSES * BEAT - 600) > 0 && same(Q + SC_SFX_PASSES * BEAT + F, heard.n), "%s knob, part %u: not over after ten beats", c[i].name, k);
         }
     }
     only(-1);
@@ -791,7 +805,7 @@ static void test_never(void) {
         const float g = match(VOCAL, P + b * BEAT + 1000, BEAT - 1000, AT - (b + 1) * BEAT, &rest), want = b ? SC_SFX_FIRST * SC_SFX_FEEDBACK : SC_SFX_FIRST;
         CHECK(g < want * 1.01f && g > want * 0.95f && rest < (b ? 0.2f : 0.002f), "Stems that go away while it rings: repeat %d %.4f, %.4f left over", b + 1, g, rest);
     }
-    CHECK(same(P + 12 * BEAT, heard.n), "Stems that go away while it rings: not over after 12 beats");
+    CHECK(same(P + SC_SFX_PASSES * BEAT, heard.n), "Stems that go away while it rings: not over after ten beats");
     both(s_hole); /* two blocks that were not in memory: a gap in the echo, not a click */
     const uint32_t gap = P + BEAT - 20 * READ;
     CHECK(most(gap + 10, gap + 2 * READ - 10) == 0 && most(gap - READ, gap - 100) > 0.05f && most(gap + 2 * READ + 100, gap + 4 * READ) > 0.05f, "a hole in the Stems: something else is repeated");
@@ -974,7 +988,7 @@ static void test_arrow(void) {
     float far = 0;
     for (uint32_t i = 0; i < 2 * n; i++) far = fmaxf(far, fabsf(heard.x[i] - three[i]));
     CHECK(heard.n == n && far < 3e-6f, "Shift + left%s is not the three FX pads: %.6f beside them", how, far);
-    CHECK(same(0, P) && most(P + 1000, P + BEAT) > 0.1f && same(P + (uint32_t)(12 * BEAT / (single ? single : 1)) + 200, heard.n), "Shift + left%s: before the press, or after 12 beats", how);
+    CHECK(same(0, P) && most(P + 1000, P + BEAT) > 0.1f && same(P + (uint32_t)(SC_SFX_PASSES * BEAT / (single ? single : 1)) + 200, heard.n), "Shift + left%s: before the press, or after ten beats", how);
     for (unsigned k = 0; k < 4 && !single; k++) { /* what is repeated: each of the three, and never the vocal */
         only((int)k);
         both(s_arrow);
@@ -1154,10 +1168,22 @@ static void test_ahead(void) {
         press(1, VOCAL, 0); main_thread();
         press(1, BASS, 0); main_thread();
         play(1, &s, 40 * READ, READ); /* every part is in again */
+        reverse_pivot = (double)(lock ? line[1] : head[1]) - 7000;
+        PUT(playback[1], SPOT_FN, uintptr_t, (uintptr_t)reverse_track_place);
         PUT(playback[1], build->ls_sas_direction_off, uint32_t, 1);
-        play(1, &s, READ, READ);
+        play(1, &s, READ, READ); // raw deck positions rise while the track position moves back
+        const int32_t raw_back = ls_hook_decks[1].place;
+        double turned_back = 0;
+        CHECK(ls_turned(sas[1], raw_back, &turned_back) && turned_back != raw_back, "reverse fixture does not turn the deck position%s", how);
         press(1, MELODY, 0); main_thread();
-        CHECK(kept.n == 3 && kept.place == (lock ? line[1] - READ : head[1]) - 48000, "backwards: place %d%s", kept.place, how);
+        const int32_t want_back = (int32_t)turned_back - 48000;
+        CHECK(kept.n == 3 && kept.place == want_back, "backwards prefetch: raw %d, got %d, want %d%s", raw_back, kept.place, want_back, how);
+        stems_next[1].asked = 0;
+        stems_ask(1, sas[1], 48000, 4096);
+        CHECK(kept.n == 4 && kept.place == want_back, "backwards pending prefetch: got %d, want %d%s", kept.place, want_back, how);
+        stems_ask(1, sas[1], 48000, 4096);
+        CHECK(kept.n == 4, "still approaching the backwards prefetch%s", how);
+        PUT(playback[1], SPOT_FN, uintptr_t, 0);
         PUT(playback[1], build->ls_sas_direction_off, uint32_t, 0);
         press(1, MELODY, 0); main_thread();
         play(1, &s, 40 * READ, READ);
@@ -1300,12 +1326,241 @@ static void test_watch(void) {
     puts("the log line");
 }
 
+/* The source is the synthetic four-part signal above. Publish the same
+ * commands as the control reader, without touching the device's /run file. */
+static void roll_cmd(unsigned d, unsigned k, uint32_t serial, uint32_t div, uint32_t first) {
+    if (hooked)
+        sc_roll_publish(2 * d + k / 2, sc_roll_control.generation, (struct sc_roll_command){serial, div, first});
+}
+
+enum { ROLL_V = 1, ROLL_D = 2, ROLL_HOLD = 6 * BEAT };
+static uint32_t roll_serial, roll_anchor, roll_divisor[2];
+static unsigned roll_mask;
+static int roll_shift, roll_live;
+static float roll_gain;
+
+static void s_roll(unsigned d, struct song *s) {
+    if (roll_live) live_deck(d);
+    if (roll_gain != 1.0f) {
+        PUT(sas[d], build->ls_sas_gain_off[VOCAL], float, roll_gain);
+        gain[d][VOCAL] = roll_gain;
+    }
+    play(d, s, P, READ);
+    if (hooked && roll_live)
+        CHECK(sfx_decks[d].id == live && sfx_decks[d].track, "no Live Stems at the Roll input, speed %.3f", single);
+    roll_anchor = (uint32_t)((int64_t)at_now[d] - track_at + roll_shift);
+    const uint32_t first = roll_shift ? roll_anchor : UINT32_MAX;
+    const uint32_t serial = ++roll_serial;
+    for (unsigned i = 0; i < 2; i++)
+        if (roll_mask & (1u << i)) roll_cmd(d, 2 * i, serial, roll_divisor[i], first);
+    play(d, s, ROLL_HOLD, READ);
+    CHECK(parts_on[d] == 0x01010101 && target(d, VOCAL) == roll_gain && target(d, DRUMS) == 1.0f,
+          "Roll rewrote the part switches or levels");
+    for (unsigned i = 0; i < 2; i++) roll_cmd(d, 2 * i, serial, 0, 0);
+    play(d, s, BEAT, READ);
+}
+
+/* Compare the entire stereo mix to the sum of independently looped stems,
+ * excluding only the deliberately crossfaded edges. This catches a whole-
+ * deck loop, a double mix, an incorrect phase, decay, or a leaked mute. */
+static void check_roll(unsigned mask, int shift, int shared, float gain_v) {
+    const uint32_t stop = P + ROLL_HOLD;
+    roll_mask = mask;
+    roll_shift = shift;
+    roll_live = shared;
+    roll_gain = gain_v;
+    sfx_decks[1].single = 0;
+    both(s_roll);
+    if (!shared) CHECK(!stems_a.back, "Roll sent the Stems reader back %d times", stems_a.back);
+    const uint32_t release = stop + (ahead ? 8000 : 512);
+    CHECK(same(release, heard.n), "Roll left something behind when released");
+    CHECK(same(0, P), "Roll changed the mix before the press");
+    CHECK(most(P, stop) > 0.05f, "no Roll on parts %u, shift %d, speed %.3f", mask, shift, single);
+    float error = 0.0f;
+    unsigned compared = 0;
+    for (uint32_t i = P + (ahead ? 8000 : 256); i < stop; i++) {
+        const int64_t at = heard.pos[i] - track_at;
+        const float t = single ? (float)(heard.at[i] - floor(heard.at[i])) : 0.0f;
+        float want[2] = {0};
+        int edge = 0;
+        for (unsigned v = 0; v < 2; v++) {
+            if (!(mask & (1u << v))) continue;
+            const unsigned k = 2 * v;
+            const int64_t period = BEAT / roll_divisor[v], age = at - roll_anchor;
+            if (age < period - 1) continue; /* the first pass must be dry */
+            const int64_t j = age % period;
+            if (age < period + SC_ROLL_FADE + 2 || period - j <= SC_ROLL_FADE + 2) { edge = 1; break; }
+            for (unsigned c = 0; c < 2; c++) {
+                const float a = part(k, c, roll_anchor + j) - part(k, c, at);
+                const float b = part(k, c, roll_anchor + j + 1) - part(k, c, at + 1);
+                want[c] += (k == VOCAL ? gain_v : 1.0f) * (a + (b - a) * t);
+            }
+        }
+        if (edge) continue;
+        for (unsigned c = 0; c < 2; c++) {
+            const float e = heard.x[2 * i + c] - stock.x[2 * i + c] - want[c];
+            error = !isfinite(e) ? 1000.0f : fmaxf(error, fabsf(e));
+        }
+        compared++;
+    }
+    CHECK(compared > ROLL_HOLD / 2 && error < (shared ? 0.00012f : 0.000003f),
+          "parts %u, shift %d, speed %.3f, live %d: %u frames, error %.7f", mask, shift, single, shared, compared, error);
+}
+
+static uint32_t unavailable_frame(double at, void *self, uint32_t channels, float *out) {
+    (void)at; (void)self; (void)channels; (void)out;
+    return 0;
+}
+
+enum roll_loss { R_TIMEOUT, R_SEEK, R_TRACK, R_RATE, R_BPM, R_NO_STEMS, R_HOLE, R_REVERSE, R_MUTE, R_PAUSE, R_MISSED, R_EXPIRY };
+static enum roll_loss roll_loss;
+static int roll_slow;
+static void s_roll_loss(unsigned d, struct song *s) {
+    play(d, s, P, READ);
+    const uint32_t serial = ++roll_serial;
+    roll_cmd(d, DRUMS, serial, 16, UINT32_MAX);
+    play(d, s, BEAT, READ);
+    switch (roll_loss) {
+    case R_TIMEOUT: roll_cmd(d, DRUMS, 0, 0, 0); break;
+    case R_SEEK: go(d, head[d] + BEAT); break;
+    case R_TRACK: load(d, 0); break; /* even a new track at the same addresses */
+    case R_RATE: track_a.rate = 0; break;
+    case R_BPM: tempos[d].own = 0; break;
+    case R_NO_STEMS: give(&stems_a, NULL); break;
+    case R_HOLE: stems_a.refuse = 1; break;
+    case R_REVERSE: PUT(playback[d], build->ls_sas_direction_off, uint32_t, 1); break;
+    case R_MUTE: press(d, DRUMS, 0); break;
+    case R_PAUSE: sfx_ticks += SFX_STOOD_STILL + 1; break;
+    case R_MISSED:
+        if (hooked) {
+            float out[2] = {0.125f, -0.25f};
+            ls_single_original = unavailable_frame;
+            CHECK(!hook_ls_single(at_now[d], sas[d], 2, out) && out[0] == 0.125f && out[1] == -0.25f,
+                  "Roll changed a failed read");
+            ls_single_original = engine_single;
+        }
+        break;
+    case R_EXPIRY: stem_roll_settings(0); break;
+    }
+    if (roll_slow) single = 0.0005; /* less than one frame of the cached 64 */
+    play(d, s, 3 * READ, READ);
+    if (roll_slow) single = 1.0;
+    track_a.rate = song_rate;
+    tempos[d].own = 120.0;
+    stems_a.refuse = 0;
+    PUT(playback[d], build->ls_sas_direction_off, uint32_t, 0);
+    if (roll_loss == R_NO_STEMS) give(&stems_a, &sources[0][1]);
+    if (roll_loss == R_MUTE) press(d, DRUMS, 0);
+    if (roll_loss == R_EXPIRY) stem_roll_settings(1);
+    roll_cmd(d, DRUMS, serial, 16, UINT32_MAX); /* stale keep must not revive */
+    play(d, s, BEAT, READ);
+    roll_cmd(d, DRUMS, ++roll_serial, 16, UINT32_MAX); /* a new press must work */
+    play(d, s, BEAT, READ);
+    roll_cmd(d, DRUMS, roll_serial, 0, 0);
+    play(d, s, READ, READ);
+}
+
+static void s_roll_cancel(unsigned d, struct song *s) {
+    play(d, s, P, READ);
+    const uint32_t serial = ++roll_serial;
+    roll_cmd(d, VOCAL, serial, 4, AT + P + 4 * BEAT);
+    play(d, s, 2 * BEAT, READ);
+    if (hooked) CHECK(sfx_decks[d].roll->voice[0].period == BEAT / 4, "a four-beat wait was rejected");
+    roll_cmd(d, VOCAL, serial, 0, 0);
+    play(d, s, 4 * BEAT, READ);
+}
+
+static void s_roll_echo(unsigned d, struct song *s) {
+    play(d, s, P, READ);
+    fx_pad(d, BASS);
+    roll_cmd(d, DRUMS, ++roll_serial, 16, UINT32_MAX);
+    play(d, s, 3 * BEAT, READ);
+    roll_cmd(d, DRUMS, roll_serial, 0, 0);
+    play(d, s, BEAT, READ);
+}
+
+static void test_roll(void) {
+    static const struct sc_roll_slot empty[SC_ROLL_SLOTS];
+    sc_roll_control.feed = empty;
+    CHECK(!sfx_roll_banks && !sc_roll_ready(), "Roll allocated before any custom pad was assigned");
+    dsp_originals[DSP_MASTER] = NULL;
+    stem_roll_settings(1);
+    CHECK(!sc_roll_ready() && !sfx_roll_banks, "Roll has no release watchdog without DSP master");
+    dsp_originals[DSP_MASTER] = (void *)keep;
+    stem_roll_settings(1);
+    assert(sc_roll_ready() && sfx_roll_banks);
+    CHECK(sc_roll_period(120.0, 44100.0, 8) == 2756 && sc_roll_period(50.0, 48000.0, 1) == 57600 &&
+          sc_roll_period(60.0, 96000.0, 1) == 96000 && !sc_roll_period(50.0, 96000.0, 1) &&
+          !sc_roll_period(120.0, 48000.0, 3), "Roll folded the beat or chose an invalid duration");
+    only(-1);
+    roll_divisor[0] = 1;
+    roll_divisor[1] = 32;
+    check_roll(ROLL_V, 0, 0, 1.0f);
+    check_roll(ROLL_D, 0, 0, 1.0f);
+    roll_divisor[0] = 4;
+    roll_divisor[1] = 16;
+    track_at = 5000;
+    check_roll(ROLL_V | ROLL_D, 777, 0, 0.625f);
+    track_at = 0;
+    check_roll(ROLL_V | ROLL_D, -11021, 0, 1.0f);
+    ahead = 1;
+    check_roll(ROLL_V | ROLL_D, -1371, 0, 1.0f);
+    ahead = 0;
+    both(s_roll_cancel);
+    CHECK(same(0, heard.n), "a pad released before its grid point still rolled");
+    live_make(4);
+    check_roll(ROLL_V | ROLL_D, 1700, 1, 1.0f);
+    single = 48000.0 / 44100.0;
+    check_roll(ROLL_V | ROLL_D, 1193, 0, 1.0f);
+    check_roll(ROLL_V | ROLL_D, -3871, 1, 1.0f);
+    single = 0;
+    for (int way = 0; way < 2; way++) {
+        single = way ? 1.0 : 0;
+        for (roll_loss = R_TIMEOUT; roll_loss <= R_EXPIRY; roll_loss++) {
+            sfx_decks[1].single = 0;
+            if (roll_loss == R_MISSED && !way) continue;
+            if (roll_loss == R_MUTE) only(DRUMS);
+            both(s_roll_loss);
+            const uint32_t lost = P + BEAT, next = lost + 3 * READ + BEAT;
+            if (roll_loss == R_MUTE && !way) {
+                const float edge = fabsf(heard.x[2 * lost] - heard.x[2 * lost - 2]);
+                CHECK(edge < 0.122f, "Roll mute edge %.6f, the source moves at most 0.11 per frame", edge);
+            }
+            only(-1);
+            CHECK(most(P + BEAT / 2, lost) > 0.04f && same(lost + 3 * READ + 512, next) &&
+                  most(next + BEAT / 2, next + BEAT) > 0.04f && same(heard.n - 128, heard.n),
+                  "Roll invalidation %d, single %d: stale audio or fresh press ignored", roll_loss, way);
+        }
+    }
+    roll_slow = 1;
+    for (roll_loss = R_TIMEOUT; roll_loss <= R_EXPIRY; roll_loss++) {
+        if (roll_loss != R_TIMEOUT && roll_loss != R_MUTE && roll_loss != R_MISSED && roll_loss != R_EXPIRY) continue;
+        sfx_decks[1].single = 0;
+        both(s_roll_loss);
+        const uint32_t lost = P + BEAT;
+        CHECK(most(P + BEAT / 2, lost) > 0.04f && same(lost + 128, lost + 3 * READ),
+              "Roll invalidation %d waited for a new source block while scratching", roll_loss);
+    }
+    roll_slow = 0;
+    single = 0;
+    only(BASS); /* a simultaneous Drum Roll must not touch the bass echo */
+    both(s_roll_echo);
+    float rest;
+    const float g = match(BASS, P + 1000, BEAT - 1000, AT - BEAT, &rest);
+    CHECK(fabsf(g - SC_SFX_FIRST) < 0.002f && rest < 0.002f, "Roll changed another part's Echo");
+    only(-1);
+    stem_roll_settings(0);
+    puts("Roll: Vocal, Drums, both, release, grid, latency, Live Stems, pitch, lost context and Echo");
+}
+
 static void test_settings(void) {
     static char path[] = "/tmp/enginex-test-stemfx-conf", code[] = "/tmp/enginex-test-stemfx-board";
     FILE *b = fopen(code, "w");
     assert(b && fputs("JC11\n", b) >= 0 && !fclose(b));
     product_code_path = code;
-    const struct { const char *text; int on; } want[] = {{"stems_fx=0\n", 0}, {"stems_eq_mode=1\n", 0}, {"stems_fx=1\n", 1}, {"master_limiter=1\n", 0}, {"stems_fx=1\nauto_gain=1\n", 1}};
+    const struct { const char *text; int on; } want[] = {{"stems_fx=0\n", 0}, {"stems_eq_mode=1\n", 0}, {"stems_fx=1\n", 1}, {"master_limiter=1\n", 0},
+        {"custom_pads=VOCAL_ROLL_4\nstems_fx=0\n", 0}, {"custom_pads=VOCAL_ROLL_8\nstems_fx=1\n", 1},
+        {"stems_fx=1\ncustom_pads=DRUM_ROLL_32\n", 1}, {"stems_fx=1\nauto_gain=1\n", 1}};
     for (unsigned i = 0; i < sizeof want / sizeof *want; i++) {
         FILE *f = fopen(path, "w");
         assert(f && fputs(want[i].text, f) >= 0 && !fclose(f));
@@ -1313,6 +1568,7 @@ static void test_settings(void) {
         assert(!utimensat(AT_FDCWD, path, t, 0));
         four_deck_settings = path;
         lim_poll_once();
+        CHECK(sc_roll_ready() == (want[i].on && strstr(want[i].text, "_ROLL_")), "wrong Roll gate for %s", want[i].text);
         CHECK(sfx_enabled == want[i].on, "\"%s\" gives %d", want[i].text, sfx_enabled);
     }
     unlink(path); unlink(code);
@@ -1472,6 +1728,7 @@ int main(int argc, char **argv) {
     test_quitting();
     test_without_the_count();
     test_watch();
+    test_roll();
     test_settings();
     for (int i = 1; i < argc; i++) test_site(argv[i]);
     if (argc < 2) puts("no Engine given: site test skipped");

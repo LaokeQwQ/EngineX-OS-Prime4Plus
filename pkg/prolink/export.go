@@ -636,6 +636,8 @@ type exportRun struct {
 	yielded                  bool
 	bySilence                bool               // MASTER is ours only because the player that had it fell silent: it never let go of it
 	masters                  map[byte]time.Time // player number -> when its status last claimed master
+	leadMasters              map[byte]leadPeer  // who that player is, for following it: a number can go to another player. Not for the election
+	leads                    map[byte]*leadLine // player number -> its beat, those of other makers alone
 	wasMaster                bool
 	asked, claimAt, askUntil time.Time
 	granted                  time.Time // when a player last handed it to us; it says that it is master until it has heard us
@@ -1596,6 +1598,15 @@ func (r *exportRun) heardLocked(ip net.IP, b []byte) {
 	}
 	if len(r.masters) < 16 || !r.masters[number].IsZero() {
 		r.masters[number] = now
+		name, _, _ := bytes.Cut(b[11:31], []byte{0}) // the status header, as in ParsePacket
+		peer := leadPeer{address: ip.String(), name: strings.TrimRight(string(name), " ")}
+		if r.leadMasters == nil {
+			r.leadMasters = map[byte]leadPeer{}
+		}
+		r.leadMasters[number] = peer
+		if l := r.leads[number]; l != nil && l.peer != peer {
+			delete(r.leads, number)
+		}
 	}
 	switch {
 	case r.oursLocked(to):
@@ -1700,8 +1711,9 @@ func (r *exportRun) receiveBeatsOn(c *net.UDPConn) {
 			r.mu.Unlock()
 			continue
 		}
-		if r.observe != nil {
-			if d, err := ParsePacket(b[:n], 50001, addr.IP); err == nil && d.PacketType == 0x0b && d.Number >= 1 && d.Number <= 6 && r.network.Contains(addr.IP) {
+		if d, err := ParsePacket(b[:n], 50001, addr.IP); err == nil && d.Number >= 1 && d.Number <= 6 && r.network.Contains(addr.IP) {
+			r.leadHeard(d)
+			if r.observe != nil && d.PacketType == 0x0b {
 				r.observe(d)
 			}
 		}

@@ -254,6 +254,11 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 		if len(qraw)-off < 17 {
 			return out, fmt.Errorf("display: missing main cue")
 		}
+		// Engine writes eight pads. A smaller count with bytes left behind it is a damaged field, not a DJ with fewer cues:
+		// read as that, the write-back would take the rest out of rekordbox's files.
+		if count < 8 && len(qraw)-off != 17 {
+			return out, fmt.Errorf("display: cues behind the count")
+		}
 		p := displayFloat(qraw[off:], big)
 		if !displayFinite(p) || p > limit {
 			return out, fmt.Errorf("display: invalid main cue")
@@ -304,6 +309,9 @@ func ParseDeckCuesAndLoops(track, cues, loops []byte, activeOnLoadLoops int64) (
 				}
 			}
 			off += 22
+		}
+		if loops[0] < 8 && off != len(loops) {
+			return out, fmt.Errorf("display: loops behind the count")
 		}
 	}
 	return out, nil

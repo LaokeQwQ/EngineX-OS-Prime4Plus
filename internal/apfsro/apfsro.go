@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"unicode/utf8"
 )
@@ -490,11 +491,17 @@ func dstreamSize(v []byte) int64 {
 		return 0
 	}
 	num := int(u16(v, 92))
+	if num > (len(v)-96)/4 {
+		return 0
+	}
 	data := 96 + 4*num
-	for i := 0; i < num && 96+4*i+4 <= len(v); i++ {
+	for i := 0; i < num; i++ {
 		xtype, xsize := v[96+4*i], int(u16(v, 96+4*i+2))
+		if data > len(v)-xsize {
+			return 0
+		}
 		if xtype == inoExtDstream {
-			if data+8 > len(v) {
+			if xsize < 8 {
 				return 0
 			}
 			if s := u64(v, data); s < 1<<62 {
@@ -843,20 +850,23 @@ func planExtents(raw []rawExtent, size, blocks int64, name string) ([]Extent, er
 		if x.length == 0 {
 			continue
 		}
-		if x.logical%BlockSize != 0 || x.length%BlockSize != 0 {
+		if x.logical < 0 || x.length < 0 || x.logical%BlockSize != 0 || x.length%BlockSize != 0 {
 			return nil, refuse("%q: extent not block-aligned", name)
 		}
 		if x.logical < end {
 			return nil, refuse("%q: overlapping extents", name)
 		}
+		if x.length > math.MaxInt64-x.logical {
+			return nil, refuse("%q: extent out of range", name)
+		}
+		end = x.logical + x.length
+		if x.phys == 0 { // a hole: reads as zeros, may be longer than the container
+			continue
+		}
 		if x.length > blocks*BlockSize {
 			return nil, refuse("%q: extent longer than the container", name)
 		}
-		end = x.logical + x.length
 		if x.logical >= size { // preallocated past the end of the file
-			continue
-		}
-		if x.phys == 0 { // a hole: reads as zeros
 			continue
 		}
 		if x.phys >= blocks || x.length/BlockSize > blocks-x.phys {

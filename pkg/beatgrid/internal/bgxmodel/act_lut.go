@@ -23,10 +23,6 @@ var (
 	sigLUT     [sigLUTSteps + 1]float32
 )
 
-func init() {
-	initActLUTs()
-}
-
 func initActLUTs() {
 	actLUTOnce.Do(func() {
 		for i := 0; i <= geluLUTSteps; i++ {

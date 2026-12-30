@@ -320,6 +320,7 @@ func remoteRouteServer(t *testing.T) (*Server, func(method, target, addr, body s
 	remoteMountDevices = func() map[string]string { return map[string]string{filepath.Join(root, "STICK"): "/dev/sda1"} }
 	t.Cleanup(func() { remoteMountDevices = old })
 	s := New(Config{AccessToken: "code", UIDir: t.TempDir(), StateDir: t.TempDir(), MediaRoot: root}, nil)
+	t.Cleanup(s.Close) // before its folders go: it still writes there when a test is over in a moment
 	do := func(method, target, addr, body string, hdr ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, target, strings.NewReader(body))
 		r.RemoteAddr = addr

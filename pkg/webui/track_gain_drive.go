@@ -88,7 +88,7 @@ func fileSigOf(path string) fileSig {
 
 // loudnessDriveLib is what the last passes saw of one drive library (by m.db path).
 type loudnessDriveLib struct {
-	mdb      fileSig // the m.db file (identity only: a stick replaced at the same path is another file)
+	mdb      fileSig // the m.db file as last checked
 	uuid     string
 	drive    fileSig // the drive copy as last read or written
 	internal fileSig // the deck's sidecar as of the last export decision
@@ -107,8 +107,8 @@ type loudnessDriveState struct {
 }
 
 type loudnessDriveUUID struct {
-	dev, ino uint64
-	uuid     string
+	mdb  fileSig
+	uuid string
 }
 
 // loudnessDriveStats is what one pass over a drive library did.
@@ -171,11 +171,12 @@ func (s *Server) onMountedDrive(mdb string) bool {
 // loudnessDriveRoot is the drive root of a library's m.db (<root>/Engine Library/Database2/m.db).
 func loudnessDriveRoot(mdb string) string { return filepath.Dir(filepath.Dir(filepath.Dir(mdb))) }
 
-// loudnessDriveUUIDOf reads (and remembers per m.db file) the library uuid of mdb; "" when it has none.
+// loudnessDriveUUIDOf reads the library uuid of mdb ("" when it has none), and remembers it while the file is as it was: a
+// card that comes back with a new library can have it at the same place under the same number (discussion 554).
 func (s *Server) loudnessDriveUUIDOf(ctx context.Context, mdb string, sig fileSig) string {
 	st := &s.loudDrive
 	st.mu.Lock()
-	if u, ok := st.uuids[mdb]; ok && u.dev == sig.dev && u.ino == sig.ino {
+	if u, ok := st.uuids[mdb]; ok && u.mdb == sig {
 		st.mu.Unlock()
 		return u.uuid
 	}
@@ -188,7 +189,7 @@ func (s *Server) loudnessDriveUUIDOf(ctx context.Context, mdb string, sig fileSi
 	if st.uuids == nil {
 		st.uuids = map[string]loudnessDriveUUID{}
 	}
-	st.uuids[mdb] = loudnessDriveUUID{dev: sig.dev, ino: sig.ino, uuid: uuid}
+	st.uuids[mdb] = loudnessDriveUUID{mdb: sig, uuid: uuid}
 	st.mu.Unlock()
 	return uuid
 }
@@ -321,11 +322,13 @@ func (s *Server) loudnessDriveDue(mdb string) bool {
 	}
 	st := &s.loudDrive
 	st.mu.Lock()
-	l := st.libs[mdb]
-	st.mu.Unlock()
-	if l == nil || l.mdb.dev != mdbSig.dev || l.mdb.ino != mdbSig.ino {
+	current := st.libs[mdb]
+	if current == nil || current.mdb != mdbSig {
+		st.mu.Unlock()
 		return true
 	}
+	l := *current
+	st.mu.Unlock()
 	path, internalPath := analyzer.DriveLoudnessPath(loudnessDriveRoot(mdb), l.uuid), analyzer.LoudnessFilePath(l.uuid)
 	return path == "" || fileSigOf(path) != l.drive || fileSigOf(internalPath) != l.internal
 }
@@ -377,10 +380,12 @@ func (s *Server) loudnessDriveSync(ctx context.Context, mdb string, mode loudnes
 			exportDue = quiet || now.Sub(prev.exported) >= loudnessDriveMaxAge
 		}
 	}
-	st.mu.Unlock()
 	if !driveChanged && !exportDue {
+		prev.mdb = mdbSig // the UUID stayed the same; do not check this ordinary m.db write again
+		st.mu.Unlock()
 		return res
 	}
+	st.mu.Unlock()
 
 	drive, dstate, err := analyzer.ReadDriveLoudness(path, uuid)
 	res.state = dstate
@@ -410,7 +415,7 @@ func (s *Server) loudnessDriveSync(ctx context.Context, mdb string, mode loudnes
 		}
 	}
 	for id, i := range internal {
-		if _, ok := drive[id]; !ok && !i.Own {
+		if _, ok := drive[id]; !ok && !i.Own && !i.Guess {
 			exports[id] = i
 		}
 	}
@@ -437,12 +442,14 @@ func (s *Server) loudnessDriveSync(ctx context.Context, mdb string, mode loudnes
 		libDir := filepath.Dir(filepath.Dir(mdb))
 		for _, id := range conflicts {
 			var fi os.FileInfo
+			var fatTime bool
 			if f := s.trackGainTrackFile(libDir, paths[id]); f != "" {
 				fi, _ = os.Stat(f)
+				fatTime = fi != nil && trackGainFATTime(f)
 			}
-			if d, i := drive[id], internal[id]; analyzer.PreferLoudness(d, i, fi) {
+			if d, i := drive[id], internal[id]; analyzer.PreferLoudness(d, i, fi, fatTime) {
 				imports[id] = d
-			} else if !i.Own {
+			} else if !i.Own && !i.Guess {
 				exports[id] = i
 			}
 		}
@@ -684,13 +691,14 @@ func (s *Server) loudnessDrivePrune(ctx context.Context, snap trackGainSnapshot,
 		if err != nil || dstate != analyzer.DriveOK {
 			continue
 		}
-		dropped := 0
-		for id := range drive {
+		gone := map[int64]analyzer.LoudnessEntry{}
+		for id, e := range drive {
 			if !live(id) {
 				delete(drive, id)
-				dropped++
+				gone[id] = e
 			}
 		}
+		dropped := len(gone)
 		if dropped == 0 {
 			continue
 		}
@@ -702,6 +710,10 @@ func (s *Server) loudnessDrivePrune(ctx context.Context, snap trackGainSnapshot,
 			continue
 		}
 		if why := s.loudnessDriveWritable(root, len(data)); why != "" {
+			continue
+		}
+		if err := analyzer.KeepGoneLoudness(gone); err != nil { // another deck's readings may stand nowhere else
+			log.Printf("track-gain: loudness sidecar %s: %v", uuid, err)
 			continue
 		}
 		if err := loudnessDriveWrite(root, path, data); err != nil {

@@ -6,9 +6,11 @@ The same seed on the official software (SFX_STOCK=1) tells what is ours: gig-com
 
 cases: setup          load the four songs, wait for their analysis, keep the drive
        set:<seed>:<steps>[:<action,action,...>], steps:<seed>:<step,step,...>
-Writes steps.jsonl: one line per step with what was heard and seen."""
+       long:<seed>:<minutes>[:<action,action,...>]  as set, for so long (SFX_SECONDS has to allow it)
+Writes steps.jsonl: one line per step with what was heard and seen; long also held.tsv: what the unit's programs hold, once a minute."""
 import argparse
 import ctypes
+import itertools
 import json
 import os
 import queue
@@ -177,17 +179,18 @@ def pcm(start, count, pair=0):
     return x[:, pair * 2:pair * 2 + 2].astype(np.float64) / 2147483648.0
 
 
-freed = [0]
+freed = {}  # file -> how much of it was given back
 libc = ctypes.CDLL(None, use_errno=True)
 
 
 def forget(upto):
-    """Gives back the memory of the recording up to there."""
-    size = (upto * FRAME) // 4096 * 4096
-    if size > freed[0]:
-        with open(PCM, "r+b") as f:
-            libc.fallocate(f.fileno(), 3, ctypes.c_longlong(freed[0]), ctypes.c_longlong(size - freed[0]))
-        freed[0] = size
+    """Gives back the memory of the recording up to there, and of what has been read of the panel's trace."""
+    for path, size in ((PCM, upto * FRAME), (PCM + ".t", os.path.getsize(PCM + ".t") - 1 if os.path.exists(PCM + ".t") else 0), (TRACE, trace_at[0])):
+        size, was = size // 4096 * 4096, freed.get(path, 0)
+        if size > was:
+            with open(path, "r+b") as f:
+                libc.fallocate64(f.fileno(), 3, ctypes.c_longlong(was), ctypes.c_longlong(size - was))
+            freed[path] = size
 
 
 def db(v):
@@ -886,7 +889,35 @@ def home(d):
     js("(tr('/Engine/Deck%d/Track/SetSongPosition').value = 0.05, 1)" % d)
 
 
-def play_set(seed, steps, only=None):
+def held(at):
+    """What Engine and the services hold now: name, resident and own memory (kB), threads, open files, processor seconds; and what stands in the unit's memory disks."""
+    rows, proc = [], a.root + "/proc/"  # the unit's own: the driver sees the host's
+    for pid in filter(str.isdigit, os.listdir(proc)):
+        try:
+            argv = open(proc + pid + "/cmdline", "rb").read().split(b"\0")
+            name = os.path.basename(argv[0]).decode(errors="replace")
+            if name not in ("Engine", "enginex-suite", "rb-bridge", "dbus-daemon"):
+                continue
+            st = dict(line.split(":", 1) for line in open(proc + pid + "/status") if ":" in line)
+            cpu = open(proc + pid + "/stat").read().rsplit(")", 1)[1].split()
+            rows.append((name, pid, *(st[k].split()[0] for k in ("VmRSS", "RssAnon", "Threads")), len(os.listdir(proc + pid + "/fd")), round((int(cpu[11]) + int(cpu[12])) / os.sysconf("SC_CLK_TCK"))))
+        except (OSError, ValueError, KeyError, IndexError):
+            continue
+    for folder in ("/tmp", "/run", "/data", "/dev/shm"):
+        size = count = 0
+        for here, _, names in os.walk(a.root + folder):
+            for n in names:
+                try:
+                    size += os.lstat(os.path.join(here, n)).st_blocks * 512
+                    count += 1
+                except OSError:
+                    pass
+        rows.append((folder, size, count))
+    with open(a.out + "/held.tsv", "a") as f:
+        f.writelines("%d\t%s\n" % (at, "\t".join(map(str, r))) for r in rows)
+
+
+def play_set(seed, steps, only=None, minutes=0):
     if seed.startswith("wide"):
         for d in SONGS:  # the widest tempo range: 50 %
             js("(t => { t.index = t.maximum === undefined ? 5 : t.maximum; return get('/Engine/Deck%d/SpeedRange') })(tr('/Engine/Deck%d/SpeedRange'))" % (d, d))
@@ -908,8 +939,14 @@ def play_set(seed, steps, only=None):
     base_state, base = state(), listen()
     log.write(json.dumps({"step": -1, "seed": seed, "heard": base, "state": base_state}) + "\n")
     say("INFO", "baseline", json.dumps({k: base[k] for k in (*SONGS, "rest", "click", "dead", "peak")}))
-    bad = 0
-    for step in range(steps) if isinstance(steps, int) else steps:
+    bad, started, looked = 0, time.time(), 0
+    for step in itertools.count() if minutes else range(steps) if isinstance(steps, int) else steps:
+        if minutes:
+            if time.time() - started > minutes * 60:
+                break
+            if time.time() - looked > 60:
+                looked = time.time()
+                held(round(looked - started))
         r = random.Random("%s-%d" % (seed, step))
         decks = sorted(SONGS)
         if os.path.exists(a.out + "/next"):  # on to the next case
@@ -964,7 +1001,7 @@ def play_set(seed, steps, only=None):
         for d, v in enumerate(state(), 1):
             if d in SONGS and (v["pos"] or 0) > 0.7 and v["play"]:
                 home(d)
-    say("INFO", "set %s" % seed, "%d steps, %d with something left over" % (steps, bad))
+    say("INFO", "set %s" % seed, "%s steps, %d with something left over" % (step if minutes else steps, bad))
 
 
 def repair(base):
@@ -990,8 +1027,11 @@ def repair(base):
             press(ch, 8, shift=not synced[0])
         if not synced[0] and abs((v["bpm"] or 0) - (was["bpm"] or 0)) > 0.02:
             slider_home(d)
-        if v["key"] != was["key"]:
-            js("(tr('/Engine/Deck%d/Track/KeyOffset').unnormalized = %s, 1)" % (d, was["key"]))
+        if v["key"] != was["key"]:  # as a DJ does it: Key Reset. Writing KeyOffset changes the display only, the deck goes on sounding at the old key
+            js("(tr('/Engine/Deck%d/Track/KeyReset').state = true, 1)" % d)
+            for _ in range(abs(was["key"] or 0)):
+                wait(0.03)
+                js("(tr('/Engine/Deck%d/Track/%s').state = true, 1)" % (d, "IncrementKey" if was["key"] > 0 else "DecrementKey"))
         if not v["play"]:
             press(ch, 10)
     for ch, d in ((4, 1), (5, 2)):
@@ -1086,6 +1126,8 @@ try:
             load_and_play(int(w[1]), int(w[2]), w[3].split(","))
         if w[0] == "set":
             play_set(w[1], int(w[2]), w[3].split(",") if len(w) > 3 else None)
+        if w[0] == "long":
+            play_set(w[1], 0, w[3].split(",") if len(w) > 3 else None, minutes=float(w[2]))
         if w[0] == "eq":  # eq:<loads>
             until(lambda: os.path.exists(a.root + "/media/STICK/Engine Library/Database2/m.db"), bool, 90, 1)
             time.sleep(6)

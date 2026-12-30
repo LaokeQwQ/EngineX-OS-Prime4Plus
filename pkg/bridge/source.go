@@ -207,7 +207,7 @@ func copyStickFilePaced(ctx context.Context, src string, pace *pacer) (dst *os.F
 	}
 	out, err := os.CreateTemp(dir, ".rb-src-*")
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, localStageErr{err}
 	}
 	cleanup := func() {
 		name := out.Name()
@@ -231,7 +231,7 @@ func copyStickFilePaced(ctx context.Context, src string, pace *pacer) (dst *os.F
 		if n > 0 {
 			if _, werr := out.Write(buf[:n]); werr != nil {
 				cleanup()
-				return nil, 0, werr
+				return nil, 0, localStageErr{werr}
 			}
 			size += int64(n)
 			if playing {

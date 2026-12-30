@@ -191,9 +191,10 @@ if (-not $works) {
     if (Get-Command py.exe -ErrorAction SilentlyContinue) { Invoke-Checked py.exe -3 -m venv $venv }
     else { Invoke-Checked python.exe -m venv $venv }
 }
-$model = $Backend -in 'auto', 'demucs', 'htdemucs'
+# What there is to do on a drive is read with Python alone: nothing is fetched for that.
+$model = (-not $List) -and ($Backend -in 'auto', 'demucs', 'htdemucs')
 $basics = $true
-try { Add-Basics } catch { Write-Host $_; $basics = $false }
+if (-not $List) { try { Add-Basics } catch { Write-Host $_; $basics = $false } }
 $ready = $basics -and (-not $model -or (Add-Demucs))
 if (-not $ready) { $ready = Use-OtherPython $model }
 if (-not $ready -and -not ($basics -and $Backend -eq 'auto')) { # auto falls back to hpss

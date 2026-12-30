@@ -162,6 +162,22 @@ static void test_fixed_ms(void) {
     }
     __atomic_store_n(&pfx_time_ms, 0, __ATOMIC_RELEASE);
 }
+/* The same for the two echoes that shift the pitch: their reader is half a window ahead on average, which a time in ms has to take back as a beat does. */
+static void test_fixed_ms_pitch(void) {
+    static const struct { unsigned mode; const char *name; } echoes[] = { {SC_PFX_SPIRAL, "Spiral"}, {SC_PFX_PITCH_ECHO, "Pitch Echo"} };
+    static const unsigned times[] = { 300, 700 };
+    for (int e = 0; e < 2; ++e) {
+        choose(echoes[e].mode, 1.0f); play(silence, RATE / 4, NULL);
+        for (int k = 0; k < 2; ++k) {
+            __atomic_store_n(&pfx_time_ms, times[k], __ATOMIC_RELEASE);
+            tempo(120); beats(1);
+            hear_burst((float)times[k] / 1000 * 1.4f + 0.2f);
+            double got = repeat_ms(times[k]);
+            CHECK(fabs(got - times[k]) < 4.0 + 0.005 * times[k], "%s at a fixed %u ms: first repeat at %.0f ms", echoes[e].name, times[k], got);
+        }
+    }
+    __atomic_store_n(&pfx_time_ms, 0, __ATOMIC_RELEASE);
+}
 static double loop_ms(void) { /* the first strong return of the noise to itself in the last 3 s */
     const unsigned from = RATE, n = RATE;
     double e = 0; for (unsigned i = 0; i < n; ++i) e += (double)out[from + i] * out[from + i];
@@ -328,6 +344,7 @@ int main(int argc, char **argv) {
 #ifndef PX_BASE
     test_own_motion();
 #endif
+    test_fixed_ms_pitch(); /* last: the tests above play what they played before */
     printf("test_px_stock_controls %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures != 0;
 }

@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"golang.org/x/sys/unix"
 )
 
@@ -18,8 +18,8 @@ type bootReportMount struct {
 	major, minor uint32
 }
 
-var bootDiskPartition = regexp.MustCompile(`^(sd[a-z]+)[0-9]*$`)
-var bootSDPartition = regexp.MustCompile(`^(mmcblk[0-9]+)(?:p[0-9]+)?$`)
+var bootDiskPartition = lazyre.New(`^(sd[a-z]+)[0-9]*$`)
+var bootSDPartition = lazyre.New(`^(mmcblk[0-9]+)(?:p[0-9]+)?$`)
 
 func removableBootDevice(source string) bool {
 	return removableBootDeviceAt(source, "/sys/class/block")

@@ -13,13 +13,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/mods"
 )
 
@@ -48,7 +48,7 @@ var (
 		"scCueCountdown": "cueCountdown", "scBeatJumpPads": "beatJumpPads", "scSwapLoopOrder": "swapLoopOrder",
 	}
 	// A setting name of Engine's: no dot, colon or @, so it cannot be a URL, an address or an account.
-	copyViewName = regexp.MustCompile(`^[A-Za-z0-9 +\-/&()_]{1,64}$`)
+	copyViewName = lazyre.New(`^[A-Za-z0-9 +\-/&()_]{1,64}$`)
 )
 
 func copyViewValue(key string, v any) bool {
@@ -179,9 +179,9 @@ var copyPresetShape = copyShape{
 }
 
 var (
-	copyPresetID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`) // the Mapper's own rule
+	copyPresetID = lazyre.New(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`) // the Mapper's own rule
 	// A URL, e-mail or other account name, host name, IP address or key-like run.
-	copyPrivateText = regexp.MustCompile(`(?i)://|@|www\.|\b\d{1,3}(\.\d{1,3}){3}\b|[0-9a-f]{0,4}:[0-9a-f]{0,4}:[0-9a-f]|\b[a-z0-9-]+\.(com|net|org|io|de|me|app|dev|local|lan)\b|[a-z0-9]{32,}`)
+	copyPrivateText = lazyre.New(`(?i)://|@|www\.|\b\d{1,3}(\.\d{1,3}){3}\b|[0-9a-f]{0,4}:[0-9a-f]{0,4}:[0-9a-f]|\b[a-z0-9-]+\.(com|net|org|io|de|me|app|dev|local|lan)\b|[a-z0-9]{32,}`)
 )
 
 var errCopyPrivate = errors.New("preset holds a web address, account or key")

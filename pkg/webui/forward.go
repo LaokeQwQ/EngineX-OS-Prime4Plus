@@ -9,8 +9,9 @@ import (
 // ForwardAddr is the console listener that the Quick Tunnel and the Tailscale console
 // forward reach. Their callers come from outside the deck through a local process, so they
 // arrive from loopback like Engine does; this listener serves them the console and nothing
-// that trusts a loopback caller.
-const ForwardAddr = "127.0.0.1:8081"
+// that trusts a loopback caller. The port is nobody else's: with 8081, the page of the Mod Splash
+// Manager, that Mod could not start.
+const ForwardAddr = "127.0.0.1:18088"
 
 // lanOnly reports a route that units on the LAN call with no login: a linked player reads this
 // deck's state and the loaded track (/peer/), Spotify's app signs the deck in (/spotify-connect),

@@ -9,11 +9,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // The loudness sidecar: what EngineX measured per track, kept next to (not inside) Engine's m.db, which
@@ -32,7 +33,7 @@ const sidecarCompactBytes = 2 << 20
 
 var (
 	sidecarMu   sync.Mutex
-	sidecarUUID = regexp.MustCompile(`^[0-9A-Za-z-]{8,64}$`)
+	sidecarUUID = lazyre.New(`^[0-9A-Za-z-]{8,64}$`)
 	// sidecarCompacted is each file's size right after this process last rewrote it (compaction or prune).
 	sidecarCompacted = map[string]int64{}
 	// sidecarRewrites counts the rewrites (compactions and prunes), for tests.
@@ -52,6 +53,9 @@ type sidecarLine struct {
 	When int64 `json:"w,omitempty"`
 	// Own marks a reading that stays on this deck: it is never copied to a drive (a streamed track's download).
 	Own bool `json:"o,omitempty"`
+	// Guess marks a reading that was found by the song's file (webui, track_gain_refind.go): it counts at once, and the
+	// first load of the song measures it all the same. A version that does not know the mark takes it for measured.
+	Guess bool `json:"g,omitempty"`
 }
 
 // loudnessNow stamps the readings (When). A variable for tests.
@@ -69,13 +73,13 @@ type LoudnessEntry struct {
 	Stamp FileStamp // zero for a line from a library analysis
 	When  int64     // Unix seconds the reading was made; 0 when not known (written before 5.4.0.4)
 	Own   bool      // stays on this deck: never copied to a drive
+	Guess bool      // found by the file, not measured yet
 }
 
 // ValidFor says whether the reading still stands for the file fi. A line without a stamp (a library analysis
-// writes none) is trusted, as it always was; one with a stamp holds only while the file has the same size and
-// modification time.
-func (e LoudnessEntry) ValidFor(fi os.FileInfo) bool {
-	return e.Stamp == FileStamp{} || e.Stamp == StampOf(fi)
+// writes none) is trusted, as it always was. On FAT, a local timestamp may move with the time zone.
+func (e LoudnessEntry) ValidFor(fi os.FileInfo, fatTime bool) bool {
+	return e.Stamp == FileStamp{} || e.Stamp.SameFile(StampOf(fi), fatTime)
 }
 
 func sidecarPath(dir, uuid string) string {
@@ -160,12 +164,13 @@ func entryOf(l sidecarLine) LoudnessEntry {
 		Stamp:         FileStamp{Size: l.Size, MTime: l.MTime},
 		When:          l.When,
 		Own:           l.Own,
+		Guess:         l.Guess,
 	}
 }
 
 // lineOf is the sidecar line of track id's entry e.
 func lineOf(id int64, e LoudnessEntry) sidecarLine {
-	return sidecarLine{Track: id, LUFS: e.LUFS, PeakDB: e.PeakDB, Size: e.Stamp.Size, MTime: e.Stamp.MTime, When: e.When, Own: e.Own}
+	return sidecarLine{Track: id, LUFS: e.LUFS, PeakDB: e.PeakDB, Size: e.Stamp.Size, MTime: e.Stamp.MTime, When: e.When, Own: e.Own, Guess: e.Guess}
 }
 
 // ImportLoudness appends to library uuid's sidecar the readings of in (from a drive's copy, loudness_drive.go) that
@@ -232,6 +237,7 @@ func ImportLoudness(uuid string, in map[int64]LoudnessEntry, keep func(id int64,
 	if err != nil {
 		return 0, err
 	}
+	loudnessImports.Add(1)
 	return n, nil
 }
 
@@ -362,7 +368,8 @@ func rewriteSidecar(path string, last map[int64]sidecarLine) error {
 // PruneLoudness drops the readings of library uuid's tracks that are no longer in it (#504): live says whether a
 // track id is still a row of the library. The caller has read every Track row of every mounted copy of the library;
 // the files of other libraries (drives that are not plugged in) are never touched. Engine never gives a deleted
-// track's id to another track, so a reading whose row is gone can serve nothing. The file is rewritten only when a
+// track's id to another track, so a reading whose row is gone serves nobody under that id; it is put aside for the song that
+// comes back under another one (loudness_byfile.go). The file is rewritten only when a
 // track is dropped. It returns the number of tracks dropped.
 func PruneLoudness(uuid string, live func(int64) bool) (int, error) {
 	path := sidecarPath(LoudnessDir, uuid)
@@ -378,20 +385,23 @@ func PruneLoudness(uuid string, live func(int64) bool) (int, error) {
 		}
 		return 0, err
 	}
-	dropped := 0
-	for id := range last {
+	var dropped []sidecarLine
+	for id, l := range last {
 		if !live(id) {
 			delete(last, id)
-			dropped++
+			dropped = append(dropped, l)
 		}
 	}
-	if dropped == 0 {
+	if len(dropped) == 0 {
 		return 0, nil
+	}
+	if err := keepGone(dropped); err != nil {
+		return 0, err
 	}
 	if err := rewriteSidecar(path, last); err != nil {
 		return 0, err
 	}
-	return dropped, nil
+	return len(dropped), nil
 }
 
 // LookupLoudness returns the stored reading of a track (read only).

@@ -1,4 +1,4 @@
-/* EngineX Mic FX (#493): Reverb or beat Echo on the microphone, for SC LIVE 2 and SC LIVE 4.
+/* EngineX Mic FX (#493): Reverb or beat Echo on the microphone, for SC LIVE 2, SC LIVE 4 and the three Mixstreams (#589).
  *
  * EngineX's own effect, off by default; Engine's own Mic FX is not used or touched. The microphone's own signal always passes at
  * full level and without delay; the effect is added to it. Header-only C11 for the audio callback: no allocation, no lock, no

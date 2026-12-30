@@ -1,7 +1,7 @@
 package prolink
 
 // The categories of a library: which ones a player gets, in which order, and what is in those that lead to songs by something else than an
-// artist, an album or a playlist. Every row is what a CDJ-3000 (3.22) says about the same stick in its own port when another player asks it
+// artist, an album or a playlist. Every row is what a CDJ-3000's software (3.22) says about the same stick in its own port when another player asks it
 // (testdata/cdj3000-answers.json).
 
 import (

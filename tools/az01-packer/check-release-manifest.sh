@@ -46,12 +46,20 @@ NAMES=$(sed -n 's/^[0-9a-fA-F]\{64\}  \([^ ]\{1,\}\)$/\1/p' "$SUMS")
 
 VERSION=${TAG#v}
 VERSION=${VERSION%-r[0-9]*}
+REV=${TAG#"v$VERSION"}
+[ -z "$REV" ] || REV=$(printf -- '-r%02d' "${REV#-r}") # "" or -rNN: a file says of which release it is (discussion 554)
 for n in $NAMES; do
     case $n in
     *-Update.img|*-Data-Bundle.tar.gz)
-        case $n in *-"$VERSION"-EngineX-OS-*) ;; *) fail "$n is not a file of version $VERSION" ;; esac ;;
+        case $n in *-"$VERSION"-EngineX-OS-*) ;; *) fail "$n is not a file of version $VERSION" ;; esac
+        case $n in
+        *-Data-Bundle.tar.gz) ;;
+        *-r[0-9]-Update.img|*-r[0-9][0-9]-Update.img)
+            case $n in *"${REV:-none}"-Update.img) ;; *) fail "$n is not a file of release $TAG" ;; esac ;;
+        *) [ -z "$REV" ] || fail "$n does not say that it is of release $TAG" ;;
+        esac ;;
     EngineX-Installer-*)
-        case $n in EngineX-Installer-"$VERSION"-*) ;; *) fail "$n is not an installer of version $VERSION" ;; esac ;;
+        case $n in EngineX-Installer-"$VERSION$REV"-linux-*|EngineX-Installer-"$VERSION$REV"-macos-*|EngineX-Installer-"$VERSION$REV"-windows-*) ;; *) fail "$n is not an installer of release $TAG" ;; esac ;;
     RELEASE-TAG.txt) ;;
     *) fail "SHA256SUMS.txt lists $n, which is not a release artifact" ;;
     esac

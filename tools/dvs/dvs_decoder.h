@@ -53,6 +53,7 @@ typedef struct {
                            * (left, right) turns backwards on it (dvs_motion.h); 0 = not known */
     bool turned;          /* one channel comes upside down (a plug with its wires exchanged), and is turned round here */
     bool curve;           /* the record comes without a phono preamp: its curve is put on here (dvs_curve.h) */
+    uint8_t dull;         /* and so much treble, which the coil of its cartridge has lost on this input: 0 = none, to 15 (dvs_curve_dull) */
     double speed;         /* the record's speed as a number to read (dvs_tempo.h): 1.0 = as it was cut, 0 = no number yet */
     char profile[32];     /* active xwax profile name ("" while detecting or off) */
 } dvs_state_t;

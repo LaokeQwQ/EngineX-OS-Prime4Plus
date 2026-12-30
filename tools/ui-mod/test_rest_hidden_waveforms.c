@@ -98,9 +98,11 @@ int main(void) {
     /* No settings.conf: default on. Hidden marked deck waveform: every update dropped. */
     for (int i = 0; i < 5; ++i) update(&deck);
     assert(deck.updates == 0 && rest_hidden_dropped == 5);
-    /* Shown again: updates go through at once (the pack's onVisibleChanged update() is one of them). */
+    /* Shown again: updates go through at once (the pack's onVisibleChanged update() is one of them). Only a waveform that is seen counts as asking for a picture (#506). */
+    assert(!screen_gap.last && !screen_threads[0]);
     deck.visible = 1;
     update(&deck);
+    assert(screen_gap.last && screen_gap.first && screen_threads[0] == (int)syscall(SYS_gettid));
     assert(deck.updates == 1 && rest_hidden_dropped == 5);
     deck.visible = 0;
     update(&deck);

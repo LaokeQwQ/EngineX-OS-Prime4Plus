@@ -504,6 +504,21 @@ func (a *AVDecStereoStream) ReadChannels(left, right []float32) (int, error) {
 	return a.proc.readControlled(readFn)
 }
 
+// ReadInterleaved fills b, whose length is a whole number of frames, with the decoder's own bytes: float32, little endian, left before right.
+func (a *AVDecStereoStream) ReadInterleaved(b []byte) (int, error) {
+	readFn := func(bool) (int, error) {
+		n, err := io.ReadFull(a.r, b)
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			err = io.EOF
+		}
+		return n - n%(4*a.outCh), err
+	}
+	if a.lease != nil {
+		return a.lease.readControlled(readFn)
+	}
+	return a.proc.readControlled(readFn)
+}
+
 func (a *AVDecStereoStream) Close() error {
 	if a.lease != nil {
 		return a.lease.wait(true)
@@ -605,8 +620,12 @@ func OpenAVDecFramedStereo(path string, targetSR int, ticker Ticker) (*AVDecSter
 	}, nil
 }
 
-func openAVDecFramedHeaderOneShot(bin, arg string, requireEXA3 bool, path string, targetSR int, ticker Ticker) (_ *helperProcess, _ io.Reader, _ StreamMeta, err error) {
-	cmd := exec.Command(bin, arg, path, strconv.Itoa(targetSR))
+func openAVDecFramedHeaderOneShot(bin, arg string, requireEXA3 bool, path string, targetSR int, ticker Ticker) (*helperProcess, io.Reader, StreamMeta, error) {
+	return openAVDecFramedHeader(exec.Command(bin, arg, path, strconv.Itoa(targetSR)), requireEXA3, path, ticker)
+}
+
+// openAVDecFramedHeader starts the decoder cmd and reads the head of what it writes.
+func openAVDecFramedHeader(cmd *exec.Cmd, requireEXA3 bool, path string, ticker Ticker) (_ *helperProcess, _ io.Reader, _ StreamMeta, err error) {
 	proc, r, err := startHelper("avdec", cmd, controlFor(ticker))
 	if err != nil {
 		return nil, nil, StreamMeta{}, err

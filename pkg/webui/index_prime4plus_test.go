@@ -54,7 +54,7 @@ for(let i=1;i<=4;i++){const m=el('mixstreamFx'+i);m.append=o=>m.options.push(o.v
 const calls=[];
 const ui={board:'PRIME4PLUS',capabilities:{stagelinqTimeout:true},stagelinqTimeout:15,
  imeMode:'zh',imeFuzzy:true,keyShiftPads:true,keyShiftCue:0,fanMode:'cool',perfProfile:'performance',
- autoSched:true,autoGc:true,stageLinqRelay:true,githubMirror:'gh-proxy',githubRepo:'test/firmware'};
+ playlistButtons:true,showStemsSource:true,autoSched:true,autoGc:true,stageLinqRelay:true,githubMirror:'gh-proxy',githubRepo:'test/firmware'};
 const replies={
  ui,bluetooth:{layers:[]},drives:[],sessions:[],'hook-features':{features:[]},jobs:{jobs:[]},thermal:{available:true,tempValid:false,fanPercent:94,memAvailMB:300,memTotalMB:1024,schedTier:'cool'},
  theme:{bootAnim:'vinyl',wallpaper:{opacity:0}},'network/status':{tcpCongestion:'cubic',stageLinq:{listening:true}},
@@ -74,8 +74,21 @@ ctx.fetch=async(url,opts={})=>{
  }
  run('showUI('+JSON.stringify(ui)+')');
  for(const k of ['fanMode','perfProfile','githubMirror','stagelinqTimeout','keyShiftCue'])assert.equal(el(k).value,String(ui[k]),k);
- for(const k of ['imeFuzzy','keyShiftPads','autoSched','autoGc','stageLinqRelay'])assert(toggle(k).checked&&typeof toggle(k).onchange==='function',k);
+ for(const k of ['imeFuzzy','keyShiftPads','autoSched','autoGc','stageLinqRelay','playlistButtons','showStemsSource'])assert(toggle(k).checked&&typeof toggle(k).onchange==='function',k);
  assert(html.includes('data-seg="imeMode"')&&modes[1].on&&!modes[0].on);
+ // Refreshing the import menus must retain both the PRIME 4+ SATA badge
+ // and the upstream mount identity used to guard the drop target.
+ const strip=el('healthStrip'),sata=el('sataBadge');
+ strip.querySelectorAll=()=>[sata];
+ replies.drives=[{name:'SSD',kind:'hd',mount:'m1',free:2**30,total:2**34}];
+ await run('showDrives()');
+ assert(!strip.hidden&&!sata.hidden&&el('sataBadgeTxt').textContent.includes('1.0'));
+ el('dropDrive').value='SSD';el('dropPlaylist').value=' Friday ';
+ const target=run('dropTarget()');
+ assert.equal(target.drive.mount,'m1');assert.equal(target.playlist,'Friday');
+ replies.drives=[];await run('showDrives()');
+ assert(strip.hidden&&sata.hidden&&!run('dropTarget().drive'));
+ assert.equal(target.drive.mount,'m1');
  for(let i=1;i<=4;i++)assert.deepEqual(el('mixstreamFx'+i).options,Array.from(run('MIXSTREAM_FX')));
  const sl=el('stagelinqTimeout');
  assert(!sl.closest().hidden);
@@ -112,5 +125,52 @@ ctx.fetch=async(url,opts={})=>{
  assert(el('cfUrlRow').hidden&&el('tsLink').hidden);
  run("Object.assign(wpCrop,{img:{},nw:2000,nh:800,ox:-5000,oy:200});wpCropClamp()");
  assert.equal(run('wpCrop.ox'),-720);assert.equal(run('wpCrop.oy'),0);
+ // The Custom editor posts one action on the selected side. Its two stem
+ // rolls have all six lengths irrespective of the regular Roll triplet bank.
+ document.createElement=id=>{
+  const e=mk(id);e.style.setProperty=()=>{};e.append=(...a)=>e.children.push(...a);return e
+ };
+ let picker;
+ el('customPadsPick').replaceChildren=(...nodes)=>picker=nodes;
+ const pick=k=>picker[1].children.find(e=>e.dataset.cp===k),lengths=()=>picker[2].children.map(e=>e.textContent);
+ const pads=Array(16).fill('CUE1');
+ Object.assign(ui,{customPads:pads,customPadsSplit:true,padModeSlots:['CUSTOM'],stemsFx:false});
+ const select=(slot)=>run('cpAt='+slot+';showUI('+JSON.stringify(ui)+')');
+ select(10);
+ assert(pick('cpVocalRoll')&&pick('cpDrumRoll')&&pick('cpFx')&&pick('cpRoll'));
+ const choose=async(button,slot,job)=>{
+  const want=pads.slice();want[slot]=job;calls.length=0;
+  await button.onclick();assert(calls.includes('POST /api/ui?customPads='+encodeURIComponent(want.join(','))),job);
+  pads[slot]=job;select(slot);
+ };
+ await choose(pick('cpVocalRoll'),10,'VOCAL_ROLL_1/2');
+ assert.equal(picker[3].textContent,run("t('cpNoFx')"));
+ ui.stemsFx=true;select(10);
+ assert.equal(picker[3].textContent,run("t('cpStemRollHint')"));
+ const beats=['1/32','1/16','1/8','1/4','1/2','1'];
+ assert.deepEqual(lengths(),beats);
+ await choose(picker[2].children[0],10,'VOCAL_ROLL_1/32');
+ ui.rollHideTriplets=true;select(3);
+ await choose(pick('cpDrumRoll'),3,'DRUM_ROLL_1/2');
+ assert.deepEqual(lengths(),beats);
+ await choose(picker[2].children[5],3,'DRUM_ROLL_1');
+ assert.equal(pads[10],'VOCAL_ROLL_1/32');
+ assert.equal(run("padDark('ROLL_1/4T')"),'cpNoRoll');
+ // Stem rolls need the main output clock. Neither a stock Roll nor Echo does.
+ ui.featuresOff=['dsp-guards'];select(3);
+ assert.equal(picker[3].textContent,run("t('cpStemRollDsp')"));
+ assert.deepEqual(lengths(),beats);
+ assert.equal(run("padDark('STEMFX_DRUMS')"),'');
+ assert.equal(run("padDark('ROLL_1/4')"),'');
+ ui.featuresOff=[];run("lastHF={features:[{name:'dsp-guards',running:'off'}]}");select(10);
+ assert.equal(picker[3].textContent,run("t('cpStemRollDsp')"));
+ run("lastHF=null");select(10);
+ assert.equal(picker[3].textContent,run("t('cpStemRollHint')"));
+ ui.featuresOff=['stems'];select(3);
+ assert.equal(picker[3].textContent,run("t('cpStemRollOff')"));
+ ui.board='PRIME4';select(3);
+ assert(!pick('cpDrumRoll')&&!pick('cpVocalRoll')&&pick('cpRoll')&&pick('cpFx'));
+ assert.equal(picker[3].textContent,run("t('cpStemRollModel')"));
+ assert.deepEqual(lengths(),[]);
 })().catch(e=>{console.error(e);process.exitCode=1});
 `

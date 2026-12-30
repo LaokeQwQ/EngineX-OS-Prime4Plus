@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/docs/mods"
@@ -27,9 +28,12 @@ type communityMod struct {
 	Size          int64             `json:"size"`
 }
 
+// Tests can supply a catalog without changing the embedded one.
+var communityCatalog []communityMod
+
 // Only an explicitly reviewed community entry can be downloaded. Never use a
 // URL from a browser request, an issue body or a locally installed manifest.
-var communityCatalog = func() []communityMod {
+var loadCommunityCatalog = sync.OnceValue(func() []communityMod {
 	var registry struct {
 		Mods []struct {
 			communityMod
@@ -47,14 +51,21 @@ var communityCatalog = func() []communityMod {
 		}
 	}
 	return list
-}()
+})
+
+func currentCommunityCatalog() []communityMod {
+	if communityCatalog != nil {
+		return communityCatalog
+	}
+	return loadCommunityCatalog()
+}
 
 func (m communityMod) filename() string { return m.ID + "-" + m.Version + ".tar.gz" }
 
 // A download is an attachment for the browser. Installation and activation
 // stay separate and still pass through the existing device compatibility checks.
 func (s *Server) downloadCommunityMod(w http.ResponseWriter, r *http.Request) {
-	for _, m := range communityCatalog {
+	for _, m := range currentCommunityCatalog() {
 		if m.ID != r.PathValue("id") {
 			continue
 		}

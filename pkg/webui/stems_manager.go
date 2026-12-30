@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/internal/stems"
 	"golang.org/x/text/unicode/norm"
 )
@@ -46,7 +48,9 @@ type stemsRequest struct {
 	Title       string `json:"title,omitempty"`
 	Status      string `json:"status"` // pending, running, done, failed, skipped
 	Reason      string `json:"reason,omitempty"`
-	At          int64  `json:"at"`
+	// Detail names where the deck's last check of this request stopped (stemsVerifyProblem), for a report (#593).
+	Detail string `json:"detail,omitempty"`
+	At     int64  `json:"at"`
 	// Making: the deck has a song's first Stems in Engine's queue, and how that ends is still to come (stemsManagerState.endFirst).
 	Making bool `json:"making,omitempty"`
 	// The track number and library UUID in the Stems file's own name, when they name another library (a Stems file
@@ -57,6 +61,8 @@ type stemsRequest struct {
 	// Pin is the track as it was verified when the request was made. The server checks it again when it hands the request to
 	// the deck, and the deck acts only on a track that is still exactly this one (scMgrMaps and scReBegin in build_packs.py).
 	Pin *stemsPin `json:"pin,omitempty"`
+	// noted is the last refusal written to the log (stemsNoteCheck).
+	noted string
 	// seq numbers the request in this process: the hand-off judges only requests made before its scan began.
 	seq int64
 	// token is the identity token of the track when the request was made (stemsTokenOf): the hand-off and the deck's verify
@@ -119,6 +125,7 @@ const (
 	stemsWhySharedOrigin  = "shared_origin"  // another track carries the same origin now
 	stemsWhyOriginChanged = "origin_changed" // the track's newest Stems file is another one now
 	stemsWhyChanged       = "changed"        // the drive or the track changed (row token, mount, folder, file, size, time or content)
+	stemsWhyStillPresent  = "still_present"  // Engine left the old Stems where they are (#593)
 	// stemsWhyNotIdentified refuses a request for a track that is not found again, or not actionable, when it is made.
 	stemsWhyNotIdentified = "not_identified"
 	// stemsWhyAudioUnreadable refuses a request whose track's audio file cannot be read for its fingerprint when it is made.
@@ -1271,38 +1278,42 @@ func (s *Server) stemsDeckPlayer(w http.ResponseWriter, r *http.Request) {
 // Some Engines unlink the file without a tracksRemoved signal. A removal
 // probe must prove both absence of the exact output and identity of its
 // source. A failed catalog scan or a missing drive proves neither.
-func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, requireRemoved bool) string {
+// why is "" or the reason's stable code; at names the check that gave it, for the log and the request (#593).
+func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, requireRemoved bool) (why, at string) {
 	p := q.Pin
 	if p == nil || !stems.IsSafeStemFilename(q.outputName) {
-		return stemsWhyChanged
+		return stemsWhyChanged, "pin"
 	}
 	want := stemsWanted{}
 	want.add(q.LibraryUUID, q.TrackID, q.OriginTrackID)
 	if !requireRemoved && q.Action != stemsActionRecalc {
-		return s.stemsHandOffProblem(q, s.stemsActionableFor(ctx, q.Action, want))
+		return s.stemsHandOffProblem(q, s.stemsActionableFor(ctx, q.Action, want)), "hand_off"
 	}
 	libs := s.stemsLibraries()
 	lib, ok := stemsLibraryOf(libs, p.LibraryRoot)
 	if !ok || filepath.Clean(lib.DriveRoot) != p.Drive {
-		return stemsWhyDriveGone
+		return stemsWhyDriveGone, "library"
 	}
 	if lib.ReadOnly {
-		return stemsWhyReadOnly
+		return stemsWhyReadOnly, "library"
 	}
 	for _, ours := range []bool{false, true} { // gone means gone from both places (#545)
 		dir := stems.Dir(lib.LibRoot, ours)
 		if err := stems.VerifyStemsDir(lib.LibRoot, dir); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return stemsWhyChanged
+			return stemsWhyChanged, "stems_folder"
 		}
 		if _, err := os.Lstat(filepath.Join(dir, q.outputName)); err == nil {
 			if requireRemoved {
-				return "still_present"
+				if ours {
+					return stemsWhyStillPresent, "own_folder"
+				}
+				return stemsWhyStillPresent, "stems_folder"
 			}
-			return s.stemsHandOffProblem(q, s.stemsActionable(ctx, want))
+			return s.stemsHandOffProblem(q, s.stemsActionable(ctx, want)), "hand_off"
 		} else if !os.IsNotExist(err) {
-			return stemsWhyChanged
+			return stemsWhyChanged, "stems_file"
 		}
 	}
 
@@ -1310,25 +1321,78 @@ func (s *Server) stemsVerifyProblem(ctx context.Context, q stemsRequest, require
 	// A copied database with no Stems directory is still a second possible slot.
 	for _, other := range libs {
 		if other.LibRoot != lib.LibRoot && stems.ReadLibraryUUID(ctx, other.LibRoot) == q.LibraryUUID {
-			return stemsWhyChanged
+			return stemsWhyChanged, "second_library_same_uuid"
 		}
 	}
 	opts := stemsScanOptions(lib, s.streamingStemFallbackMap())
 	f, ok := stems.ResolveRemovedStem(ctx, opts, q.outputName, q.TrackID)
-	if !ok || f.LibraryUUID != q.LibraryUUID {
-		return stemsWhyChanged
+	if !ok {
+		if stems.ReadLibraryUUID(ctx, lib.LibRoot) == "" {
+			return stemsWhyChanged, "library_database_unread"
+		}
+		return stemsWhyChanged, "track_not_resolved"
+	}
+	if f.LibraryUUID != q.LibraryUUID {
+		return stemsWhyChanged, "library_uuid"
 	}
 	if f.SharedOrigin {
-		return stemsWhySharedOrigin
+		return stemsWhySharedOrigin, "track"
 	}
 	if f.TrackID != q.TrackID {
-		return stemsWhyChanged
+		return stemsWhyChanged, "other_track"
 	}
 	now, ok := s.stemsPinFor(f, libs, make(map[string]string))
 	if !ok || now.MountStamp == "" {
-		return stemsWhyChanged
+		return stemsWhyChanged, "drive_unnamed"
 	}
-	return s.stemsPinProblem(q, now, stemsTokenOf(now, f))
+	token := stemsTokenOf(now, f)
+	if why := s.stemsPinProblem(q, now, token); why != "" {
+		return why, stemsPinDiffers(q, now, token)
+	}
+	return "", ""
+}
+
+// stemsPinDiffers names what stemsPinProblem found to be different, for the log only.
+func stemsPinDiffers(q stemsRequest, now stemsPin, token string) string {
+	p := q.Pin
+	switch {
+	case now.MountStamp != p.MountStamp:
+		return "mount_stamp"
+	case now.AudioSize != p.AudioSize:
+		return "audio_size"
+	case now.AudioMTime != p.AudioMTime:
+		return "audio_mtime"
+	case now.AudioCTime != p.AudioCTime:
+		return "audio_ctime"
+	case now.StoredPath != p.StoredPath || now.TrackPath != p.TrackPath:
+		return "audio_path"
+	case token != q.token:
+		return "track_row"
+	}
+	return "audio_content"
+}
+
+// stemsNoteCheck keeps where a running request's check stopped and writes it to the log, once per change: the deck asks every
+// second, and without this a refusal was seen nowhere (#593).
+func (s *Server) stemsNoteCheck(q stemsRequest, requireRemoved bool, why, at string) {
+	st := &s.stemsMgr
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for i := range st.reqs {
+		if r := &st.reqs[i]; r.ID == q.ID && r.onDeck() {
+			note := why + "/" + at
+			if r.noted == note {
+				return
+			}
+			r.noted, r.Detail = note, at
+			what := "verified"
+			if requireRemoved {
+				what = "removed"
+			}
+			log.Printf("EngineX stems %s request=%s track=%d %s=no reason=%s at=%s", q.Action, q.ID, q.TrackID, what, why, at)
+			return
+		}
+	}
 }
 
 // stemsDeckVerify answers the deck right before it starts the render of a Recalculate whose Stems it has removed: is the request's
@@ -1364,8 +1428,9 @@ func (s *Server) stemsDeckVerify(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, errors.New("no running request with that id"))
 		return
 	}
-	if why := s.stemsVerifyProblem(r.Context(), q, body.RequireRemoved); why != "" {
-		respond(w, map[string]any{"ok": false, "reason": why})
+	if why, at := s.stemsVerifyProblem(r.Context(), q, body.RequireRemoved); why != "" {
+		s.stemsNoteCheck(q, body.RequireRemoved, why, at)
+		respond(w, map[string]any{"ok": false, "reason": why, "at": at})
 		return
 	}
 	if body.RequireRemoved {
@@ -1374,6 +1439,9 @@ func (s *Server) stemsDeckVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	respond(w, map[string]any{"ok": true})
 }
+
+// stemsEngineWords is what the deck may say about Engine's jobs: Engine's own job names and numbers, no path and no file name.
+var stemsEngineWords = lazyre.New(`^[A-Za-z0-9 =_(),?-]{1,200}$`)
 
 // stemsDeckResult records the deck's answer: done, failed or skipped.
 func (s *Server) stemsDeckResult(w http.ResponseWriter, r *http.Request) {
@@ -1384,6 +1452,7 @@ func (s *Server) stemsDeckResult(w http.ResponseWriter, r *http.Request) {
 		ID     string `json:"id"`
 		Status string `json:"status"`
 		Reason string `json:"reason"`
+		Detail string `json:"detail"` // what Engine was doing with its jobs when a removal never came (#593)
 	}
 	if !inputBounded(w, r, &body, 4<<10) {
 		return
@@ -1394,9 +1463,14 @@ func (s *Server) stemsDeckResult(w http.ResponseWriter, r *http.Request) {
 	}
 	st := &s.stemsMgr
 	var back []stemsWaiting
-	defer func() { // without the lock
+	var deleted string // the song whose Stems this deleted: its file
+	defer func() {     // without the lock
 		for _, w := range back {
 			settleOldStems(w.lib, w.name)
+		}
+		if deleted != "" { // the copy of a streamed song is in that service's Stems list (#545)
+			s.forgetStemmed(context.WithoutCancel(r.Context()), deleted)
+			s.carryBackLater(deleted) // what the DJ set on the copy goes back to the streamed song (#470)
 		}
 	}()
 	st.mu.Lock()
@@ -1405,8 +1479,20 @@ func (s *Server) stemsDeckResult(w http.ResponseWriter, r *http.Request) {
 		if st.reqs[i].ID == body.ID && st.reqs[i].onDeck() {
 			st.reqs[i].Status = body.Status
 			st.reqs[i].Reason = stems.SanitizeProvenanceTag(body.Reason)
+			if body.Status == "done" {
+				st.reqs[i].Detail = ""
+			} else {
+				if !stemsEngineWords.MatchString(body.Detail) {
+					body.Detail = ""
+				}
+				log.Printf("EngineX stems %s request=%s track=%d status=%s reason=%s %s", st.reqs[i].Action, body.ID, st.reqs[i].TrackID, body.Status, st.reqs[i].Reason, body.Detail)
+				st.reqs[i].Detail = strings.Trim(st.reqs[i].Detail+"; "+body.Detail, "; ")
+			}
 			back = st.endAgain(body.ID, body.Status == "done", time.Now())
 			st.reqs[i].askAgain(body.Status, body.Reason, time.Now())
+			if body.Status == "done" && st.reqs[i].Action == stemsActionDelete && st.reqs[i].Pin != nil {
+				deleted = st.reqs[i].Pin.TrackPath
+			}
 			respond(w, map[string]any{"ok": true})
 			return
 		}

@@ -454,7 +454,7 @@ func (g *tidalGateway) stemsListTracks(w http.ResponseWriter, r *http.Request, s
 	for i, e := range list {
 		paths[i] = e.Path
 	}
-	pending := stemsPending(r.Context(), paths)
+	pending := g.s.stemsPendingAt(r.Context(), paths)
 	items := []any{}
 	for _, e := range list {
 		if pending[e.Path] {
@@ -514,7 +514,12 @@ func (g *tidalGateway) stemsLocal(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		respond(w, map[string]any{"path": p, "ready": stemsReady(r.Context(), p)})
+		ready := g.s.stemsReadyAt(r.Context(), p)
+		if ready { // the deck loads the copy next: what was prepared on the streamed song goes with it (#470)
+			id, _ := officialTrackID(uri)
+			g.s.carryPrepared(r.Context(), []string{uri}, id, p, nil)
+		}
+		respond(w, map[string]any{"path": p, "ready": ready})
 		return
 	}
 	if id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64); err == nil {
@@ -526,16 +531,44 @@ func (g *tidalGateway) stemsLocal(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, ref, ok := g.lookup(w, r.URL.Query().Get("id")); ok {
+	if id, ref, ok := g.lookup(w, r.URL.Query().Get("id")); ok {
 		w.Header().Set(providerHeader, gatewayProvider(ref.track.Provider))
 		w.Header().Set(loadHeader, "own")
 		if g.pause != nil {
 			g.pause("stems-local")
 		}
 		if p := g.s.stemmedPathAt(ref.track, ref.gen); p != "" {
-			respond(w, map[string]any{"path": p, "ready": stemsReady(r.Context(), p)})
+			ready := g.s.stemsReadyAt(r.Context(), p)
+			if ready {
+				g.carryPrepared(r.Context(), id, ref, p) // #470
+			}
+			respond(w, map[string]any{"path": p, "ready": ready})
 		} else {
 			http.NotFound(w, r)
 		}
 	}
+}
+
+// carryPrepared is Server.carryPrepared for the gateway row id: the same track has a number in every list it stands in, and a row of the
+// Stems list of a song of Engine's own services (#513) stands for the official row, which is where the DJ prepared it.
+func (g *tidalGateway) carryPrepared(ctx context.Context, id int64, ref trackRef, copyPath string) {
+	uris, official := []string{streamingTrackURI + strconv.FormatInt(id, 10)}, ""
+	g.mu.Lock()
+	for other, o := range g.tracks {
+		if other != id && len(uris) < 16 && sameTrack(o.track, ref.track) {
+			uris = append(uris, streamingTrackURI+strconv.FormatInt(other, 10))
+		}
+	}
+	g.mu.Unlock()
+	if ref.track.Provider == officialProvider {
+		official = ref.track.ID
+		if number, tidal := strings.CutPrefix(official, "tidal-"); tidal {
+			uris = append(uris, streamingTrackURI+number)
+		}
+	}
+	var streams []string
+	if p := g.streamedFile(uris[0]); p != "" {
+		streams = append(streams, p)
+	}
+	g.s.carryPrepared(ctx, uris, official, copyPath, streams)
 }

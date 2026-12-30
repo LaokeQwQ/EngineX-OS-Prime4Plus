@@ -54,10 +54,39 @@ int main(void) {
     expire = expired = 0;
     assert(!seed_library(stick, "new", dst, 2000));
     assert(!access(dst, F_OK) && access(old, F_OK) && errno == ENOENT);
+    puts("cache deadline: preserve the prior generation on expiry; valid retry reclaims it");
+
+    // An ejected full drive's only library is not disposable cache space.
+    const char *name = "library-0000000000000001";
+    char drive[PATH_MAX], kept[PATH_MAX], found[PATH_MAX], data[PATH_MAX];
+    assert(!path_join(drive, sizeof drive, cache, "driveA"));
+    assert(!path_join(kept, sizeof kept, drive, name));
+    assert(!path_join(data, sizeof data, kept, "Database2"));
+    assert(!make_dirs(data) && !path_join(old, sizeof old, data, "m.db"));
+    fd = open(old, O_CREAT|O_WRONLY|O_EXCL, 0600);
+    assert(fd >= 0 && write(fd, "library!", 8) == 8 && !close(fd));
+    mark_full("driveA", name);
+    assert(!kept_library(drive, found) && !strcmp(found, kept));
+    rc = seed_library(stick, "driveB", dst, 2000); err = errno;
+    int present = !access(old, F_OK), marked = !kept_library(drive, found);
+    fprintf(stderr, "kept library under pressure: seed=%d, no space=%d, database present=%d, still marked=%d\n",
+            rc, err == ENOSPC, present, marked);
+    int kept_ok = rc == -1 && err == ENOSPC && present && marked;
+    if (kept_ok) {
+        assert(!path_join(gen, sizeof gen, drive, "library-0000000000000000"));
+        assert(!make_dirs(gen) && !path_join(old, sizeof old, gen, "old.db"));
+        fd = open(old, O_CREAT|O_WRONLY|O_EXCL, 0600);
+        assert(fd >= 0 && write(fd, "old data", 8) == 8 && !close(fd));
+        assert(!seed_library(stick, "driveB", dst, 2000));
+        assert(access(old, F_OK) && errno == ENOENT);
+        assert(!kept_library(drive, found) && !strcmp(found, kept));
+        puts("cache pressure: reclaim an unkept generation beside the kept library");
+    }
+
     int tmp = open("/tmp", O_RDONLY|O_DIRECTORY);
     assert(tmp >= 0);
     remove_tree(tmp, strrchr(root, '/') + 1);
     close(tmp);
-    puts("cache deadline: preserve the prior generation on expiry; valid retry reclaims it");
+    assert(kept_ok);
     return 0;
 }

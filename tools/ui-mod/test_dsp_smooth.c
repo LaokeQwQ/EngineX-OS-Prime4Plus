@@ -715,9 +715,16 @@ static void test_room_broken_sample(void)
             for (unsigned i = 0; i < B; i++) CHECK(r[i] <= 0.9f && (l[i] == r[i] || (b == second && i == 100)));
             if (b == second + second / 10u) CHECK(g < 0.105f); /* 0.1 s later it is down */
             if (b == 4u * second) CHECK(g < 0.105f);           /* and stays there, with nothing but music since */
-            if (b == 17u * second - 1u) CHECK(g > 0.9999f && s.gain == 1.0f);
+            if (b == 17u * second - 1u) CHECK(g > 0.84f); /* 1.5 dB at the most: it is no mix (test_room_mixes) */
             last = g;
         }
+        for (unsigned b = 0; b < 450u * second; b++) { /* and those come back in some minutes */
+            for (unsigned i = 0; i < B; i++) l[i] = r[i] = 0.9f;
+            sc_room_planar(&s, l, r, B, rate);
+            CHECK(s.gain <= last * step);
+            last = s.gain;
+        }
+        CHECK(s.gain == 1.0f && r[B - 1] == 0.9f);
         if (k >= 12) flush_to_zero(0, was);
     }
 }
@@ -751,17 +758,20 @@ static void test_room(void)
             if (b > second / 2u) { if (g < low) low = g; if (g > high) high = g; }
         }
         CHECK(low > 0.333f && high < 0.3334f);
-        /* Quiet again: nothing for four seconds, then 2 dB a second, and at full level it is bit-exact again. */
-        unsigned waited = 0, rises = 0;
-        for (unsigned b = 0; b < 12u * second; b++) {
+        /* Quiet again: nothing for four seconds, then 2 dB a second to the 4.5 dB that it has learnt meanwhile, for they may have been a mix; there it stays for six minutes and comes
+         * up by 1 dB a minute; and at full level it is bit-exact again. */
+        unsigned waited = 0, rises = 0, stays = 0, creeps = 0;
+        for (unsigned b = 0; b < 700u * second; b++) {
             for (unsigned i = 0; i < B; i++) l[i] = r[i] = 0.1f;
             sc_room_planar(&s, l, r, B, rate);
             const float g = r[B - 1] / 0.1f;
-            if (g < 0.334f) waited++; else if (g < 1.0f) rises++;
-            if (b == 11u * second) CHECK(l[0] == 0.1f && s.gain == 1.0f);
+            CHECK(g < 1.00001f && g > 0.333f && (b < 20u * second || g < last * 1.0001f)); /* never a step */
+            if (g < 0.334f) waited++; else if (b < 15u * second && g > last * 1.0001f) rises++; else if (s.gain < 1.0f && (b < 20u * second || g < last * 1.0000001f) && !creeps) stays++; else if (s.gain < 1.0f) creeps++;
+            last = g;
         }
-        const double w = (double)waited * B / rate, up = (double)rises * B / rate;
-        CHECK(w > 3.0 && w < 4.1 && up > 4.6 && up < 4.9); /* 9.54 dB */
+        const double w = (double)waited * B / rate, up = (double)rises * B / rate, still = (double)stays * B / rate, slow = (double)creeps * B / rate;
+        CHECK(w > 3.0 && w < 4.1 && up > 2.4 && up < 2.9 && still > 350.0 && still < 375.0 && slow > 250.0 && slow < 285.0); /* 9.54 dB, 4.5 of them slowly */
+        CHECK(l[0] == 0.1f && s.gain == 1.0f);
         /* Not a number and infinite do not move it, and neither do no buffers. */
         for (unsigned i = 0; i < B; i++) l[i] = r[i] = 0.1f;
         l[3] = NAN; r[4] = INFINITY; l[5] = -INFINITY;
@@ -770,6 +780,102 @@ static void test_room(void)
         sc_room_planar(NULL, l, r, B, rate); sc_room_planar(&s, NULL, r, B, rate); sc_room_planar(&s, l, NULL, B, rate); sc_room_planar(&s, l, r, B, 0);
         CHECK(s.gain == 1.0f);
     }
+}
+
+/* #506 "Audio level seems to decrease when I'm mixing and goes back when the mix is done": until r10 the song that played went down by 4 to 5 dB in every mix and came up again
+ * after it. Two songs whose kicks add up, three mixes one after the other, 32 bars each; then a knob that is turned up by mistake; and a DJ who mixes no more. */
+static float room_db(const struct sc_room *s) { return 20.0f * log10f(sc_room_gain(s)); }
+static float room_play(struct sc_room *s, float peak, float faded, double seconds, unsigned rate, float *most, float *lowest)
+{
+    enum { B = 256 };
+    static float l[B], r[B];
+    const unsigned second = rate / B, half = second / 2u;
+    float was[256], out = 0.0f;
+    CHECK(half <= 256u);
+    for (unsigned k = 0; k < half; k++) was[k] = room_db(s);
+    for (unsigned b = 0; b < (unsigned)(seconds * second); b++) {
+        const double t = (double)b / second, beat = fmod(t, 0.484), kick = exp(-beat * 12.0), in = faded > 0.0f && t < faded ? t / faded : 1.0;
+        for (unsigned i = 0; i < B; i++) {
+            const double x = sin(2.0 * M_PI * 55.0 * ((double)b * B + i) / rate);
+            l[i] = r[i] = (float)((0.55 + (peak - 0.55) * in) * kick * x);
+        }
+        sc_room_planar(s, l, r, B, rate);
+        for (unsigned i = 0; i < B; i++) if (l[i] > out) out = l[i];
+        const float db = room_db(s), step = fabsf(db - was[b % half]); /* against half a second ago */
+        if (step > *most) *most = step;
+        if (db < *lowest) *lowest = db;
+        was[b % half] = db;
+    }
+    return out;
+}
+static void test_room_mixes(void)
+{
+    static const unsigned rates[] = {44100, 48000, 96000};
+    for (unsigned k = 0; k < 3; k++) {
+        const unsigned rate = rates[k];
+        struct sc_room s = {0};
+        float most = 0.0f, low = 0.0f, after[3];
+        (void)room_play(&s, 0.8f, 0.0f, 60.0, rate, &most, &low);
+        CHECK(s.gain == 1.0f && most == 0.0f); /* one song has its room */
+        for (unsigned mix = 0; mix < 3; mix++) {
+            const float top = room_play(&s, 1.32f, 8.0f, 62.0, rate, &most, &low); /* the second one comes in over 8 s: 2.4 dB too much */
+            (void)room_play(&s, 0.8f, 0.0f, 180.0, rate, &most, &low); /* three minutes of the next song alone */
+            after[mix] = room_db(&s);
+            CHECK(top < 1.4125f); /* what is left for the limiter meanwhile: never more than the 3 dB it is given */
+        }
+        CHECK(most < 0.65f && after[0] < -2.2f && after[0] > -2.6f && fabsf(after[1] - after[0]) < 0.1f && fabsf(after[2] - after[0]) < 0.1f);
+        /* A channel's gain by mistake 10 dB up for five seconds: at once down, and up again to 4 dB from there; the evening is not 10 dB quieter. */
+        most = 0.0f; low = 0.0f;
+        const float top = room_play(&s, 4.2f, 0.0f, 5.0, rate, &most, &low);
+        CHECK(low < -12.0f && low > -12.6f && top < 4.2f * 0.8f);
+        (void)room_play(&s, 0.8f, 0.0f, 20.0, rate, &most, &low);
+        CHECK(room_db(&s) > -6.0f && room_db(&s) < -2.4f);
+        /* A gain that was up by 10 dB for a whole minute and is turned down: two minutes later the level comes up by 6 dB a minute, to 5 dB, and only the rest takes its time. */
+        struct sc_room long_up = s;
+        (void)room_play(&long_up, 4.2f, 0.0f, 60.0, rate, &most, &low);
+        CHECK(room_db(&long_up) < -12.0f);
+        (void)room_play(&long_up, 0.8f, 0.0f, 115.0, rate, &most, &low);
+        CHECK(room_db(&long_up) < -12.0f);
+        most = 0.0f;
+        (void)room_play(&long_up, 0.8f, 0.0f, 90.0, rate, &most, &low);
+        CHECK(most < 0.07f && room_db(&long_up) > -5.2f && room_db(&long_up) < -4.8f);
+        /* and somebody who mixes no more has it all back, so slowly that nobody hears it. */
+        most = 0.0f;
+        (void)room_play(&s, 0.8f, 0.0f, 800.0, rate, &most, &low);
+        CHECK(s.gain == 1.0f && most < 0.02f);
+    }
+}
+
+/* "A hard beat or vocal peak will drop the level and in the breakdown of a track, the level gradually increases again, but then as soon as the beat kicks in again, that level is
+ * pulled back down again. The music no longer has any dynamic range" (#506). A beat that is `over` of full scale; every 11 s one stroke of a voice over it by `voice`, now and then
+ * across the border of two half seconds; from the second minute on a breakdown of 32 bars in every three minutes. */
+static void test_room_dynamics(void)
+{
+    enum { B = 256 };
+    static const struct { float over, voice; } plays[] = {{0.6f, 1.26f}, {0.75f, 1.259f}, {1.0f, 1.259f}, {1.0f, 1.39f}, {1.5f, 1.259f}, {2.0f, 1.39f}, {3.0f, 1.259f}};
+    static const unsigned rates[] = {44100, 48000, 96000};
+    static float l[B], r[B];
+    for (unsigned k = 0; k < 3; k++)
+        for (unsigned p = 0; p < sizeof plays / sizeof *plays; p++) {
+            const unsigned rate = rates[k];
+            struct sc_room s = {0};
+            float low = 9.0f, high = -99.0f, out = 0.0f;
+            for (unsigned b = 0; b < 420u * (rate / B); b++) {
+                const double t = (double)b * B / rate, beat = fmod(t, 0.484), slot = fmod(t, 11.0) - 3.0 - 0.037 * floor(t / 11.0);
+                const int quiet = fmod(t, 180.0) > 60.0 && fmod(t, 180.0) < 122.0, voice = !quiet && slot > 0.0 && slot < 0.04;
+                const float peak = quiet ? 0.1f : voice ? plays[p].over * plays[p].voice : plays[p].over * (float)exp(-beat * 9.0);
+                for (unsigned i = 0; i < B; i++) l[i] = r[i] = i % 2 ? peak : -peak;
+                sc_room_planar(&s, l, r, B, rate);
+                if (l[1] > out && t > 45.0) out = l[1];
+                const float db = room_db(&s);
+                if (t < 45.0) continue; /* it has found its level: a third of a dB a second is learnt */
+                if (db < low) low = db;
+                if (db > high) high = db;
+            }
+            const float should = plays[p].over > 1.0f ? -20.0f * log10f(plays[p].over) : 0.0f;
+            CHECK(high - low < 0.05f && fabsf(low - should) < 0.1f); /* it stands: through the voices, the breakdowns and the beats that come back */
+            CHECK(out < 1.4125f);
+        }
 }
 
 static float gain_run(struct sc_gain *g, struct sc_lim *lim, unsigned rate, float amp, int blocks, float *peak_out)
@@ -892,6 +998,60 @@ static float hat_amplitude(const float *samples, unsigned frames, unsigned rate)
         im += samples[i] * sin(phase);
     }
     return (float)(2.0 * hypot(re, im) / (double)frames);
+}
+
+/* #64 A song that fades out is not brought back up, and what is left behind it neither. A passage that stays quiet still is. */
+struct fade_run {
+    struct sc_gain g;
+    struct sc_lim lim;
+    unsigned long long t;
+    float most; /* the largest gain since it was last set to 0 */
+};
+/* `seconds` of a beat (a 55 Hz kick twice a second over a tone), its level gliding from `from` dB to `to` dB under 0.9 */
+static void fade_play(struct fade_run *f, double seconds, float from, float to)
+{
+    enum { RATE = 44100, B = 225 };
+    float l[B], r[B];
+    const int blocks = (int)(seconds * RATE / B);
+    for (int b = 0; b < blocks; b++) {
+        const float amp = 0.9f * powf(10.0f, (from + (to - from) * (float)b / (float)blocks) / 20.0f);
+        for (int i = 0; i < B; i++, f->t++) {
+            const unsigned beat = (unsigned)(f->t % (RATE / 2));
+            const float kick = beat < RATE / 8 ? sinf(6.2831853f * 55.0f * (float)beat / RATE) * (1.0f - (float)beat / (RATE / 8)) : 0.0f;
+            l[i] = r[i] = amp * (0.65f * kick + 0.35f * sinf(6.2831853f * 220.0f * (float)(f->t % RATE) / RATE));
+        }
+        sc_gain_set_rate(&f->g, RATE);
+        sc_lim_set_rate(&f->lim, RATE);
+        sc_gain_planar(&f->g, l, r, B);
+        sc_lim_planar(&f->lim, l, r, B);
+        if (f->g.gain > f->most) f->most = f->g.gain;
+    }
+}
+
+static void test_auto_gain_fade(void)
+{
+    static const float fade_seconds[] = { 8.0f, 15.0f, 30.0f, 60.0f };
+    for (unsigned k = 0; k < sizeof fade_seconds / sizeof *fade_seconds; k++) {
+        struct fade_run f = {0};
+        fade_play(&f, 20.0, 0.0f, 0.0f);
+        CHECK(f.g.gain < 1.01f); /* a loud song stays as it is */
+        f.most = 0.0f;
+        fade_play(&f, fade_seconds[k], 0.0f, -60.0f);
+        CHECK(f.most < 1.06f); /* not even half a dB, however long it takes */
+        fade_play(&f, 10.0, -60.0f, -60.0f);
+        CHECK(f.g.gain < 1.06f); /* and nothing of it stays for what is left */
+    }
+    /* A passage that stays 10 dB down is brought up as before, a few seconds later. */
+    struct fade_run q = {0};
+    fade_play(&q, 20.0, 0.0f, 0.0f);
+    fade_play(&q, 25.0, -10.0f, -10.0f);
+    CHECK(q.g.gain > 1.7f);
+    /* A song that begins quiet and grows: brought up, and down again as it grows. */
+    struct fade_run up = {0};
+    fade_play(&up, 15.0, -20.0f, -20.0f);
+    CHECK(up.g.gain > 2.5f);
+    fade_play(&up, 15.0, -20.0f, 0.0f);
+    CHECK(up.g.gain < 1.3f);
 }
 
 static void test_auto_gain_pumping(void)
@@ -1576,9 +1736,12 @@ int main(void)
     test_master_limiter();
     test_master_limiter_rate();
     test_room();
+    test_room_mixes();
+    test_room_dynamics();
     test_room_broken_sample();
     test_auto_gain();
     test_auto_gain_pumping();
+    test_auto_gain_fade();
     test_pioneer_fx();
     test_pioneer_filter_cache();
     test_pioneer_extended_fx();

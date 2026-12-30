@@ -7,8 +7,8 @@
 LOUD_DVS=0: without DVS only, for a run with SBX_HOOK_OFF="dsp-guards song-sound ..." beside one with everything on: is it ours or Engine's? LOUD_TEMPO=1.03 with
 SBX_KEYLOCK=1 plays the songs that much faster, Key Lock on.
 
-With DVS on a deck other than Deck 4 the mixer hardware works its second way, 20 dB quieter, and mixer_inputs.h gives 14 of them back: 4 dB are left above a song at
-full level, where Engine alone has 18. The same seconds of a loud song, one deck and two, are played at five places of the gain knob without DVS and with it, and
+With DVS on a deck other than Deck 4 the mixer hardware works its second way, 20 dB quieter. mixer_inputs.h gives the master 10 of them back, which leaves 5 dB above a
+song at full level, and the headphones 14: 1 dB. Engine alone has 15. The same seconds of a loud song, one deck and two, are played at five places of the gain knob without DVS and with it, and
 what comes out of the sockets (hw.rec) is laid over what each deck gives alone, without DVS and with the knob in the middle. What is left over is no longer the song.
 """
 import math
@@ -49,7 +49,7 @@ def heard(ask, a, b):
     return v[:, 0] / 32768.0, v[:, 2] / 32768.0, v[:, 4]
 
 
-def play(ask, knob, seconds=6.0):
+def play(ask, knob, seconds=8.0):
     """The same seconds of the songs again, on decks that stand at the same place."""
     for k in (127, knob):  # the middle is not quite the same from below and from above
         ask.js("for (const d of %s) { tr('/Engine/Deck' + d + '/Play').state = false; tr('/Engine/Mixer/Channel' + d + '/Trim/Knob').unnormalized = %d }" % (ask.decks, k)); time.sleep(0.3)
@@ -71,7 +71,7 @@ def laid_over(x, refs):
     for ref in refs:
         lag = int(np.argmax(np.fft.irfft(np.fft.rfft(x[:n], 2 * n) * np.conj(np.fft.rfft(ref[:n], 2 * n)))))
         start.append(lag - (2 * n if lag > n else 0))
-    live = max(s + np.nonzero(np.abs(ref) > 0.001)[0][0] for s, ref in zip(start, refs)) + RATE  # after the first second
+    live = max(s + np.nonzero(np.abs(ref) > 0.001)[0][0] for s, ref in zip(start, refs)) + 3 * RATE  # up to 3 dB too much are the limiter's until the beat has come again
     n = min(4 * RATE, len(x) - live, *(len(ref) - (live - s) for s, ref in zip(start, refs)))
     x, a = x[live:live + n], np.stack([ref[live - s:live - s + n] for s, ref in zip(start, refs)], 1)
     w = RATE // 20; k, at = np.hanning(w)[:, None], np.arange(0, n - w, w // 2)
@@ -98,7 +98,7 @@ def run(ask):
         ask.decks = decks
         for on in (False, True) if os.environ.get("LOUD_DVS", "1") == "1" else (False,):
             ask.settings(**({"dvs_deck3": "auto", "dvs_start3": 0} if on else {}))
-            play(ask, KNOB[0], 3.0)  # not looked at: the hardware changes over
+            play(ask, KNOB[0], 3.0 if on else 13.0)  # not looked at: the hardware changes over, and the decks come up slowly after the way with CH3
             for knob in KNOB:
                 *out, way, top = play(ask, knob)
                 name, got = "%d deck%s, DVS %s, gain knob at %3d" % (len(decks), "s" if len(decks) > 1 else "", "on" if on else "off", knob), []
@@ -110,7 +110,7 @@ def run(ask):
                     ask.check(knob == 127 or bent < -40, "%s: the %s is the song" % (name, what))
                     ask.check(knob == 127 or not on or moves < base[k] + 0.5, "%s: the %s does not pump" % (name, what))
                     if on and knob == 64 and len(decks) == 1:
-                        ask.check(abs(against + 6) < 0.5, "%s: the %s is 6 dB down, as ever: %.1f dB" % (name, what, against))
+                        ask.check(abs(against + (10, 6)[k]) < 0.5, "%s: the %s is %d dB down: %.1f dB" % (name, what, (10, 6)[k], against))
                 if not on:
                     base = [m for _, _, _, m in got]
                 ask.say("     %s: channel meter %5.1f dB, %2d of 10 lights; %s; way %s" % (name, top, sum(top >= v for v in LEDS), "; ".join(

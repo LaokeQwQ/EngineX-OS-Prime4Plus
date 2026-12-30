@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
@@ -81,7 +81,7 @@ func (s *stallReader) Stop() {
 
 // Only downloads this pipeline named are ever evicted: Save's and Deemix's <id>.
 // subsonic-<id> is the name Subsonic downloads had up to 5.3.0.5; they are nas-<hash> now.
-var evictable = regexp.MustCompile(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|official-[a-z0-9]+-[A-Za-z0-9._]+\.(ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}\.(flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
+var evictable = lazyre.New(`^((netease-|soundcloud-|beatport-)?\d+\.(flac|mp3|mp4)|spotify-[A-Za-z0-9]+\.(ogg|flac|mp3|mp4)|applemusic-(i\.)?[A-Za-z0-9]+\.flac|official-[a-z0-9]+-[A-Za-z0-9._]+\.(ogg|flac|mp3|mp4)|cloud-[0-9a-f]{64}\.(flac|mp3|ogg|m4a|aac|wav|aif|aiff|alac)|nas-[0-9a-f]{64}\.[^/]*|subsonic-[A-Za-z0-9_-]*\.[^/]*)$`)
 
 // A cache name is one plain file name. It is built from a track ID that came from outside,
 // so a name with a path in it is never joined to the cache directory.
@@ -311,7 +311,7 @@ func (c *Client) fetchPartsFor(ctx context.Context, f io.Writer, parts []part, t
 	return nil
 }
 
-var byteRange = regexp.MustCompile(`(?i)^bytes ([0-9]+)-([0-9]+)/([0-9]+)$`)
+var byteRange = lazyre.New(`(?i)^bytes ([0-9]+)-([0-9]+)/([0-9]+)$`)
 
 func mediaRange(s string) (from, to, total int64, ok bool) {
 	m := byteRange.FindStringSubmatch(strings.TrimSpace(s))
@@ -369,7 +369,7 @@ func (c *Client) tryPart(ctx context.Context, p part, total int64, etag string) 
 	}
 	resp, err := c.media().Do(req)
 	if err != nil {
-		return nil, true, transferErr(err, "audio: transfer failed")
+		return nil, true, transferErr(ctx, err, "audio: transfer failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != want {
@@ -390,8 +390,8 @@ func (c *Client) tryPart(ctx context.Context, p part, total int64, etag string) 
 	data, err = io.ReadAll(io.LimitReader(sr, limit+1))
 	sr.Stop()
 	switch {
-	case err != nil && reqCtx.Err() == nil:
-		return nil, true, transferErr(err, "audio: transfer interrupted")
+	case err != nil && ctx.Err() == nil && (reqCtx.Err() == nil || providers.LinePlayed(ctx)):
+		return nil, true, transferErr(ctx, err, "audio: transfer interrupted")
 	case err != nil || len(data) == 0 || int64(len(data)) > limit || (resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength),
 		p.from >= 0 && int64(len(data)) != p.to-p.from+1:
 		return nil, true, errors.New("audio: transfer interrupted")
@@ -400,10 +400,10 @@ func (c *Client) tryPart(ctx context.Context, p part, total int64, etag string) 
 }
 
 // transferErr says what broke without quoting the address. A timeout has cost its time
-// already, so only a line that is really gone is a lineCut.
-func transferErr(err error, text string) error {
+// already unless a deck is still playing the song.
+func transferErr(ctx context.Context, err error, text string) error {
 	var late interface{ Timeout() bool }
-	if errors.As(err, &late) && late.Timeout() {
+	if errors.As(err, &late) && late.Timeout() && !providers.LinePlayed(ctx) {
 		return errors.New(text)
 	}
 	return lineCut(text)
@@ -459,7 +459,7 @@ func (c *Client) fetchSplit(ctx context.Context, f io.Writer, address string) er
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return transferErr(err, "audio: transfer failed")
+		return transferErr(ctx, err, "audio: transfer failed")
 	}
 	sr := newStallReader(resp.Body, mediaStallTimeout, reqCancel)
 	cleanup := func() {
@@ -527,10 +527,10 @@ func bodyErr(ctx context.Context, err error, stalled bool) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if stalled || errors.As(err, new(*fs.PathError)) {
+	if stalled && !providers.LinePlayed(ctx) || errors.As(err, new(*fs.PathError)) {
 		return errors.New("audio: transfer interrupted")
 	}
-	return transferErr(err, "audio: transfer interrupted")
+	return transferErr(ctx, err, "audio: transfer interrupted")
 }
 
 // SaveSplit stores the file at address as name.flac or name.mp3, fetched as
@@ -582,9 +582,11 @@ func (c *Client) SaveSplit(ctx context.Context, name, address string) (*Download
 // RemoveStaleParts clears unfinished downloads left by a previous run. Every writer of
 // the cache has its own temporary name: a NAS download, a cloud drive's and a tag
 // rewrite too. Trim counts them against the cache budget and never evicts them.
-// deemixd clears its own (.deemix-*.part) when it starts.
+// deemixd clears its own (.deemix-*.part) when it starts. The lists kept beside the songs
+// are written under a name of their own first (providers.SaveJSON); one is left when the
+// service is killed, or the unit loses its power, in the middle of that.
 func (c *Client) RemoveStaleParts() {
-	for _, pattern := range []string{".part-*", ".tmp-download-*", ".cloud-*.part", ".*.tag.tmp"} {
+	for _, pattern := range []string{".part-*", ".tmp-download-*", ".cloud-*.part", ".*.tag.tmp", ".credential-*"} {
 		parts, _ := filepath.Glob(filepath.Join(c.DownloadDir, pattern))
 		for _, p := range parts {
 			os.Remove(p)
@@ -860,7 +862,7 @@ func (c *Client) fetchWhole(ctx context.Context, f io.Writer, address string) er
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return transferErr(err, "audio: transfer failed")
+		return transferErr(ctx, err, "audio: transfer failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

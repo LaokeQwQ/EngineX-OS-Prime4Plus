@@ -96,6 +96,51 @@ func newCDJBench(t *testing.T, state, stream string) *cdjBench {
 	return &cdjBench{T: t, s: s, c: s.cdjStreams, stream: stream, db: db}
 }
 
+func TestCDJStreamsStampChangesOnSameCountRenameAndIgnoresPartFiles(t *testing.T) {
+	stream := t.TempDir()
+	b := newCDJBench(t, t.TempDir(), stream)
+	fixed := time.Unix(1700000000, 0)
+	setDir := func() {
+		if err := os.Chtimes(stream, fixed, fixed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(stream, ".part-991"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stream, "deezer-100.mp3"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setDir()
+	before := b.c.stampOf()
+	if err := os.Rename(filepath.Join(stream, ".part-991"), filepath.Join(stream, "deezer-200.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	setDir()
+	renamed := b.c.stampOf()
+	if before == renamed {
+		t.Fatal("same-count rename did not change CDJ stamp")
+	}
+	if err := os.Remove(filepath.Join(stream, "deezer-100.mp3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stream, "deezer-300.mp3"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setDir()
+	replaced := b.c.stampOf()
+	if renamed == replaced {
+		t.Fatal("same-count replacement did not change CDJ stamp")
+	}
+	if err := os.WriteFile(filepath.Join(stream, ".part-999"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	setDir()
+	if got := b.c.stampOf(); got != replaced {
+		t.Fatalf("partial download changed stamp: %s != %s", got, replaced)
+	}
+}
+
 func (b *cdjBench) put(name string, data []byte) {
 	b.Helper()
 	part := filepath.Join(b.stream, ".part-"+name) // as a download comes in

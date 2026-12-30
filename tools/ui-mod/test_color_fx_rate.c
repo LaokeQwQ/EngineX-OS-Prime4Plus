@@ -637,11 +637,12 @@ static void test_rate_switch(void)
 /* ---- 6. Rate 0 is the legacy 48 kHz bit for bit, and 0 -> 48000 is no change at all ---- */
 static void test_rate_zero(void)
 {
-    /* FNV-1a over 2000 blocks of seeded noise, as measured on 76834a23 on each platform: Spiral, Pitch Echo, Slip Roll, Dub Echo, Space and Jet Flanger */
+    /* FNV-1a over 2000 blocks of seeded noise, as measured on 76834a23 on each platform: Spiral, Pitch Echo, Slip Roll, Dub Echo, Space and Jet Flanger. Slip Roll again
+     * when its first round came to be faded in over the track */
 #if defined(__arm__)
-    static const unsigned long long want[7] = {0, 0x07252456d748d101ull, 0x1520c21b7fc233ffull, 0x0405a132e9eed663ull, 0xac083022b97e2e51ull, 0x14c0a40d30edf9eeull, 0x756df84e15f82e71ull};
+    static const unsigned long long want[7] = {0, 0x07252456d748d101ull, 0x1520c21b7fc233ffull, 0x5d18e49f0fc4f6cdull, 0xac083022b97e2e51ull, 0x14c0a40d30edf9eeull, 0x756df84e15f82e71ull};
 #elif defined(__aarch64__)
-    static const unsigned long long want[7] = {0, 0x4904d811566ff8a7ull, 0x3cd095e369bbefa1ull, 0xa84a1c4166b7ba9dull, 0x1e29d8637aaef251ull, 0x051aa8f78eb2ada4ull, 0xa40969d570827209ull};
+    static const unsigned long long want[7] = {0, 0x4904d811566ff8a7ull, 0x3cd095e369bbefa1ull, 0xf2a572dac4c892e5ull, 0x1e29d8637aaef251ull, 0x051aa8f78eb2ada4ull, 0xa40969d570827209ull};
 #else
     static const unsigned long long want[7] = {0}; /* the hashes depend on the platform's floating point: pinned for armhf and aarch64 only */
 #endif

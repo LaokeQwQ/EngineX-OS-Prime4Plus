@@ -14,13 +14,14 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/internal/smbclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
@@ -165,7 +166,7 @@ const gen1UnbindShadow = `while umount "$1" 2>/dev/null; do :; done`
 
 // sha512CryptHash is a whole SHA-512 crypt hash as sshSetPassword's `openssl passwd -6` writes it:
 // $6$, an optional rounds=N$, a salt of 1-16 and a hash of exactly 86 characters of [./0-9A-Za-z].
-var sha512CryptHash = regexp.MustCompile(`^\$6\$(rounds=[0-9]{1,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$`)
+var sha512CryptHash = lazyre.New(`^\$6\$(rounds=[0-9]{1,9}\$)?[./0-9A-Za-z]{1,16}\$[./0-9A-Za-z]{86}$`)
 
 // usableShadowStore: a stored password is used only from a regular file of its own that is a whole
 // shadow file with one root line holding a whole hash (sha512CryptHash). It replaces all of
@@ -713,7 +714,140 @@ func (m RemoteMount) smbURL() string {
 	return (&url.URL{Scheme: "smb", Host: host, Path: "/" + strings.TrimLeft(m.RemotePath, "/")}).String()
 }
 
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func validMountName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) || hasControlRune(name) {
+		return errors.New("mount name must be one folder name without separators or control characters")
+	}
+	return nil
+}
+
+func validMountHost(raw string) error {
+	if raw == "" || hasControlRune(raw) {
+		return errors.New("host must not be empty or contain control characters")
+	}
+	host := strings.TrimSpace(raw)
+	if host == "" || strings.HasPrefix(host, "-") {
+		return errors.New("host must not be empty or start with '-'")
+	}
+	for _, r := range host {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errors.New("host must not contain whitespace")
+		}
+	}
+	return nil
+}
+
+func validSFTPUsername(username string) error {
+	if username == "" {
+		return nil
+	}
+	if strings.HasPrefix(username, "-") {
+		return errors.New("SFTP username must not start with '-'")
+	}
+	for _, r := range username {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return errors.New("SFTP username must not contain whitespace")
+		}
+	}
+	return nil
+}
+
+func hasMountOptUnsafe(s string) bool {
+	return strings.ContainsRune(s, ',') || hasControlRune(s)
+}
+
+func defaultMountName(proto, host string) string {
+	clean := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(host), "http://"), "https://")
+	clean = strings.Map(func(r rune) rune {
+		switch r {
+		case '.', '/', ':':
+			return '-'
+		default:
+			return r
+		}
+	}, clean)
+	clean = strings.Trim(clean, "-")
+	if clean == "" {
+		clean = "drive"
+	}
+	return proto + "-" + clean
+}
+
+func directMediaChild(mediaRoot, mountPoint string) (string, error) {
+	root := filepath.Clean(strings.TrimSpace(mediaRoot))
+	if root == "" || !filepath.IsAbs(root) {
+		return "", errors.New("media root must be absolute")
+	}
+	raw := strings.TrimSpace(mountPoint)
+	if raw == "" || hasControlRune(raw) || strings.ContainsRune(raw, '\\') || !filepath.IsAbs(raw) {
+		return "", errors.New("mount point must be one direct folder below the media root")
+	}
+	for _, segment := range strings.Split(raw, string(filepath.Separator)) {
+		if segment == "." || segment == ".." {
+			return "", errors.New("mount point contains a dot segment")
+		}
+	}
+	clean := filepath.Clean(raw)
+	if filepath.Dir(clean) != root || validMountName(filepath.Base(clean)) != nil {
+		return "", errors.New("mount point must be one direct folder below the media root")
+	}
+	if fi, err := os.Lstat(clean); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return "", errors.New("mount point must be a real directory")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	return clean, nil
+}
+
+func isDrivePlace(mountPoint string) bool {
+	if mountedAt(mountPoint) {
+		return true
+	}
+	entries, err := os.ReadDir(mountPoint)
+	return err == nil && len(entries) > 0
+}
+
+func usesKernelMountOpts(proto string) bool {
+	switch proto {
+	case "smb":
+		return kernelCIFS()
+	case "webdav":
+		_, err := mountLookPath("mount.davfs")
+		return err == nil
+	default:
+		return false
+	}
+}
+
+func mountCredentialError() error {
+	return errors.New("username and password cannot contain commas or control characters when mounting with kernel CIFS or mount.davfs")
+}
+
 func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
+	if err := validMountHost(m.Host); err != nil {
+		return err
+	}
+	point, err := directMediaChild(s.mediaRoot(), m.MountPoint)
+	if err != nil {
+		return err
+	}
+	m.MountPoint = point
+	if strings.EqualFold(m.Protocol, "sftp") || strings.EqualFold(m.Protocol, "sshfs") {
+		if err := validSFTPUsername(m.Username); err != nil {
+			return err
+		}
+	}
 	runner := getSystemRunner()
 	_ = os.MkdirAll(m.MountPoint, 0o755)
 
@@ -735,6 +869,9 @@ func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
 			return err
 		}
 	case "smb", "cifs":
+		if kernelCIFS() && (hasMountOptUnsafe(m.Username) || hasMountOptUnsafe(m.Password)) {
+			return mountCredentialError()
+		}
 		if !kernelCIFS() {
 			m.Mounted = false
 			ctx, cancel := context.WithTimeout(ctx, rbxProbeTime)
@@ -770,6 +907,9 @@ func (s *Server) mountRemote(ctx context.Context, m *RemoteMount) error {
 	case "webdav":
 		if _, err := mountLookPath("mount.davfs"); err != nil {
 			return errors.New("WebDAV mount unavailable: mount.davfs is not installed; use the NAS source instead")
+		}
+		if hasMountOptUnsafe(m.Username) || hasMountOptUnsafe(m.Password) {
+			return mountCredentialError()
 		}
 		scheme := "http"
 		if m.Port == 443 || strings.HasPrefix(m.Host, "https://") {
@@ -928,8 +1068,8 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	host := strings.TrimSpace(in.Host)
-	if host == "" {
-		fail(w, http.StatusBadRequest, errors.New("host cannot be empty"))
+	if err := validMountHost(in.Host); err != nil {
+		fail(w, http.StatusBadRequest, err)
 		return
 	}
 
@@ -955,17 +1095,32 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
-		name = fmt.Sprintf("%s-%s", proto, strings.ReplaceAll(host, ".", "-"))
+		name = defaultMountName(proto, host)
+	}
+	if err := validMountName(name); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
 	}
 
 	mountPoint := strings.TrimSpace(in.MountPoint)
 	if mountPoint == "" {
 		mountPoint = filepath.Join(s.mediaRoot(), name)
 	}
-
-	enabled := true
-	if in.Enabled != nil {
-		enabled = *in.Enabled
+	enabled := in.Enabled == nil || *in.Enabled
+	// The place is looked at when something is to be mounted there. An entry that is switched off is only kept.
+	if enabled {
+		place, err := directMediaChild(s.mediaRoot(), mountPoint)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		mountPoint = place
+	}
+	if proto == "sftp" {
+		if err := validSFTPUsername(strings.TrimSpace(in.Username)); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
 	}
 
 	s.uiMu.Lock()
@@ -994,6 +1149,17 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	for i, saved := range list {
+		if enabled && i != existingIdx && filepath.Clean(saved.MountPoint) == mountPoint {
+			fail(w, http.StatusBadRequest, errors.New("mount point is already used by another saved mount"))
+			return
+		}
+	}
+	sameOwnPlace := existingIdx >= 0 && filepath.Clean(list[existingIdx].MountPoint) == mountPoint
+	if enabled && !sameOwnPlace && isDrivePlace(mountPoint) {
+		fail(w, http.StatusBadRequest, errors.New("mount point is already in use by a drive"))
+		return
+	}
 
 	pass := in.Password
 	if pass == "***" {
@@ -1019,15 +1185,21 @@ func (s *Server) handleMountsPost(w http.ResponseWriter, r *http.Request) {
 	if pass == "" && existingIdx >= 0 && mountTarget(list[existingIdx]) == mountTarget(m) {
 		m.Password = list[existingIdx].Password
 	}
+	if usesKernelMountOpts(proto) && (hasMountOptUnsafe(m.Username) || hasMountOptUnsafe(m.Password)) {
+		fail(w, http.StatusBadRequest, mountCredentialError())
+		return
+	}
 
 	// BH-GC2-14: a share switched off is unmounted, a changed one is mounted afresh, and a mount
 	// that fails is reported (the settings are kept) instead of answering 200 with mounted: true.
 	if existingIdx >= 0 && mountedAt(list[existingIdx].MountPoint) {
 		old := list[existingIdx]
-		if err := s.unmountRemote(r.Context(), &old); err != nil {
-			// Never stack another share on a busy mount or switch its NAS record.
-			fail(w, http.StatusConflict, errors.New("could not unmount share; release it and retry"))
-			return
+		if _, err := directMediaChild(s.mediaRoot(), old.MountPoint); err == nil {
+			if err := s.unmountRemote(r.Context(), &old); err != nil {
+				// Never stack another share on a busy mount or switch its NAS record.
+				fail(w, http.StatusConflict, errors.New("could not unmount share; release it and retry"))
+				return
+			}
 		}
 	}
 	var mountErr error
@@ -1106,9 +1278,11 @@ func (s *Server) handleMountsDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep the entry for retry on a busy mount. A userspace-only share
 	// or one already gone after a reboot can still be forgotten.
-	if err := s.unmountRemote(r.Context(), &target); err != nil && mountedAt(target.MountPoint) {
-		fail(w, http.StatusConflict, errors.New("could not unmount share; release it and retry"))
-		return
+	if _, err := directMediaChild(s.mediaRoot(), target.MountPoint); err == nil {
+		if err := s.unmountRemote(r.Context(), &target); err != nil && mountedAt(target.MountPoint) {
+			fail(w, http.StatusConflict, errors.New("could not unmount share; release it and retry"))
+			return
+		}
 	}
 	list = append(list[:found], list[found+1:]...)
 

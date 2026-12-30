@@ -649,6 +649,24 @@ func (c *LiveStemsController) FeedPlayhead(deck int, rawPath string, frame int64
 	return true
 }
 
+// FeedLoop tells of the loop that is set on a deck, or that there is none any more (LiveScheduler.OnLoop).
+func (c *LiveStemsController) FeedLoop(deck int, rawPath string, loop stems.FrameRange) bool {
+	if deck < 1 || deck > 4 {
+		return false
+	}
+	path := strings.TrimSpace(rawPath)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.syncRenderer(c.renderer()) || !c.enabled {
+		return false
+	}
+	old := c.active[deck-1]
+	if old == "" || (path != "" && path != old) {
+		return false
+	}
+	return c.opts.Scheduler.OnLoop(deck, loop)
+}
+
 // FeedUnload clears live segment state when a deck unloads or is loading.
 func (c *LiveStemsController) FeedUnload(deck int) {
 	if deck < 1 || deck > 4 {

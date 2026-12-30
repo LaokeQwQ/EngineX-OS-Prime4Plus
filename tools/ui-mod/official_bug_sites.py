@@ -155,6 +155,36 @@ def flush_zero(engine):
     return "%d instructions that set it: read them" % sets if sets else "warned of, and nothing in the program sets it: the bug is still there"
 
 
+def unordered_writes(engine):
+    """No place of ours: Engine's own file layer tells SQLite that the system writes in the order it was asked to (SQLITE_IOCAP_SEQUENTIAL), so that SQLite
+    never syncs the rollback journal. What says so is one small function that answers 0xc00."""
+    if b"NetworkVirtualFilesystem" not in engine.file:
+        return "Engine no longer names its file layer: read how it opens a library now"
+    code = [0xD503245F, 0x52818000, 0xD65F03C0] if engine.wide else [0xE52DB004, 0xE3A00B03, 0xE28DB000, 0xE28BD000, 0xE49DB004, 0xE12FFF1E]
+    w = engine.words
+    found = np.ones(len(w) - len(code) + 1, dtype=bool)
+    for k, word in enumerate(code):
+        found &= w[k:len(found) + k] == word
+    if found.any():
+        return "its file layer still says so: the bug is still there"
+    return "the function that said so is not there: trace the order of a commit, then cut it"
+
+
+def song_numbers(engine):
+    """A line of an official screen, not a place in the code: the list hands a ticked song on by a number that a script cannot hold exactly."""
+    if b"uniqueID: row.modelData.trackId" in engine.file:
+        return "Select.qml still hands the row's number on: the bug is still there"
+    return "that line is gone: read Select.qml, then tick songs at library number 40 with the official screens"
+
+
+# checklist row, what the DJ notices, how the whole program is asked
+WHOLE = [
+    (506, "silence costs more than music: flush to zero", flush_zero),
+    (465, "a drive pulled while its library is written: no journal", unordered_writes),
+    (1483, "fifth insertion: a neighbour of the ticked song is taken", song_numbers),
+]
+
+
 def main():
     more = "-v" in sys.argv
     if len(sys.argv) != 3 + more:
@@ -184,7 +214,8 @@ def main():
         print("  row %-4d %-58s %3d of %3d at %#x (elsewhere %d)  %s" % (row, what, same, n, at + before, other, say), flush=True)
         if more and same < n:
             print("           " + " ".join("+%#x:%08x>%08x" % (4 * k, old[k], now[k]) for k in np.flatnonzero(differ)))
-    print("  row #506 %-57s %s" % ("silence costs more than music: flush to zero", flush_zero(new)))
+    for row, what, ask in WHOLE:
+        print("  row #%-3d %-57s %s" % (row, what, ask(new)))
 
 
 if __name__ == "__main__":

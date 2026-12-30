@@ -29,6 +29,7 @@
 #     hard power cut;
 #  3. boot2: second boot after the power cut on the same /data (running-sentinel, dirty QML cache purge,
 #     settings and library persist, hooks, daemons, clean stop).
+# GATE_BACK=1 also boots the previous image and returns to this one on that same data (gate-wayback.sh).
 # Exit 0 only when every check passed. Evidence: <work dir>/results.txt and the logs next to it.
 # Destructive deck paths are shimmed and logged, never run: systemctl, systemd-run, reboot, kexec,
 # encrypt-fs.sh (fscrypt on /data), az01-update (and --erase-data in particular). CAP_SYS_TIME is dropped.
@@ -41,6 +42,7 @@ TOOL=$REPO/tools/az01-packer/gen2_gate_tool.py
 . "$REPO/tools/az01-packer/elf-loader-audit.sh"
 . "$REPO/tools/az01-packer/deck-root.sh"
 . "$REPO/tools/az01-packer/gate-own-import.sh"
+. "$REPO/tools/az01-packer/gate-wayback.sh"
 PATH_DECK=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 pass() { echo "PASS $*" | tee -a "$W/results.txt"; }
@@ -92,10 +94,10 @@ tcp_listening() {
         FNR > 1 && $4 == "0A" { m = split($2, a, ":"); if (toupper(a[m]) in want) found = 1 } END { exit !found }' \
         "$R/proc/net/tcp" "$R/proc/net/tcp6" 2>/dev/null
 }
-stream_sync_ports_free() { ! tcp_listening 1F90 1F91 19C3; }  # 8080 web, 8081 loopback API, 6595 embedded deemixd
+stream_sync_ports_free() { ! tcp_listening 1F90 46A8 1F91 19C3; }  # 8080 web, 18088 remote console (8081 before 5.4.0.6), 6595 embedded deemixd
 
 # Outside systemd boot-activate.sh starts stream-sync (and sshd) itself: that is its chroot branch. On a deck systemd runs the
-# unit instead, so stop that copy and let the unit's own start take :8080 / :8081 / :6595. Left running, it wins the bind, the
+# unit instead, so stop that copy and let the unit's own start take :8080 / :18088 / :6595. Left running, it wins the bind, the
 # unit's copy exits ("address already in use") and the "still running" check sees a dead pid.
 stop_activator_stream_sync() {
     in_root /run/gate/pkill -TERM -f 'enginex-suite stream-sync --listen' || :
@@ -137,14 +139,14 @@ prolink_udp_closed_and_clean() { [ -z "$(prolink_udp_ports "$1")" ] && [ ! -e "$
 # for a rekordbox stick there (2026-12-22) wraps functions as on armhf, adds no edit and is checked by name.
 model_setup() {
     case $PREFIX in
-        SCLIVE4)          BOARD=jp21;  applied=36 ;;
-        SCLIVE2)          BOARD=jp20;  applied=33 ;;
-        PRIME4PLUS)       BOARD=jc11s; applied=36 ;;
-        PRIMEGOPLUS)      BOARD=jp11s; applied=36 ;;
-        MIXSTREAMPROPLUS) BOARD=nh08s; applied=35 ;;
-        MIXSTREAMPROGO)   BOARD=nh10;  applied=35 ;;
-        PRIME4G2)         BOARD=jp24;  applied=28 ;;
-        SYSTEMONE)        BOARD=rmz2;  applied=28 ;;
+        SCLIVE4)          BOARD=jp21;  applied=37 ;;
+        SCLIVE2)          BOARD=jp20;  applied=34 ;;
+        PRIME4PLUS)       BOARD=jc11s; applied=37 ;;
+        PRIMEGOPLUS)      BOARD=jp11s; applied=37 ;;
+        MIXSTREAMPROPLUS) BOARD=nh08s; applied=36 ;;
+        MIXSTREAMPROGO)   BOARD=nh10;  applied=36 ;;
+        PRIME4G2)         BOARD=jp24;  applied=29 ;;
+        SYSTEMONE)        BOARD=rmz2;  applied=29 ;;
         *) echo "$PREFIX is not a second-generation model" >&2; exit 2 ;;
     esac
     case $PREFIX in
@@ -391,6 +393,9 @@ SH
         check "new: the update left the install generation committed (.install-done or cleaned), no .install-old" test ! -e "$D/.install-old"
         check "new: the suite carries a release key (swapped for the throwaway key in this sandbox)" patch_release_key
         ;;
+    back|forward)
+        wayback_install || return 1
+        ;;
     boot2)
         check "boot2: version.txt stays $NEWV" grep -qx "$NEWV" "$D/version.txt"
         check "boot2: .pack-version stays $NEWV" grep -qx "$NEWV" "$D/ui/.pack-version"
@@ -461,6 +466,7 @@ SH
     elif [ "$name" = boot2 ]; then
         want=$(pack_files "$ui/packs")
     fi
+    if wayback_phase; then wayback_setup "$B/bin"; fi
     # engine.service's ExecStartPre, in order ("-" ones may fail).
     local line
     while IFS= read -r line; do
@@ -500,6 +506,10 @@ SH
             python3 -I "$REPO/tools/ui-mod/page_history.py" check "$ui/packs/pages.json.gz" "$ui/packs/en" "$W/old-pages"
     fi
     in_root "${engine_env[@]}" "$B/bin/engine-ui-guard" post >> "$W/$name-boot.log" 2>&1 || :
+    if wayback_phase; then
+        wayback_observe "$B/bin/engine-ui-guard"
+        return
+    fi
     local run_seconds=$ENGINE_SECONDS
     [ "$name" != boot2 ] || run_seconds=$BOOT2_SECONDS
     sleep "$run_seconds"
@@ -784,6 +794,13 @@ inner() {
     check "new image: release tag is $RELTAG" json "$W/new-image.json" "j['release_tag'] == '$RELTAG'"
 
     unshare -m -p -f --kill-child "$SELF" --phase audit || fail "audit phase aborted"
+    if [ "${GATE_BACK:-0}" = 1 ]; then
+        if ! json "$W/old-image.json" "j.get('release_tag') == 'v5.4.0.5-r10'"; then
+            fail "back: previous image is not v5.4.0.5-r10"
+            return
+        fi
+        pass "old: verified v5.4.0.5-r10 before boot"
+    fi
     unshare -m -p -f --kill-child "$SELF" --phase old || fail "old phase aborted"
     cp "$W/mock/release-new.json" "$W/mock/release.json"
     unshare -m -p -f --kill-child "$SELF" --phase new &
@@ -801,6 +818,7 @@ inner() {
     printf 'truncated-qmlc' > "$W/datamnt/AppDataUser/AIR Music Technology/Engine/.cache/qml/powercut-truncated.qmlc"
     printf 'truncated-qmlc' > "$D/ui/qml-cache/powercut-truncated.qmlc"
     unshare -m -p -f --kill-child "$SELF" --phase boot2 || fail "boot2 phase aborted"
+    [ "${GATE_BACK:-0}" != 1 ] || wayback_round_trip "$W/datamnt"
 }
 
 case ${1:-} in
@@ -823,9 +841,9 @@ OLD_IMG=$(realpath "$1"); NEW_IMG=$(realpath "$2"); NEWV=$3
 W=$(realpath -m "${4:-$(mktemp -d /var/tmp/enginex-gate2.XXXXXX)}")
 [ ! -e "$W/results.txt" ] || { echo "$W was used before; give a new work dir" >&2; exit 2; }
 NEW_NAME=$(basename "$NEW_IMG"); OLD_NAME=$(basename "$OLD_IMG")
-[[ $NEW_NAME =~ ^([A-Z0-9]+)-$NEWV-EngineX-OS-(.*)-([A-Z0-9]+)-Update\.img$ ]] || { echo "unexpected new image name $NEW_NAME" >&2; exit 2; }
+[[ $NEW_NAME =~ ^([A-Z0-9]+)-$NEWV-EngineX-OS-(.*)-([A-Z]+[0-9]+S?)(-r[0-9]{2})?-Update\.img$ ]] || { echo "unexpected new image name $NEW_NAME" >&2; exit 2; }
 PREFIX=${BASH_REMATCH[1]} MODEL=${BASH_REMATCH[2]} PRODUCT_FROM_NAME=${BASH_REMATCH[3]}
-[[ $OLD_NAME =~ ^$PREFIX-([0-9.]+)-EngineX-OS-.*-$PRODUCT_FROM_NAME-Update\.img$ ]] || { echo "old image must be the same model: $OLD_NAME" >&2; exit 2; }
+[[ $OLD_NAME =~ ^$PREFIX-([0-9.]+)-EngineX-OS-.*-$PRODUCT_FROM_NAME(-r[0-9]{2})?-Update\.img$ ]] || { echo "old image must be the same model: $OLD_NAME" >&2; exit 2; }
 OLDV=${BASH_REMATCH[1]}
 model_setup
 [ "$PRODUCT" = "$PRODUCT_FROM_NAME" ] || { echo "$NEW_NAME names board $PRODUCT_FROM_NAME, $PREFIX is $PRODUCT" >&2; exit 2; }

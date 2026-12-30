@@ -2,30 +2,9 @@
 
 package analyzer
 
-import (
-	"encoding/binary"
-	"os"
-)
+import "golang.org/x/sys/cpu"
 
-var hasNEON = detectARMv7NEON()
-
-func detectARMv7NEON() bool {
-	data, err := os.ReadFile("/proc/self/auxv")
-	if err != nil {
-		return false
-	}
-	for i := 0; i+8 <= len(data); i += 8 {
-		tag := binary.LittleEndian.Uint32(data[i : i+4])
-		val := binary.LittleEndian.Uint32(data[i+4 : i+8])
-		if tag == 0 {
-			break
-		}
-		if tag == 16 {
-			return (val & (1 << 12)) != 0
-		}
-	}
-	return false
-}
+var hasNEON = cpu.ARM.HasNEON
 
 //go:noescape
 func decodeWAVStereo16NEON(src *byte, dst *float32, frames int)

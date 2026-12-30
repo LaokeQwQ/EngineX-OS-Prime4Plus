@@ -251,3 +251,13 @@ func TestSettingsCopyTrackGain(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsCopyOmitsDefaultsAddedAfterR10(t *testing.T) {
+	v := uiSettings{AutoMixStyle: "fade", AutoMixRange: "deck", PlaylistButtons: false, ShowStemsSource: true}
+	out := copyUIForBoard(v, "SC5000")
+	for _, key := range []string{"autoMixStyle", "autoMixRange", "playlistButtons", "showStemsSource"} {
+		if _, ok := out[key]; ok {
+			t.Fatalf("default post-r10 setting %s was exported", key)
+		}
+	}
+}

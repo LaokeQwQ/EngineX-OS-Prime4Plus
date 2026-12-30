@@ -1725,7 +1725,7 @@ func runTrackPathSweep(
 
 	seen := 0 // rows looked at; the first 64 always are, so that every insert gets further than the one before
 	idleCapExceeded := func() bool {
-		if !enforceIdleCap || seen == 0 {
+		if !enforceIdleCap || seen < 64 {
 			return false
 		}
 		now := time.Now()
@@ -1987,7 +1987,7 @@ func runTrackPathSweep(
 		}
 
 		for i, sr := range chunk {
-			if probeCtx.Err() != nil || (i&63 == 0 && idleCapExceeded()) {
+			if probeCtx.Err() != nil || (i&7 == 0 && idleCapExceeded()) { // a folder of a slow card takes 70 ms
 				safe, ferr := flushOnSubBudget()
 				if outerTx != nil && ferr == nil {
 					ferr = outerCtx.Err()

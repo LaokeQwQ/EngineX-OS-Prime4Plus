@@ -70,7 +70,9 @@ const engine = [0, 1, 2, 3].map(() => { let v = false; return {translator: {get 
 const bits = () => engine.reduce((s, e, k) => s | (e.translator.state ? 1 << k : 0), 0);
 const press = ch => { const b = turn(bits(), ch); engine.forEach((e, k) => { e.translator.state = !!(b >> k & 1); }); };
 String.prototype.arg = function (v) { return this.replace(/%%\d/, v); };
-const Planck = {getProperty: p => { const m = /^\/Engine\/Mixer\/Channel(\d)\/PFL$/.exec(p); return m ? engine[m[1] - 1] : null; }};
+const line = CASE.line || 0; // the channels on LINE, bit 0 for CH1
+const Planck = {getProperty: p => { const l = /^\/Engine\/Mixer\/Channel(\d)\/Line$/.exec(p); if (l) return {translator: {state: !!(line >> (l[1] - 1) & 1)}};
+  const m = /^\/Engine\/Mixer\/Channel(\d)\/PFL$/.exec(p); return m ? engine[m[1] - 1] : null; }};
 let answer = () => {}, check = () => {};
 const Midi = {
   sendSysEx: () => at(2 + rnd() * 5, () => { const b = chip; at(2 + rnd() * 30, () => { try { answer(b); } catch (e) {} }); }),
@@ -135,7 +137,7 @@ class CueLight(unittest.TestCase):
             self.assertEqual(device.count("{"), device.count("}"))
             self.assertEqual(assignments.count("{"), assignments.count("}"))
             for f in out.values():
-                self.assertEqual(f.stat().st_mtime, 1_600_000_000 - 600, "the same at every start, and not the official file's")
+                self.assertEqual(f.stat().st_mtime, 1_600_000_000 - 660, "the same at every start, and not the official file's")
         self.assertEqual((self.w / "log").read_text().count("mount --bind"), 4)
 
     def test_no_other_model(self):
@@ -195,7 +197,15 @@ class CueLight(unittest.TestCase):
         case = {"seed": 1, "chip": 0, "tells": True, "steps": [], **case}
         r = subprocess.run(["node", "-e", MODEL % (json.dumps(case), json.dumps(code))], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
-        return json.loads(r.stdout)
+        *journal, result = r.stdout.splitlines()
+        return {**json.loads(result), "journal": journal}
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_journal_says_when_cue_of_a_channel_on_line_changes(self):
+        ours = self.code()
+        r = self.play(ours, line=8, steps=[["press", 3, 500], ["press", 2, 500], ["press", 3, 500]])  # CH4 is on LINE, CH3 on USB
+        self.assertEqual(r["journal"], ["EngineX mixer: CUE of a channel on LINE: CH4", "EngineX mixer: CUE of a channel on LINE: none"])
+        self.assertEqual(self.play(ours, steps=[["press", 3, 500]])["journal"], [])  # nothing on LINE, nothing to say
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_the_light_and_the_headphones_agree(self):

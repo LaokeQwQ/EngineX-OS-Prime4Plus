@@ -65,6 +65,9 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 	migrateArt := fs.Bool("migrate-artwork", false, "retired; exits at once (a mount gives covers the hash Engine Link serves)")
 	writebackCues := fs.Bool("writeback-cues", false, "with --mount-path: write modified Engine Hot Cues, Memory Cues, and Loops back to the Rekordbox stick")
 	onEject := fs.Bool("on-eject", false, "with --writeback-cues: invoked by the eject hook before unmounting")
+	room := fs.String("room", "", "asked by the mount hook before anything is written: can the stick at this path have its library? (exit code: bridge.Room)")
+	kept := fs.String("kept", "", "with --room: the library this unit keeps for the stick")
+	unitCues := fs.Bool("cues-from-unit", false, "with --mount-path: the hook has laid the library this unit keeps over the stick's own; write its cues into rekordbox's files")
 	dryRun := fs.Bool("dry-run", false, "with --writeback-cues: report tracks and fields that would be written back without modifying the stick")
 	smart := fs.Uint("smart-match", 0, "optional recommendation playlist relative to this Rekordbox track ID")
 	defaultStateFile := "/tmp/enginex-prolink.json"
@@ -99,6 +102,17 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if *smart > 0xffffffff {
 		return fmt.Errorf("smart-match track ID exceeds uint32")
+	}
+	if *room != "" {
+		_ = applyRBBridgeResourceGuard(resourceguard.MountConfig())
+		answer, err := bridge.AskRoom(ctx, *room, *kept)
+		if err != nil {
+			log.Printf("rb-bridge: room on %s: %v", *room, err)
+		}
+		if answer != bridge.RoomUsual {
+			return roomAnswer(answer)
+		}
+		return nil
 	}
 	if *importPath != "" || *remount != "" {
 		if *remount != "" {
@@ -142,6 +156,14 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		emit(r)
 		return nil
 	}
+	if *mount != "" && *unitCues {
+		_ = applyRBBridgeResourceGuard(resourceguard.MountConfig())
+		done, err := bridge.HandOver(ctx, *mount, bridge.MountOptions{OnDemand: rbOnDemandEnabled(), Settings: *uiSettings, Deadline: hookDeadline(), Unseen: os.Getenv("ENGINEX_DRIVE_UNSEEN") == "1"})
+		if err == nil && !done {
+			err = errors.New("the unit's cues are not all in rekordbox's files yet")
+		}
+		return err
+	}
 	if *mount != "" {
 		_ = applyRBBridgeResourceGuard(resourceguard.MountConfig())
 		rep := newDriveReporter(*mount)
@@ -165,15 +187,15 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 				return startImport(*mount) // it reports from here on
 			},
 		}
-		// The hook says how long it lets this run live: the only clock the window plans with.
-		if raw := os.Getenv("ENGINEX_HOOK_REMAINING_MS"); raw != "" {
-			if ms, parseErr := strconv.ParseInt(raw, 10, 64); parseErr == nil && ms > 0 {
-				opts.Deadline = time.Now().Add(time.Duration(ms) * time.Millisecond)
-			}
-		}
-		r, err := bridge.ConvertAtMount(ctx, *mount, opts)
+		opts.Deadline = hookDeadline()
+		opts.Unseen = os.Getenv("ENGINEX_DRIVE_UNSEEN") == "1"
+		r, err := bridge.ConvertDrive(ctx, *mount, opts)
 		if err != nil {
-			rep.Fail(err)
+			if errors.Is(err, bridge.ErrNoRoom) {
+				rep.Fail(errNoRoomAnywhere) // on the deck only when the unit cannot take the library either: the hook tries that next
+			} else {
+				rep.Fail(err)
+			}
 			return err
 		}
 		if !r.Background {
@@ -201,6 +223,42 @@ func rbBridgeCtx(ctx context.Context, args []string, stdout io.Writer) error {
 		RunCacheCleanup: true,
 	}
 	return runProlinkLoop(ctx, opts)
+}
+
+// errNoRoomAnywhere is in tools/ui-mod/i18n.tsv: the deck shows it in its language.
+var errNoRoomAnywhere = errors.New("No room for the rekordbox library on the drive or this unit") //lint:ignore ST1005 shown as it is
+
+// hookDeadline: the hook says how long it lets this run live, the only clock the window plans with. Zero: a run by hand.
+func hookDeadline() time.Time {
+	if ms, err := strconv.ParseInt(os.Getenv("ENGINEX_HOOK_REMAINING_MS"), 10, 64); err == nil && ms > 0 {
+		return time.Now().Add(time.Duration(ms) * time.Millisecond)
+	}
+	return time.Time{}
+}
+
+// roomAnswer is an answer of --room that is not "as ever", on its way to the exit code.
+type roomAnswer bridge.Room
+
+func (a roomAnswer) Error() string {
+	switch bridge.Room(a) {
+	case bridge.RoomNone:
+		return "no room for a library on the stick"
+	case bridge.RoomMove:
+		return "the library this unit keeps can go onto the stick"
+	}
+	return "the stick has a library made elsewhere"
+}
+
+// RBBridgeExit is rb-bridge's exit code for err: the mount hook tells a full stick from a failure by it.
+func RBBridgeExit(err error) int {
+	var a roomAnswer
+	if errors.As(err, &a) {
+		return int(a)
+	}
+	if errors.Is(err, bridge.ErrNoRoom) {
+		return bridge.NoRoomExit
+	}
+	return 1
 }
 
 type prolinkRunOpts struct {

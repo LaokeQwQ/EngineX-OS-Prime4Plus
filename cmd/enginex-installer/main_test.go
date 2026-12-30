@@ -20,12 +20,14 @@ import (
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -423,6 +425,58 @@ func TestDiscoverEAASDoesNotPromoteUnknownAirD(t *testing.T) {
 	got := discover(ctxT(t), o)
 	if len(got) != 1 || !got[0].FromEAAS || got[0].Known || got[0].Board != "" {
 		t.Fatalf("EAAS must not promote an unknown StageLinQ device: %+v", got)
+	}
+}
+
+// #613: a router that gives out 192.168.4.0/22. The computer had 192.168.5.x and the deck 192.168.4.143: only the computer's own /24 was looked through.
+func TestSubnetsOfALargerNetwork(t *testing.T) {
+	var addrs []net.Addr
+	for _, c := range []string{"127.0.0.1/8", "172.16.21.20/22", "10.1.2.3/8", "192.168.77.66/24", "172.16.9.7/23", "192.168.77.67/24", "fe80::1/64"} {
+		ip, n, err := net.ParseCIDR(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addrs = append(addrs, &net.IPNet{IP: ip, Mask: n.Mask})
+	}
+	want := []string{"172.16.21", "10.1.2", "192.168.77", "172.16.9", "172.16.20", "172.16.22", "172.16.23", "172.16.8",
+		"172.16.20.255", "172.16.21.0", "172.16.21.255", "172.16.22.0", "172.16.22.255", "172.16.23.0", "172.16.8.255", "172.16.9.0"}
+	if got := subnetsOf(addrs); !slices.Equal(got, want) {
+		t.Errorf("looked through: %v, want %v", got, want)
+	}
+}
+
+// In a /22 a deck can have an address that ends in .0 or .255. The network's own first and last one belong to nobody.
+func TestADeckBetweenTwoPartsOfALargerNetworkIsFound(t *testing.T) {
+	o := testOpts(t)
+	o.Subnets = []string{"127.0.0", "127.0.1", "127.0.0.255", "127.0.1.0"}
+	want := map[string]string{"127.0.0.255": "jp07", "127.0.1.0": "jp13", "127.0.1.44": "jp08"}
+	for ip, board := range want {
+		serveHTTP(t, fmt.Sprintf("%s:%d", ip, o.UIPort), func(w http.ResponseWriter, r *http.Request) { fmt.Fprintf(w, `{"board":%q}`, strings.ToUpper(board)) })
+	}
+	if got := scanLAN(ctxT(t), o); !maps.Equal(got, want) {
+		t.Errorf("found %v, want %v", got, want)
+	}
+}
+
+// The way back found no deck whenever its beacon was heard and its other announcement was not, although the scan had found it.
+func TestABeaconTakesNothingFromWhatTheScanFound(t *testing.T) {
+	o := testOpts(t)
+	serveHTTP(t, fmt.Sprintf("127.0.0.9:%d", o.UIPort), func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"board":"JP07"}`) })
+	serveHTTP(t, fmt.Sprintf("127.0.0.8:%d", o.UIPort), func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"ok":true}`) })
+	for _, ip := range []string{"127.0.0.7", "127.0.0.8", "127.0.0.9"} {
+		announceFrom(t, ip, freeUDPFromAddr(o.EAASAddr), []byte("EAAS\x01\x00"))
+	}
+	got := map[string]deck{}
+	for _, d := range discover(ctxT(t), o) {
+		got[d.IP] = d
+	}
+	if d := got["127.0.0.9"]; d.FromEAAS || !d.Known || d.UIBoard != "jp07" || d.Name != "Denon DJ SC5000" {
+		t.Errorf("the deck with its console: %+v", d)
+	}
+	for _, ip := range []string{"127.0.0.7", "127.0.0.8"} { // alone, or beside an answer that names no model
+		if d := got[ip]; !d.FromEAAS || d.UIBoard != "" {
+			t.Errorf("a beacon of nobody known: %+v", d)
+		}
 	}
 }
 

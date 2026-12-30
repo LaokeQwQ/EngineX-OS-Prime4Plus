@@ -295,6 +295,23 @@ static void test_again(void) {
     CHECK(!strcmp(listed(as_engine(LIB "/Stems")), "5 a.stems|6 b.stems|7 c.stems|") && is(LIB "/Stems/5 a.stems", "old") && is(LIB "/Stems/6 b.stems", "old") && !raw(LIB "/Stems/6 b.stems"),
           "switched off while the new ones were written: an empty file does not take the old ones' place");
     CHECK(!strcmp(listed(opendir(OWN "/Stems")), "9 d.stems|"), "the unit's own library as well");
+
+    /* #593: Engine reads the folder a moment after it has deleted the file (its Stems list is on the screen) */
+    for (int i = 0; i < 2; i++) {
+        clean();
+        setting("stems_home=library\n");
+        if (i) assert(!system("mkdir -p '" LIB "/.enginex/stems'"));
+        put(SC_STEMS_AGAIN, ENGINES "\n");
+        put(i ? OURS : ENGINES, "old");
+        CHECK(!unlink(ENGINES) && (i ? raw(OLD ".enginex") : raw(OLD)), "made again: the old ones wait");
+        CHECK(!strcmp(listed(as_engine(LIB "/Stems")), "") && !strcmp(listed(as_engine(LIB "/Stems")), "") && !raw(ENGINES) && !raw(OURS) && (i ? raw(OLD ".enginex") : raw(OLD)),
+              "the folder is read again while this Engine waits: the old ones stay aside, so the removal is seen");
+        /* a drive that was out comes back: its files are other files to the kernel */
+        const char *aside = i ? OLD ".enginex" : OLD;
+        (void)syscall(SYS_unlinkat, AT_FDCWD, aside, 0); // the file of the drive that was out
+        put(aside, "old");
+        CHECK(!strcmp(listed(as_engine(LIB "/Stems")), "7 " UUID ".stems|") && is(i ? OURS : ENGINES, "old") && !raw(aside), "the drive was out: they go back");
+    }
 }
 
 int main(void) {

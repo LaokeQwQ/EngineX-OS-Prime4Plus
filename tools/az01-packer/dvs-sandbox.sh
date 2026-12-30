@@ -17,7 +17,7 @@
 #   bash tools/az01-packer/dvs-sandbox.sh <work-dir> [pioneer_cd|virtualdj_cd|serato_cd|traktor_a]
 #   SBX_MULTI=1 ... traktor_a on CH3 + serato_2a on CH4 (decks 3/4), on JC11, JC11S and JP24; on AUX and on MIC 1 / MIC 2 (decks 1/2) on JP21
 #   SBX_SWITCH=1 ... the same two records, and DVS switched on and off while Deck 1 plays without it: dvs-mixer-check.py looks at what the unit's
-#       sockets give (no louder moment, no click, a short gap, 6 dB less while it is on) and at the CUE button
+#       sockets give (no louder moment, no click, a short gap, 10 dB less while it is on) and at the CUE button
 #   SBX_ZONE=1 ... Deck 4 plays without DVS, and Zone goes on and off while DVS wants CH3: dvs-zone-check.py looks for Deck 4 at the sockets
 #   SBX_KEEP=1 ... Deck 4 plays from the record on CH4 while DVS goes on and off for Deck 3: dvs-keep-check.py listens whether it goes on
 #   SBX_FEEL=1 ... [any profile]: a 31 s turntable session (steady, wow, scratches, stops) with known record position;
@@ -97,7 +97,7 @@ if [ "$INNER" != "--inner" ]; then
     mkdir -p "$W"
 
     case "$BOARD" in
-        JC11) IMG="${SBX_IMG:-$(ls "$LAB"/release-5.4.0.*/PRIME4-*-JC11-Update.img "$LAB/fw-5.4.0/PRIME4-5.4.0-Update.img" 2>/dev/null | head -1)}" ;;
+        JC11) IMG="${SBX_IMG:-$(ls "$LAB"/release-5.4.0.*/PRIME4-*-JC11*-Update.img "$LAB/fw-5.4.0/PRIME4-5.4.0-Update.img" 2>/dev/null | head -1)}" ;;
         JP07) IMG="${SBX_IMG:-$LAB/fw-5.4.0/SC5000-5.4.0-Update.img}" ;;
         JP13) IMG="${SBX_IMG:-$LAB/fw-5.4.0/SC6000-5.4.0-Update.img}" ;;
         JC11S) IMG="${SBX_IMG:-$LAB/fw-5.4.0-gen2/PRIME4PLUS-5.4.0-Update.img}" ;;
@@ -188,7 +188,7 @@ PY
     echo "=== Building DVS timecode scenario WAV ($SCENARIO) ==="
     if [ "$FEEL" = 1 ] || [ "$TONES" = 1 ] || [ -n "$ASK" ]; then
         :
-    elif [ "$SCENARIO" = "serato_cd" ] || [ "$SCENARIO" = "traktor_a" ] || [ "$SCENARIO" = "traktor_mk2_a" ]; then
+    elif [ "$SCENARIO" = "serato_cd" ] || [ "$SCENARIO" = "traktor_a" ]; then
         gcc -std=c11 -O2 -I"$REPO/third_party/xwax" -x c - "$REPO/third_party/xwax/"*.c -lm -o "$W/gen_tc" <<'CEOF'
 #include "timecoder.h"
 #include <math.h>
@@ -252,57 +252,10 @@ CEOF
         if [ "${SBX_MULTI:-0}" = 1 ]; then
             "$W/gen_tc" serato_2a "$W/pair3-tc.wav"
         fi
-    elif [ "$SCENARIO" = "traktor_mk2_a" ]; then
-        gcc -std=c11 -O2 -I"$REPO/third_party/xwax" -x c - "$REPO/third_party/xwax/"*.c -lm -o "$W/gen_tc" <<'CEOF'
-#include "timecoder.h"
-#include "timecoder_mk2.h"
-#include "lut_mk2.h"
-#include <math.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
-int main(int argc, char **argv) {
-    const struct timecode_def *def = NULL;
-    for (size_t i = 0; i < timecoder_definition_count(); i++) {
-        const struct timecode_def *d = timecoder_definition_at(i);
-        if (d && strcmp(d->name, argv[1]) == 0) { def = d; break; }
-    }
-    if (!def || !(def->flags & TIMECODER_TRAKTOR_MK2)) return 2;
-    unsigned sr = 44100, dur = 60;
-    size_t nf = (size_t)sr * dur, nbits = (size_t)dur * (size_t)def->resolution + 256;
-    uint8_t *bits = calloc(nbits, 1);
-    if (!bits) return 3;
-    struct timecode_def tmp = *def;
-    mk2bits_t st = def->seed_mk2;
-    for (size_t k = 0; k < nbits; k++) {
-        mk2bits_t msb = u128_rshift(st, def->bits - 1);
-        bits[k] = (uint8_t)(msb.low & 1u);
-        st = fwd_mk2(st, &tmp);
-    }
-    int16_t *pcm = calloc(nf * 2, sizeof *pcm);
-    if (!pcm) return 4;
-    for (size_t i = 0; i < nf; i++) {
-        double cyc = (double)i / (double)sr * (double)def->resolution;
-        size_t k = (size_t)floor(cyc); if (k >= nbits) k = nbits - 1;
-        double ph = 2.0 * M_PI * cyc;
-        double amp = bits[k] ? (14000.0 + 9500.0) : (14000.0 - 9500.0);
-        pcm[i * 2] = (int16_t)lrint(amp * sin(ph));
-        pcm[i * 2 + 1] = (int16_t)lrint(14000.0 * cos(ph));
-    }
-    FILE *fp = fopen(argv[2], "wb"); if (!fp) return 5;
-    uint32_t data_sz = (uint32_t)(nf * 4), riff_sz = 36 + data_sz, br = sr * 4, fsz = 16;
-    uint16_t tag = 1, ch = 2, ba = 4, bps = 16;
-    fwrite("RIFF",1,4,fp); fwrite(&riff_sz,4,1,fp); fwrite("WAVEfmt ",1,8,fp); fwrite(&fsz,4,1,fp);
-    fwrite(&tag,2,1,fp); fwrite(&ch,2,1,fp); fwrite(&sr,4,1,fp); fwrite(&br,4,1,fp);
-    fwrite(&ba,2,1,fp); fwrite(&bps,2,1,fp); fwrite("data",1,4,fp); fwrite(&data_sz,4,1,fp);
-    fwrite(pcm,4,nf,fp); fclose(fp); free(pcm); free(bits); return 0;
-}
-CEOF
-        "$W/gen_tc" "$SCENARIO" "$W/src-tc.wav"
+    elif [ "$SCENARIO" = "traktor_mk2_a" ]; then # as a real one is (tc_synth.h, #506): from its first bit on, at its own speed
+        gcc -std=c11 -O2 -I"$REPO/third_party/xwax" "$REPO/tools/dvs/gen_record.c" "$REPO/third_party/xwax/"[a-z]*.c -lm -o "$W/gen_tc"
+        python3 -I -c 'import array, sys; array.array("f", [1.0] * (60 * 44100)).tofile(open(sys.argv[1], "wb"))' "$W/gen_tc.f32"
+        "$W/gen_tc" "$SCENARIO" 0 "$W/gen_tc.f32" "$W/src-tc.wav"
     elif [ "$SCENARIO" = "pioneer_cd" ]; then
         [ -f "$FIXTURES/rekordbox_Control_Signal.wav" ] || bash "$REPO/tools/dvs/fetch_fixtures.sh"
         ln -s "$FIXTURES/rekordbox_Control_Signal.wav" "$W/src-tc.wav"
@@ -617,6 +570,7 @@ if [ "${SBX_STEMS:-0}" = 1 ]; then # Engine's Stems processor answers with four 
 fi
 if [ "${SBX_DRIVE:-0}" = 1 ]; then # for Engine's recorder. With it Engine keeps no analysis of a song here: no Stems then
     mkdir -p "$R/media"; mount -t tmpfs tmpfs "$R/media"; mkdir -p "$R/media/STICK"
+    mount -t tmpfs tmpfs "$R/media/STICK" # A drive is a mount: the hook makes no library for a plain folder under /media.
     [ -z "${SBX_STICK:-}" ] || cp -a "$SBX_STICK/." "$R/media/STICK/"
     EXTRA=(-extraDriveDir=/media/STICK)
 fi

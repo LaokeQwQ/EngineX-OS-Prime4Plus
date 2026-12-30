@@ -121,6 +121,7 @@ static int shows(int rot) { /* a look can fall into the few ms in which a pictur
 static pid_t player;
 static int said;
 static char text[8192];
+static const char *more[5]; /* what a first-generation deck's service says as well */
 static void start(int rot, int still, const char *quick) {
     player = 0;
     unlink(in(1, "stop")); unlink(in(2, "shm")); unlink(in(3, "sentinel"));
@@ -130,10 +131,13 @@ static void start(int rot, int still, const char *quick) {
     player = fork();
     if (!player) {
         dup2(p[1], 2); close(p[0]); close(p[1]);
-        char *argv[] = {"t", "start", "clip", "--fb", (char *)in(0, "fb"), "--fb-size", rot % 180 ? "800x1280" : "1280x800", "--shm", names[2], "--sentinel", names[3],
-                        "--stop-file", names[1], "--group", names[4], "--quick", (char *)quick, "--max-sec", "20", still ? "--still" : NULL, NULL};
+        char *argv[24] = {"t", "start", "clip", "--fb", (char *)in(0, "fb"), "--fb-size", rot % 180 ? "800x1280" : "1280x800", "--shm", names[2], "--sentinel", names[3],
+                          "--stop-file", names[1], "--group", names[4], "--quick", (char *)quick, "--max-sec", "20"};
+        int n = 19;
+        if (still) argv[n++] = "--still";
+        for (int i = 0; more[i]; i++) argv[n++] = (char *)more[i];
         signal(SIGTERM, on_signal);
-        _exit(run_start(still ? 20 : 19, argv));
+        _exit(run_start(n, argv));
     }
     close(p[1]);
     said = p[0];
@@ -174,10 +178,22 @@ static int gives_its_time(const struct bootvid_shm_hdr *h) {
 
 static void touch(const char *path) { save(path, "", 0); }
 
+/* What Engine's splash reads: how wide the small picture is. The film has as many tenths of a second to go, and one more. 0: no picture. */
+static int left_says(const char *path) {
+    char b[300] = "";
+    int w = 0, h = 0, n = 0;
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    const ssize_t size = read(fd, b, sizeof b - 1);
+    close(fd);
+    assert(sscanf(b, "P4\n%d %d%n", &w, &h, &n) == 2 && b[n] == '\n' && h == 1 && w > 0 && size == n + 1 + (w + 7) / 8); /* never half a file */
+    return w;
+}
+
 int main(void) {
     snprintf(dir, sizeof dir, "%s/start-film-%d", access("/dev/shm", W_OK) == 0 ? "/dev/shm" : "/tmp", (int)getpid()); /* memory, as a panel's: no disk to wait for */
     assert(mkdir(dir, 0700) == 0);
-    for (int i = 0; i < 8; i++) in(i, i == 0 ? "fb" : i == 1 ? "stop" : i == 2 ? "shm" : i == 3 ? "sentinel" : i == 4 ? "group" : "x");
+    for (int i = 0; i < 8; i++) in(i, i == 0 ? "fb" : i == 1 ? "stop" : i == 2 ? "shm" : i == 3 ? "sentinel" : i == 4 ? "group" : i == 7 ? "left" : "x");
     static uint32_t before[1280 * 800];
 
     { /* A picture due within the next moments: the wait ends, also when its time passes while it is looked at. (Seen: a player asleep for good.) */
@@ -303,6 +319,56 @@ int main(void) {
             assert(!memcmp(got, before, sizeof got));
         }
     }
+    unsetenv("ENGINEX_BOOTVID_DTB_ROTATION");
+
+    /* A first-generation deck: the boot loader's picture is ours, "engine x" as it stands in the film at 2.2 s. The film goes on from there at once, and says all the time how
+     * much of it is left, down to its end, for the splash that lets it come to its end. */
+    memset(before, 0, sizeof before);
+    save(names[0], before, sizeof before);
+    setenv("ENGINEX_BOOTVID_DTB_ROTATION", "270", 1);
+    more[0] = "--from-ms"; more[1] = "2200"; more[2] = "--left"; more[3] = names[7];
+    assert(left_says(in(7, "left")) == 0);
+    {
+        const uint64_t began = now_ns();
+        start(270, 0, "1");
+        struct bootvid_shm_hdr *h;
+        UNTIL(1500, (h = shared()) && h->magic == BOOTVID_SHM_MAGIC && file_exists(names[3])); /* not after the 2.2 s that are left out */
+        assert(h->pts_ms >= 2200 && left_says(names[7]) > 1);
+        int n = -1;
+        UNTIL(1500, (n = shows_once(270)) >= 0);
+        assert(n >= 66);
+        for (int i = 0; i < 5; i++, nap(150)) {
+            const int w = left_says(names[7]), at = (int)h->pts_ms, now = left_says(names[7]);
+            assert(w * 100 >= 4000 - at - 100 && now * 100 <= 4000 - at + 300 && now <= w);
+        }
+        const double at = h->pts_ms / 1000.0, wall = (double)(now_ns() - began) / 1e9;
+        assert(at < 2.2 + wall + 0.05 && at > 2.2 + wall - 1.5);
+        touch(names[1]);
+        h->display_started = 1;
+        UNTIL(9000, h->state == BOOTVID_STATE_EOS);
+        assert(left_says(names[7]) == 1); /* over */
+        UNTIL(9000, shows(270) == 66); /* "engine x" again, behind Engine */
+        h->stop_req = 1;
+        assert(end() == 0 && !file_exists(names[7]) && !file_exists(names[2]));
+        munmap(h, SHARED_BYTES);
+    }
+    /* Just switched on: the screen's device comes a moment after the film's service. One that never comes: no film, and nobody has waited for it. */
+    unlink(names[0]);
+    start(270, 0, "1");
+    nap(400);
+    save(in(5, "coming"), before, sizeof before);
+    assert(rename(names[5], names[0]) == 0);
+    UNTIL(3000, shows_once(270) >= 66);
+    kill(player, SIGTERM);
+    assert(end() == 0 && SAYS("our film is on the screen"));
+    unlink(names[0]);
+    {
+        const uint64_t from = now_ns();
+        start(270, 0, "1");
+        assert(end() == 3 && SAYS("No such file") && now_ns() - from < 6000000000ull && !file_exists(names[2]));
+    }
+    save(names[0], before, sizeof before);
+    memset(more, 0, sizeof more);
     unsetenv("ENGINEX_BOOTVID_DTB_ROTATION");
 
     /* From here on SC LIVE 4's panel, and a mark in the official picture that no film has: is it touched? */

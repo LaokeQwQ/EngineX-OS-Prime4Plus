@@ -7,7 +7,7 @@ Verifies Layer 4a + Step 3 stock-OA repair on the real SC5000 5.3.0 twin (A hold
   3. Filled on A after B browses remote source (0 B->A on-demand LAN calls, 0 B OA)
   4. Cold Link load with 4-deck shadow OFF / 2-deck mode (/proc/net/tcp peer discovery, 0 B OA)
   5. Stock Engine stick (pdbImportKey IS NULL: 0 B->A LAN calls on initial load + reload after stock OA)
-  6. Unit A not answering (750/800 ms answer budget -> clean stock Engine fallback, no hang)
+  6. Unit A not answering (1400/1500 ms for a row -> clean stock Engine fallback, no hang)
   7. Older/non-EngineX peer (plain 404 -> cached peer_unsupported -> 2nd load makes 0 LAN calls)
   8. Step 3 one-time insert repair of stock-OA-overwritten rekordbox rows (1st mount repairs 2/2, 2nd mount bypasses with 0 writes; 8a local on A + 8b Link on B get PQTZ+cues with 0 LAN)
   9. Step 3 DJ-edit protection (stock-OA row with DJ Hot Cue 1 untouched at insert + Link/local reload, 0 LAN)
@@ -1072,7 +1072,7 @@ def main():
         select_source("B", "RB_ONDEMAND", min_rows=9, must_contain="RB Case9")
         a_link_uuid = twin.ev("A", '(root.scTr("/Network/NetworkId") || {string:""}).string').strip()
 
-        # CASE 6: Unit A not answering (hung :8080 -> 750/800 ms budget -> clean stock Engine fallback).
+        # CASE 6: Unit A not answering (hung :8080 -> 1400/1500 ms -> clean stock Engine fallback).
         # Also overwrite Case 8 (Link repair target) and Case 9 (DJ-edit target) with genuine stock OA
         # while A's :8080 is hung so Cases 8 & 9 test real Engine 5.3.0 stock-OA rows on m.db.
         hang_log = twin.WORK / "stub-hang.log"

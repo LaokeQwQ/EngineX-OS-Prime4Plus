@@ -3,7 +3,6 @@ package webui
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -634,61 +633,60 @@ func TestShadowNeverReanalysesAllSourcesAndTimings(t *testing.T) {
 		if _, err := db.Exec(`INSERT INTO Track(path,filename,uri,title,artist,isAnalyzed) VALUES('../../../../downloads/TIDAL/s9001.wav','s9001.wav',?,'StreamSong','StreamArtist',0)`, uri); err != nil {
 			t.Fatal(err)
 		}
-		db.Close()
-		lib := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library")
-		_ = os.MkdirAll(filepath.Join(lib, "Database2"), 0o755)
-		_ = os.MkdirAll(filepath.Join(dataRoot, "downloads", "TIDAL"), 0o755)
-		stmPath := filepath.Join(lib, "Database2", "stm.db")
-		rawDB, _ := os.ReadFile(file)
-		_ = os.WriteFile(stmPath, rawDB, 0o644)
-		_ = os.WriteFile(filepath.Join(dataRoot, "downloads", "TIDAL", "s9001.wav"), []byte("WAV"), 0o644)
-
-		key := postAndKey(`[{"deck":1,"net":"` + uri + `","bpm":0}]`)
-		if code, _ := fetch(key, ""); code != http.StatusServiceUnavailable {
-			t.Fatalf("streaming unanalysed EXPF: status=%d, want 503", code)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
 		}
-		if code, _ := fetch(key, "&format=native"); code != http.StatusServiceUnavailable {
-			t.Fatalf("streaming unanalysed native: status=%d, want 503", code)
-		}
-
-		// Source Engine finishes analysing into stm.db.
-		p := makePerf(true)
-		stmDB, err := sql.Open("sqlite", stmPath)
+		rawDB, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
+		lib := filepath.Join(dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library")
+		stmPath := writeTestFile(t, filepath.Join(lib, "Database2", "stm.db"), rawDB)
+		writeTestFile(t, filepath.Join(dataRoot, "downloads", "TIDAL", "s9001.wav"), []byte("WAV"))
+
+		key := postAndKey(`[{"deck":1,"net":"` + uri + `","bpm":0}]`)
+		checkPending := func(stage string) {
+			t.Helper()
+			if code, _ := fetch(key, ""); code != http.StatusServiceUnavailable {
+				t.Fatalf("streaming %s EXPF: status=%d, want 503", stage, code)
+			}
+			if code, _ := fetch(key, "&format=native"); code != http.StatusServiceUnavailable {
+				t.Fatalf("streaming %s native: status=%d, want 503", stage, code)
+			}
+		}
+		checkPending("unanalysed")
+
+		// shadowLoop can still read stm.db with beacons off. Copying the file
+		// doesn't copy testlibrary.Create's connection-local busy timeout;
+		// let the fixture writer wait for readers without stopping the poller.
+		p := makePerf(true)
+		stmDB := harnessDB(t, stmPath)
 		if _, err := stmDB.Exec(`UPDATE Track SET isAnalyzed=1, bpmAnalyzed=126 WHERE uri=?`, uri); err != nil {
 			t.Fatal(err)
 		}
+		checkPending("marked without analysis data")
 		if _, err := stmDB.Exec(`UPDATE PerformanceData SET trackData=?,overviewWaveFormData=?,beatData=?,quickCues=?,loops=? WHERE trackId=(SELECT id FROM Track WHERE uri=?)`,
 			p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops, uri); err != nil {
 			t.Fatal(err)
 		}
-		stmDB.Close()
 		checkBothFormats("streaming-stm-db", key)
 
 		// Also verify URI lookup when d.Path came from gateway cache (not Engine's
-		// download path), so libraryPerfFormat misses and stmURIPerf is required.
-		gwAudio := filepath.Join(t.TempDir(), "gateway-cached-9002.wav")
-		_ = os.WriteFile(gwAudio, []byte("WAV"), 0o644)
+		// download path), so streamRows must find the analysis by URI.
+		gwAudio := writeTestFile(t, filepath.Join(t.TempDir(), "gateway-cached-9002.wav"), []byte("WAV"))
 		gid := s.tidal.addTrack(trackRef{
 			track: providers.Track{ID: "gw-9002", Provider: "TIDAL", Title: "StreamGW"},
 			file:  gwAudio,
 			drive: filepath.Dir(gwAudio),
 		})
 		gwURI := "streaming://TIDAL/Track/" + strconv.FormatInt(gid, 10)
-		stmDB2, err := sql.Open("sqlite", stmPath)
-		if err != nil {
+		if _, err := stmDB.Exec(`INSERT INTO Track(path,filename,uri,title,artist,isAnalyzed,bpmAnalyzed) VALUES('../../../../downloads/TIDAL/s9002.wav','s9002.wav',?,'StreamGW','StreamArtist',1,126)`, gwURI); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := stmDB2.Exec(`INSERT INTO Track(path,filename,uri,title,artist,isAnalyzed,bpmAnalyzed) VALUES('../../../../downloads/TIDAL/s9002.wav','s9002.wav',?,'StreamGW','StreamArtist',1,126)`, gwURI); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := stmDB2.Exec(`INSERT OR REPLACE INTO PerformanceData(trackId,trackData,overviewWaveFormData,beatData,quickCues,loops) VALUES((SELECT id FROM Track WHERE uri=?),?,?,?,?,?)`,
+		if _, err := stmDB.Exec(`INSERT OR REPLACE INTO PerformanceData(trackId,trackData,overviewWaveFormData,beatData,quickCues,loops) VALUES((SELECT id FROM Track WHERE uri=?),?,?,?,?,?)`,
 			gwURI, p.TrackData, p.Overview, p.Beats, p.QuickCues, p.Loops); err != nil {
 			t.Fatal(err)
 		}
-		stmDB2.Close()
 		gwKey := postAndKey(`[{"deck":1,"net":"` + gwURI + `","bpm":0}]`)
 		checkBothFormats("streaming-gateway-uri", gwKey)
 	})

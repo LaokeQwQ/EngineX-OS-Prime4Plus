@@ -83,6 +83,23 @@ func TraktorToEngine(f Facts) Result {
 	return Resolve(Traktor, Engine53, f)
 }
 
+// SeratoToEngine is the offset the Serato import (#591) applies to the positions Serato stored for the file described
+// by f: a Serato time t is at t - Delta on Engine's timeline. As for Traktor, an inferred Delta is used as it is, and
+// nothing is imported for an open class or a non-MP3 file.
+func SeratoToEngine(f Facts) Result {
+	if f.Format != "mp3" {
+		return Result{Class: f.Class(), Why: "Serato import reads MP3 files only"}
+	}
+	r := Resolve(Serato, Engine53, f)
+	// At 48 kHz two rules fit what Serato wrote, and they are 3 ms apart: the samples in front of the song (47 ms), or 50 ms
+	// at every rate, which is what a cue set by hand in Serato says. The earlier place is taken: a cue that comes 3 ms early
+	// is not heard, one that comes 3 ms late has lost the attack. At 44.1 kHz the samples are the earlier ones.
+	if fixed := f.SampleRate / 20; r.OK && f.F > 0 && f.DelayField && r.Delta < fixed {
+		r.Delta = fixed
+	}
+	return r
+}
+
 // possibleDelta reports whether some source behaviour in the atom lattice gives delta against a target trim.
 func possibleDelta(f Facts, targetTrim, delta int) bool {
 	var atoms []Atom

@@ -1,0 +1,23 @@
+[Unit]
+Description=EngineX start film, from power-on until Engine draws, and on in Engine's splash (first generation)
+# engine.service wants it and waits for nothing: it begins beside it, ten seconds or more before Engine draws, and again when Engine starts again. Like everything
+# of ours that looks into /data/enginex it comes after enginex-prepare.service, which may be moving that folder or taking the safe mode back (#103).
+# It only ever writes a picture into /dev/fb0 (tools/bootvid/start_film.h) and never takes the screen, so Engine cannot be kept from it. Whatever
+# fails here leaves the boot loader's start picture, which is the film's first.
+After=enginex-prepare.service
+RequiresMountsFor=/data /tmp
+ConditionPathExists=!/data/enginex/ui/safe-mode
+ConditionPathExists=!/run/enginex/guard/safe-mode
+
+[Service]
+# Not when Engine has just crashed: then the decks come first. (last-crash is there from its end until the guard has counted it. The count itself stays in /data
+# until a clean Turn Off, so it says nothing about this start.) Not with the film switched off in the Web Console, nor in the Ultra mode.
+ExecCondition=/bin/sh -c 'cd /data/enginex/ui 2>/dev/null || exit 0; [ ! -e last-crash ] && [ ! -e /run/enginex/guard/last-crash ] && ! grep -qsxE "boot_film=0|performance_mode=ultra" settings.conf'
+# Nothing of the last start is taken for this one's.
+ExecStartPre=/bin/sh -c 'mkdir -p /run/enginex; rm -f /run/enginex/bootvid.stop /dev/shm/enginex-bootvid.start /tmp/enginex-bootvid-surface.png /tmp/enginex-boot-film-left.pbm'
+ExecStart=/usr/local/lib/enginex/enginex-bootvid start /usr/share/enginex/start-film/start.mp4 --from-ms 2200 --overlay /usr/share/enginex/start-film/start.ovl --fb /dev/fb0 --shm /dev/shm/enginex-bootvid.start --sentinel /tmp/enginex-bootvid-surface.png --left /tmp/enginex-boot-film-left.pbm --stop-file /run/enginex/bootvid.stop --group /dev/null
+TimeoutStopSec=2
+# Engine loads meanwhile and goes first: a tenth of its share where both want a core, as the player has on the second generation. Beside system.slice, not in it: a
+# weight in there would have the kernel share out the processor between all its services anew, Engine among them.
+Slice=-.slice
+CPUWeight=10

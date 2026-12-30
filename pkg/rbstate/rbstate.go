@@ -73,11 +73,12 @@ func (f FileSig) IsZero() bool { return f == FileSig{} }
 
 // SourceRef is a track's row in one library.
 type SourceRef struct {
-	Kind        LibraryKind `json:"k"`
-	PartialTags bool        `json:"pt,omitempty"` // this exact record received tags before another source was available
-	Source      string      `json:"s,omitempty"`  // the staged library's name for LinkLibrary
-	ID          uint32      `json:"i"`
-	RecordHash  string      `json:"h,omitempty"`
+	Kind         LibraryKind `json:"k"`
+	PartialTags  bool        `json:"pt,omitempty"` // this exact record received tags before another source was available
+	PartialStars bool        `json:"ps,omitempty"` // this exact record received stars before another source was available
+	Source       string      `json:"s,omitempty"`  // the staged library's name for LinkLibrary
+	ID           uint32      `json:"i"`
+	RecordHash   string      `json:"h,omitempty"`
 }
 
 // Pending is the work that is not in m.db yet.

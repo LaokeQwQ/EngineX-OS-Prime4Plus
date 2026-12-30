@@ -97,6 +97,9 @@ static void test_beat(void) {
 }
 
 static void test_tail(void) {
+    const double five_beats_db = 20.0 * log10(1.0 / pow(SC_SFX_FEEDBACK, 5.0));
+    assert(five_beats_db > 29.0 && five_beats_db < 31.0); /* five beats: about 30 dB down */
+    assert(SC_SFX_PASSES == 10u); /* ten beats, with the last pass no louder than before */
     const uint32_t beat = 22704, n = beat * (SC_SFX_PASSES + 2);
     uint32_t ends;
     float *x = render(beat, 480000, n, BLOCK, -1, 1.0f, 0, &ends);
@@ -189,7 +192,7 @@ static void test_jumps(void) {
         }
         assert(tape.total - before == len + AGAIN);
     }
-    assert(!echo.beat && out > 11 * len); /* 12 beats of heard time: over, although the deck read much more */
+    assert(!echo.beat && out > 11 * len); /* ten beats of heard time: over, although the deck read much more */
     /* after a jump the echo goes on at the age that is heard, faded, not from where the reading ahead had been */
     fresh();
     hear(380000, 100000);

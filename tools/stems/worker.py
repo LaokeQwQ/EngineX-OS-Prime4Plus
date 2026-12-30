@@ -198,9 +198,25 @@ def header_read(stream):
         fields[key] = value
 
 
+def write_all(stream, data):
+    if not data:
+        return
+    n = stream.write(data)
+    if n == len(data):
+        return
+    if not n or n < 0:
+        raise BrokenPipeError('short write')
+    view = memoryview(data)[n:]
+    while view:
+        n = stream.write(view)
+        if not n or n < 0:
+            raise BrokenPipeError('short write')
+        view = view[n:]
+
+
 def header_write(stream, flush=True, **fields):
-    stream.write(b''.join(str(k).encode() + b'=' + str(v).encode() + b'\n'
-                          for k, v in fields.items()) + b'\n')
+    write_all(stream, b''.join(str(k).encode() + b'=' + str(v).encode() + b'\n'
+                               for k, v in fields.items()) + b'\n')
     if flush:
         stream.flush()
 
@@ -1120,7 +1136,7 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
 
     def write_output(data, flush=True):
         with output_lock:
-            dst.write(data)
+            write_all(dst, data)
             if flush:
                 dst.flush()
 
@@ -1132,7 +1148,7 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
                 with encoder_lock:
                     encoder_last_end[0] = pts + dur
             header_write(dst, aac=len(message))
-            dst.write(message)
+            write_all(dst, message)
             if flush or flushing[0]:
                 dst.flush()
 
@@ -1389,6 +1405,9 @@ def serve_engine_native(native_bin, src, dst, hv=None, pv=None):
             if fields is None:
                 break
             is_done = b'done' in fields
+            if (b'error' in fields or fields.get(b'preparing') == b'failed'
+                    or fields.get(b'done') in (b'0', b'false', b'failed')):
+                raise ValueError('native processor rejected')
             has_width = b'numReturnChannels' in fields
             if has_width:
                 if not state['init_ready'].wait(30):
@@ -1587,7 +1606,7 @@ def serve(src, dst, backend='hpss'):
                 pts, dur = struct.unpack_from('<qq', message, 8)
                 encoder_last_end[0] = pts + dur
             header_write(dst, flush=False, aac=len(message))
-            dst.write(message)
+            write_all(dst, message)
             if flushing[0]:
                 dst.flush()
 
@@ -1620,7 +1639,7 @@ def serve(src, dst, backend='hpss'):
                 header_write(dst, flush=False, returnFrames=chunk.shape[-1], pcm=0)
             else:
                 header_write(dst, flush=False, returnFrames=chunk.shape[-1])
-                dst.write(chunk.astype('<f4', copy=False).tobytes(order='C'))
+                write_all(dst, chunk.astype('<f4', copy=False).tobytes(order='C'))
             if flushing[0]:
                 dst.flush()
         clock['send'] += time.monotonic() - t

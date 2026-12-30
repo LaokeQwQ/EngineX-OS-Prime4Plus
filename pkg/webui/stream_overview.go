@@ -975,12 +975,13 @@ func (s *Server) recordStreamRowLoudness(r streamOverviewLibraryRow, fl analyzer
 // streamOverviewLoudnessFor is Track Gain's look at a row it has no reading for: when the row's download is the
 // audio of a stream-overview pass of this boot (its <fp>.lufs is there), the row gets that reading now, in the
 // sidecar, before any estimate from its overview (a row Engine made after the pass).
-func (s *Server) streamOverviewLoudnessFor(ctx context.Context, db *sql.DB, lib string, key trackGainKey) bool {
+func (s *Server) streamOverviewLoudnessFor(ctx context.Context, db *sql.DB, lib string, key trackGainKey, file string) bool {
 	if s == nil || s.shadow == nil || db == nil {
 		return false
 	}
-	var rel, uri string
-	if db.QueryRowContext(ctx, "SELECT coalesce(path,''), coalesce(uri,'') FROM Track WHERE id=?", key.id).Scan(&rel, &uri) != nil {
+	// Track Gain already resolved this row's path when file is nonempty.
+	rel, uri := file, ""
+	if file == "" && db.QueryRowContext(ctx, "SELECT coalesce(path,''), coalesce(uri,'') FROM Track WHERE id=?", key.id).Scan(&rel, &uri) != nil {
 		return false
 	}
 	dataRoot := s.shadow.dataRoot
@@ -1009,7 +1010,10 @@ func (s *Server) streamOverviewLoudnessFor(ctx context.Context, db *sql.DB, lib 
 	if !ok {
 		return false
 	}
-	r := streamOverviewLibraryRow{uuid: key.uuid, id: key.id, dl: dl, file: s.trackGainTrackFile(filepath.Dir(filepath.Dir(lib)), rel)}
+	if file == "" {
+		file = s.trackGainTrackFile(filepath.Dir(filepath.Dir(lib)), rel)
+	}
+	r := streamOverviewLibraryRow{uuid: key.uuid, id: key.id, dl: dl, file: file}
 	return s.recordStreamRowLoudness(r, fl) == nil
 }
 
@@ -1068,6 +1072,9 @@ func (s *Server) enqueueStreamOverviewDeck(d deckState) {
 		return
 	}
 	if strings.HasSuffix(strings.ToLower(d.Path), ".temp") {
+		return
+	}
+	if s.along.playing(d.Path) != nil { // half a song; the finished file gets its overview (alongSong.bring)
 		return
 	}
 	if d.streamURI != "" {

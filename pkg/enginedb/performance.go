@@ -626,6 +626,12 @@ func EncodePerformanceOnDemand(t rekordbox.Track, a *rekordbox.Analysis) (Perfor
 	return encodePerformance(t, a, false, false)
 }
 
+// EncodeCues is the cue and loop blobs a load puts into a row for cues: at their places in the file, its encoder
+// delay taken off.
+func EncodeCues(t rekordbox.Track, cues []rekordbox.Cue) (Performance, error) {
+	return encodePerformance(t, &rekordbox.Analysis{Cues: cues}, true, false)
+}
+
 func encodeCuesOnly(t rekordbox.Track, cues []rekordbox.Cue) (Performance, error) {
 	return encodePerformance(t, &rekordbox.Analysis{Cues: cues}, true, true)
 }

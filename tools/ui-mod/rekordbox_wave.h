@@ -11,6 +11,15 @@
 #define SC_RBW_WAVE "/v1/enginex/rekordbox/track-wave"
 #define SC_RBW_COPY ".rbwave"           // beside a shadow deck's copy: the same reply for its source (pkg/webui saveShadowWave)
 #define SC_RBW_COPY_COMES ".rbwave.part" // it is on its way
+#define SC_RBW_COPY_ASK "/v1/enginex/shadow/copy-wave" // a copy without either: stream-sync is asked for it (pkg/webui serveShadowCopyWave)
+#define SC_RBW_COPY_MORE ".rb"          // <copy>.rb.rbwave: rekordbox's picture beside the source's blocks, for a deck with another Waveform Style
+
+// The copy has its waveform beside it, or it is on its way.
+static int sc_rbw_copy_has(const char *file) {
+    char path[PATH_MAX], comes[PATH_MAX];
+    return snprintf(path, sizeof path, "%s" SC_RBW_COPY, file) < (int)sizeof path &&
+           snprintf(comes, sizeof comes, "%s" SC_RBW_COPY_COMES, file) < (int)sizeof comes && (!access(path, F_OK) || !access(comes, F_OK));
+}
 
 // The waveform beside a shadow deck's copy of a track, or NULL. One that is on its way is waited for.
 static unsigned char *sc_rbw_read_copy(const char *file, int timeout_ms, size_t *len) {

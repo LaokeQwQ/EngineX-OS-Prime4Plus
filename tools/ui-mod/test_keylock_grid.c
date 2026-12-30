@@ -4,6 +4,8 @@
  *   - with the hook they make the same sound, at the same moment, and it stays where the song is, whatever the tempo did;
  *   - while the tempo moves a high tone trembles no more than it does without all this;
  *   - the first sound after a start is the song itself, without a click, and a song played from its very first sample does not tick;
+ *   - a deck at 0 that is a hair too fast stays in its key, as with the official sound;
+ *   - it is in tune at every tempo, to a five-hundredth of a cent, also with a shifted key and on a player; the official way is up to 3.4 cents flat (keylock_turns.h, #464);
  *   - `stock` is the official sound to the last bit. */
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
@@ -281,8 +283,15 @@ static void song_of_noise(void) {
 }
 
 /* Clicks: how many samples from its place a deck lets them be heard, on the average of the first and of the second half; and the furthest of all. named: the
- * tempo is named before every sample, as Engine does it, and comes there in three steps as SYNC does it, the last one too small for Engine's reader. */
-static double place_of_clicks(const struct plan *p, double slower, int named, double off[2]) {
+ * tempo is named before every sample, as Engine does it, and comes there in three steps as SYNC does it, the last one too small for Engine's reader.
+ * turns: the lengths take turns, so a click is ahead or behind by what the turns owe just there, the same for every deck; the furthest is reckoned from that place. */
+static double turns_off(const struct plan *p, double speed, double frame) {
+    const double block = p->rate < 64000 ? 512 : 1024, x = block / speed, off = -sc_turns_wander((frame * p->rate / p->song + 3 * block + 1) / block, x);
+    if (sc_turns_near(1 / speed, 1)) return 0;
+    assert(fabs(off) < 2.51);
+    return off;
+}
+static double place_of_clicks(const struct plan *p, double slower, int named, int turns, double off[2]) {
     enum { GAP = 11025 };
     static struct deck d;
     unsigned seed = 7;
@@ -315,9 +324,10 @@ static double place_of_clicks(const struct plan *p, double slower, int named, do
         const double exact = i - (places[i] - (double)j * GAP) / (places[i] - places[i - 1]);
         double all = 0, at = 0;
         for (int k = i - 60; k < i + 60; k++) all += first[k] * first[k], at += first[k] * first[k] * (k - exact);
-        off[half] += at / all;
+        const double owes = turns ? turns_off(p, 1 + (half ? p->to : p->tempo) / 100, (double)j * GAP) : 0;
+        off[half] += at / all - owes;
         n[half]++;
-        if (i % (SOUND / 2) > 24000 + 60000) far = fmax(far, fabs(at / all)); /* a second and a quarter after the step */
+        if (i % (SOUND / 2) > 24000 + 60000) far = fmax(far, fabs(at / all - owes)); /* a second and a quarter after the step */
     }
     assert(n[0] > 5 && n[1] > 5);
     off[0] /= n[0];
@@ -496,6 +506,229 @@ static void all_rates(const char *name) {
     printf("%s: every start on the same place of the grid, 24 pairs of rates\n", name);
 }
 
+/* The frequency of a tone, by its phase in two pieces that are further and further apart. */
+static void phase_of(const float *x, int from, int to, double hz, double rate, double *re, double *im) {
+    const double a = 2 * M_PI * hz / rate, w = 2 * M_PI / (to - from), ca = cos(a), sa = sin(a);
+    double c = 0, s = 0, all = 0, cr = 0, sr = 0;
+    for (int i = from; i < to; i++) {
+        if ((i - from) % 1024 == 0) cr = cos(a * i), sr = sin(a * i);
+        const double h = 0.5 - 0.5 * cos(w * (i - from)), next_cr = cr * ca - sr * sa;
+        c += h * x[i] * cr;
+        s += h * x[i] * sr;
+        all += h;
+        sr = sr * ca + cr * sa;
+        cr = next_cr;
+    }
+    *re = 2 * c / all;
+    *im = 2 * s / all;
+}
+static double pitch_of(const float *x, int from, int to, double hz, double rate) {
+    for (int span = 441; span < (to - from) / 2; span *= 3) {
+        double a, b, c, d;
+        phase_of(x, from, from + span, hz, rate, &a, &b);
+        phase_of(x, from + span, from + 2 * span, hz, rate, &c, &d);
+        hz += atan2(b * c - a * d, a * c + b * d) / (2 * M_PI) * rate / span;
+    }
+    return hz;
+}
+/* A chord at every tempo a DJ uses: how far each tone is from its key, and what is there beside them, in dB under them. The official way is flat by another amount at every tempo, and
+ * the curve through four samples leaves its false tones; the clean one was as flat until the lengths took turns. */
+static void in_tune(const char *name, int clean) {
+    static const struct { double rate, tempo; float key; } tries[] = {{44100, 0.1, 1}, {44100, -0.1, 1}, {44100, 0.5, 1}, {44100, -0.5, 1}, {44100, 1, 1}, {44100, -1, 1}, {44100, 2, 1}, {44100, -2, 1},
+        {44100, 4, 1}, {44100, -4, 1}, {44100, 8, 1}, {44100, -8, 1}, {44100, 33, 1}, {44100, -33, 1}, {48000, 2, 1}, {48000, -6, 1}, {44100, 1, 1.0594631f}, {44100, -3, 0.8908987f}};
+    static const double tones[] = {210, 1000, 7000, 11030};
+    enum { N = 4, LONG = 44100 * 4, FROM = 26460 };
+    static struct deck d;
+    static double rest[LONG];
+    double worst = 0, least = 99;
+    song_rate = 44100;
+    for (int i = 0; i < FRAMES; i++) {
+        double v = 0;
+        for (int t = 0; t < N; t++) v += 0.18 * sin(2 * M_PI * tones[t] * i / 44100 + t);
+        song[0][i] = song[1][i] = (float)v;
+    }
+    for (unsigned k = 0; k < sizeof tries / sizeof *tries; k++) {
+        sfx_ticks += 1000;
+        make(&d, tries[k].rate, tries[k].key);
+        tempo(&d, tries[k].tempo);
+        begin(&d, 1000.25);
+        for (int i = 0; i < LONG; i++) rest[i] = first[i] = next(&d);
+        double cents = 0, all = 0, left = 0;
+        for (int t = 0; t < N; t++) {
+            const double should = tones[t] * tries[k].key, is = pitch_of(first, FROM, LONG, should, tries[k].rate), off = 1200 * log2(is / should);
+            double re, im;
+            if (fabs(off) > fabs(cents)) cents = off;
+            phase_of(first, FROM, LONG, is, tries[k].rate, &re, &im);
+            for (int i = FROM; i < LONG; i++) rest[i] -= re * cos(2 * M_PI * is * i / tries[k].rate) + im * sin(2 * M_PI * is * i / tries[k].rate);
+            all += (re * re + im * im) / 2;
+        }
+        for (int i = FROM + 9000; i < LONG - 9000; i++) left += rest[i] * rest[i];
+        const double beside = 10 * log10(left / (LONG - FROM - 18000) / all + 1e-14);
+        printf("%s, %s, %.0f Hz, %+.1f %%%s: %+.4f cents beside its key, all that is not the chord %.1f dB under it\n", name, clean ? "clean" : "official", tries[k].rate, tries[k].tempo, tries[k].key != 1 ? ", shifted key" : "", cents, beside);
+        if (clean) assert(fabs(cents) < 0.002 && (beside < -58 || (tries[k].rate != 44100 && !swr_new))); /* without the real resampler a rough curve stands in for it */
+        worst = fmax(worst, fabs(cents));
+        least = fmin(least, fabs(cents));
+    }
+    printf("%s, %s: at most %.4f cents beside the key\n", name, clean ? "clean" : "official", worst);
+    if (!clean) assert(worst > 3 && least > 0.2);
+}
+
+/* A song that starts again at a tempo where every block has the same whole length: 640 samples at -20 %, 500 at +2.4 % (a song of 125 BPM at 128), 1024 at -50 %. Right after a start the
+ * stretcher takes no request, and where the length never changes nobody asked again: after every start, jump and hot cue the song stayed as flat as officially until its tempo moved. The
+ * speed is a rounding above the even one, as it can be in the running Engine: officially a whole sample of such a length is cut off. */
+static void starts_again(const char *name, int clean) {
+    static const double at[] = {-20, -50, 2.4, 60, 100, -33};
+    enum { BEFORE = 30000, MOVED = 13000, HEARD = 66150 };
+    static struct deck d;
+    double worst = 0;
+    song_rate = 44100;
+    for (int i = 0; i < FRAMES; i++) song[0][i] = song[1][i] = (float)(0.4 * sin(2 * M_PI * 1000 * i / 44100));
+    for (unsigned k = 0; k < sizeof at / sizeof *at; k++) {
+        sfx_ticks += 1000;
+        make(&d, 44100, 1);
+        tempo(&d, 20);
+        begin(&d, 20000.25);
+        for (int i = 0; i < BEFORE + MOVED + HEARD; i++) {
+            if (i == BEFORE) d.speed = (1 + at[k] / 100) * (1 + 1e-7);
+            if (i == BEFORE + MOVED) begin(&d, 1000.25);
+            ((void (*)(double, void *))slot(d.reader, 3))(d.speed, d.reader); /* Engine names it before every sample */
+            const float v = next(&d);
+            if (i >= BEFORE + MOVED) first[i - BEFORE - MOVED] = v;
+        }
+        const double off = 1200 * log2(pitch_of(first, HEARD / 3, HEARD, 1000, 44100) / 1000);
+        printf("%s, %s, started again at %+.1f %%: %+.4f cents beside its key\n", name, clean ? "clean" : "official", at[k], off);
+        if (clean) assert(fabs(off) < 0.01);
+        worst = fmax(worst, fabs(off));
+    }
+    if (!clean) assert(worst > 3);
+}
+
+/* The sound in front of the grid never reads in front of what it was given. A deck that starts before its song through a resampler can have begun behind the place that was asked for:
+ * `part` is then below 0, by more than a sample for a song of 8 kHz. */
+static void gap_at_its_edge(void) {
+    float held[2][64], out[2][64], *const in[2] = {held[0] + 16, held[1] + 16}, *const to[2] = {out[0], out[1]};
+    for (unsigned c = 0; c < 2; c++)
+        for (int i = 0; i < 64; i++) held[c][i] = i < 16 ? 1e9f : 0.25f;
+    for (unsigned k = 0; k < 24; k++) {
+        const struct sc_grid g = {.part = -0.25f * (float)k};
+        const int gap = 2 + (int)(k % 5) * 3, n = sc_grid_gap(&g, gap, k & 1 ? 1.02f : 0.94f, in, to);
+        assert(n > 0 && n < 64);
+        for (int i = 0; i < n; i++) assert(fabsf(out[0][i] - 0.25f) < 1e-6f && fabsf(out[1][i] - 0.25f) < 1e-6f);
+    }
+    puts("the gap in front of the grid: OK");
+}
+
+/* A deck at 0 whose speed is a hair beside 1, less than Engine's reader listens to (#464: a real SC5000M; a bench without a platter stands at exactly 1). Officially nothing happens, every block goes
+ * through whole. The clean sound has the reader told all the same (hook_keylock_tempo), and from the first hair above 1 on that was 511 of 512: 3.4 cents flat, where `stock` was right. */
+static void a_hair_beside(const char *name, int stage) {
+    static const double hairs[] = {0, 3e-7, 3e-6, 9e-6, -3e-7, -9e-6};
+    static struct deck d;
+    song_rate = 48000;
+    for (int i = 0; i < FRAMES; i++) song[0][i] = song[1][i] = (float)(0.5 * sin(2 * M_PI * 1000 * i / 48000));
+    for (unsigned k = 0; k < sizeof hairs / sizeof *hairs; k++) {
+        sfx_ticks += 1000;
+        make(&d, 48000, 1);
+        tempo(&d, 0);
+        begin(&d, 1000.25);
+        for (int i = 0; i < 48000 * 4; i++) {
+            if (i == 48000) d.speed = 1 + hairs[k];
+            ((void (*)(double, void *))slot(d.reader, 3))(d.speed, d.reader); /* Engine names it before every sample */
+            first[i] = next(&d);
+        }
+        const double hz = pitch_of(first, 48000 * 2, 48000 * 4, 1000, 48000);
+        printf("%s, %s, a speed %+.1e beside 1: 1 kHz is %.4f Hz\n", name, stage ? stage == 1 ? "clean" : "stock" : "official", hairs[k], hz);
+        assert(fabs(hz - 1000) < (stage == 1 ? 0.02 : 0.05)); /* officially a sample is left out now and then instead (row 1164), that is no pitch */
+    }
+}
+
+/* The turns by themselves: every block one of the two whole lengths beside the exact one, never more than 2.5 samples owed, and the same for every deck. */
+static void turns_alone(void) {
+    unsigned seed = 3;
+    for (int i = 0; i < 4000; i++) {
+        seed = seed * 1103515245u + 12345u;
+        const double x = 300 + (seed >> 8) / 16777216.0 * 1500, first_block = (seed >> 5) % 200000;
+        struct sc_turns one = {.was = -1}, other = {.was = x};
+        double sum = 0, owed = 0;
+        for (int b = 0; b < 40; b++) {
+            const int length = sc_turns_next(&one, x, first_block + b, 0);
+            assert(length == (int)x || length == (int)x + 1);
+            sum += length;
+            assert(fabs(sc_turns_wander(first_block + b, x)) < 2.51);
+            if (b > 20) assert(sc_turns_next(&other, x, first_block + b, 7) == length);
+            assert(sc_turns_made(first_block + b + 0.5, x) > sc_turns_made(first_block + b, x));
+        }
+        assert(sum == sc_turns_made(first_block + 40, x) - sc_turns_made(first_block, x));
+        struct sc_turns moves = {.was = 1}; /* another tempo in every block: the rest goes on, and stays below one sample */
+        for (int b = 0; b < 200; b++) {
+            const double now = x * (1 + 0.002 * sin(b * 0.7)) + b * 1e-7;
+            owed += now - sc_turns_next(&moves, now, first_block + b, owed);
+            assert(fabs(owed) < 1.01);
+        }
+    }
+    struct sc_turns whole = {.was = -1};
+    for (int b = 0; b < 100; b++) assert(sc_turns_next(&whole, 512, b, 0) == 512); /* a whole length stays */
+    assert(sc_turns_near(1.0005, 1) && !sc_turns_near(1.0006, 1) && !sc_turns_near(1, 1.0594631f));
+    puts("the turns by themselves: OK");
+}
+
+/* Keys that are further away than the stretcher goes, with a tempo that moves all the time: it makes the length that the turn asks for and steps through it in its own way. What is added to
+ * its places must not grow by the difference, or the samples that are read lie further back than what is kept of the song (194 of 192 at a key of 2.6 before this was looked at). */
+static void beyond_the_key(const char *name) {
+    static struct deck d;
+    double most = 0;
+    song_rate = 44100;
+    song_of_noise();
+    for (unsigned k = 0; k < 12; k++) {
+        const float key = (const float[]){0.25f, 0.45f, 2.6f, 4}[k / 3];
+        sfx_ticks += 1000;
+        make(&d, (const double[]){44100, 48000, 96000}[k % 3], key);
+        tempo(&d, 0.3);
+        begin(&d, 20000.25); /* and then somewhere else altogether with the tempo */
+        const struct sc_curve *c = keylock_of(keylock_core(SET(d.reader, READER_STRETCHER, void *)));
+        assert(c);
+        for (int i = 0; i < 44100 * 3; i++) {
+            if (i % 7 == 0) tempo(&d, 10.7 + 1.5 * sin(i * 0.002));
+            const float v = next(&d);
+            assert(isfinite(v) && fabsf(v) < 4);
+            if (i % 16 == 0) most = fmax(most, fabs(c->aside));
+            assert(fabs(c->aside) <= 48);
+        }
+    }
+    printf("%s, keys from 0.25 to 4 while the tempo moves: what is added to the library's places stays within %.2f samples\n", name, most);
+}
+
+/* After a step of the tempo Engine corrects the place for some tenths of a second: the library then runs at another stretch than the one Engine counts in. What is added to the library's
+ * places must not be moved by that: it stays within what the turns and Engine's own five samples of patience ask for, also far into a song, where a thousandth of a stretch is much. */
+static void after_a_step(const char *name) {
+    static struct deck d;
+    double most = 0;
+    song_rate = 44100;
+    song_of_noise();
+    for (unsigned k = 0; k < 8; k++) {
+        const double step = (const double[]){2, -2, 0.5, -0.5}[k / 2], unit = k % 2 ? 48000 : 44100;
+        sfx_ticks += 1000;
+        make(&d, unit, 1);
+        tempo(&d, 0);
+        begin(&d, 600000.25);
+        const struct sc_curve *c = keylock_of(keylock_core(SET(d.reader, READER_STRETCHER, void *)));
+        assert(c);
+        double here = 0;
+        for (int i = 0; i < (int)unit * 5 / 2; i++) {
+            if (i == (int)unit) tempo(&d, step);
+            ((void (*)(double, void *))slot(d.reader, 3))(d.speed, d.reader); /* Engine names the speed before every sample */
+            const float v = next(&d);
+            assert(isfinite(v) && fabsf(v) < 4);
+            if (i > (int)unit && i % 64 == 0) here = fmax(here, fabs(c->aside));
+        }
+        printf("%s, %.0f Hz, a step of %+g %%: what is added to the library's places goes to %.2f samples at the most\n", name, unit, step, here);
+        most = fmax(most, here);
+    }
+    assert(most < 16);
+}
+
+/* Right below 0 the official stretcher takes every block whole, too: nothing for two decks to be strangers in (hook_keylock_stretch). */
+static int as_it_is(double tempo) { return tempo <= 0 && tempo > -0.195; }
+
 static void check(const char *path) {
     static const uint32_t vtables[] = {0x2c8c75c, 0x2d0de48, 0x2e2fc38}, fetches[] = {0x184df08, 0x1899a20, 0x18c9228};
     static const struct plan plans[] = {
@@ -509,6 +742,10 @@ static void check(const char *path) {
         {48000, 44100, 1.5, 1.5, 20000, 33333, 0, 1, 1},
         {44100, 48000, 1.5, 2, 20000, 33333, 0, 1, 1},
         {96000, 96000, 1.5, 1.5, 20000, 33333, 0, 1, 0},
+        {44100, 44100, 0.0007, 0.05, 20000.25, 33333, 0, 1, 0}, /* a tempo that is as good as none (#464) */
+        {48000, 44100, 0.0007, 2, 20000, 33333, 0, 1, 1},
+        {44100, 44100, -0.0007, 0.09, 20000.25, 33333, 0, 1, 0},
+        {48000, 48000, 1.5, 0.0007, 20000, 33333, 0, 1, 0},
     };
     enum { PLANS = sizeof plans / sizeof *plans };
     static uint64_t was[PLANS][2];
@@ -550,7 +787,7 @@ static void check(const char *path) {
             song_sound_poll();
             assert(song_plays && keylock_rooms);
         }
-        if (stage == 1) all_rates(b->name), to_and_fro();
+        if (stage == 1) all_rates(b->name), to_and_fro(), beyond_the_key(b->name), after_a_step(b->name);
         if (stage < 2) minutes(stage, b->name);
         for (unsigned i = 0; i < PLANS && !getenv("RATES_ONLY"); i++) {
             const struct plan *p = &plans[i];
@@ -560,12 +797,12 @@ static void check(const char *path) {
             printf("%s, %s, %.0f Hz (song %.0f), %+.1f then %+.1f %%%s: not in common %.1f dB, after the bend %.1f dB", b->name, stage ? stage == 1 ? "clean" : "stock" : "official", p->rate, p->song, p->tempo, p->to,
                    p->key != 1 ? ", shifted key" : p->fresh ? ", one just loaded" : "", before, after);
             if (stage == 1) assert(before < -28 && after < -28);
-            else assert(before > -10 && after > -10);
+            else assert((before > -10 || as_it_is(p->tempo - 0.001)) && (after > -10 || as_it_is(p->to))); /* from rest the reader does not listen to 0.001 % */
             if (!stage) was[i][0] = sum_of(first), was[i][1] = sum_of(second);
             if (stage == 2) assert(was[i][0] == sum_of(first) && was[i][1] == sum_of(second));
             if (p->key == 1) {
                 double off[2];
-                place_of_clicks(p, 0, 0, off);
+                place_of_clicks(p, 0, 0, stage == 1, off);
                 printf("; heard %+.2f and %+.2f samples beside the place", off[0], off[1]);
                 if (stage == 1) assert(fabs(off[0]) < 0.25 && fabs(off[1]) < 0.25);
             }
@@ -573,19 +810,24 @@ static void check(const char *path) {
         }
         for (int i = 0; stage && i < 2; i++) { /* a tempo so near the one the reader knows that it is not told: every few seconds a sample is left out or played twice */
             double off[2];
-            place_of_clicks(&(struct plan){44100, 44100, 1.5, 3, 5000, 0, 0, 1, 0}, i ? 0.000008 : -0.000008, 0, off);
+            place_of_clicks(&(struct plan){44100, 44100, 1.5, 3, 5000, 0, 0, 1, 0}, i ? 0.000008 : -0.000008, 0, stage == 1, off);
             printf("%s, %s, a tempo 0.0008 %% beside: heard %+.2f and %+.2f samples beside the place\n", b->name, stage == 1 ? "clean" : "stock", off[0], off[1]);
             if (stage == 1) assert(fabs(off[0]) < 0.25 && fabs(off[1]) < 0.25);
         }
         for (int i = 0; i < 4; i++) { /* the last step of SYNC or of a tempo fader is as small as that, and then the deck plays on: it is held right on its place, not only on the average */
-            const struct plan p = {i < 2 ? 44100 : 48000, 44100, 1.5, 3, 5000, 0, 0, 1, 0};
+            const struct plan p = {i < 2 ? 44100 : 48000, 44100, 100 * (512.0 / 504 - 1), 100 * (512.0 / 496 - 1), 5000, 0, 0, 1, 0}; /* whole lengths: no turns that would blur it */
             static uint64_t was_step[4];
             double off[2];
-            const double far = place_of_clicks(&p, i % 2 ? 0.0000085 : -0.0000085, 1, off);
+            const double far = place_of_clicks(&p, i % 2 ? 0.0000085 : -0.0000085, 1, stage == 1, off);
             printf("%s, %s, %.0f Hz, a last step of the tempo of %+.5f %%: a click is at most %.2f samples beside its place, %+.2f and %+.2f on the average\n", b->name, stage ? stage == 1 ? "clean" : "stock" : "official", p.rate,
                    i % 2 ? -0.00085 : 0.00085, far, off[0], off[1]);
             if (!stage) was_step[i] = sum_of(first);
-            if (stage == 1) assert(far < 0.2);
+            if (stage == 1) {
+                assert(far < 0.2);
+                const double blurred = place_of_clicks(&(struct plan){p.rate, 44100, 1.5, 3, 5000, 0, 0, 1, 0}, i % 2 ? 0.0000085 : -0.0000085, 1, 1, off);
+                printf("%s, clean, %.0f Hz, and at a length that is no whole number: %.2f samples beside where the turns have it, %+.2f and %+.2f on the average\n", b->name, p.rate, blurred, off[0], off[1]);
+                assert(blurred < 1 && fabs(off[0]) < 0.25 && fabs(off[1]) < 0.25); /* a click that falls on a change stands a little beside */
+            }
             if (stage == 2) assert(was_step[i] == sum_of(first));
         }
         for (int i = 0; stage == 1 && i < 4; i++) {
@@ -593,11 +835,18 @@ static void check(const char *path) {
             printf("%s, 15 kHz while the tempo moves by +-%.2f %%: its pitch jumps by %.1f dB, without the grid %.1f dB\n", b->name, by, with, without);
             assert(with < without + 1.5);
         }
-        static int official_ticks[8]; /* a song played from its very first sample; and from another one, where nothing ever ticks */
-        for (int i = 0, all = 0; i < 8; i++) {
-            const double at = i < 6 ? 0 : 44100, by = (const double[]){1.5, 2, -3, 0.7, 1.5, -3, 1.5, 0.7}[i], rate = i == 4 || i == 5 ? 48000 : 44100;
+        for (int i = 0; stage == 1 && i < 3; i++) { /* the tempo of a record: the key no longer goes to and fro between two whole lengths */
+            const double by = (const double[]){0.05, 0.15, 0.5}[i], with = tremble(3000, by, 1), without = tremble(3000, by, 0);
+            printf("%s, 3 kHz while the tempo moves by +-%.2f %%: its pitch jumps by %.1f dB, without the turns %.1f dB\n", b->name, by, with, without);
+            assert(with < without - 8);
+        }
+        if (stage < 2) in_tune(b->name, stage), starts_again(b->name, stage);
+        a_hair_beside(b->name, stage);
+        static int official_ticks[12]; /* a song played from its very first sample; from another one, where nothing ever ticks; and from the first at a tempo that the reader is told late */
+        for (int i = 0, all = 0; i < 12; i++) {
+            const double at = i < 6 || i > 7 ? 0 : 44100, by = (const double[]){1.5, 2, -3, 0.7, 1.5, -3, 1.5, 0.7, 0.0007, -0.0007, 0.0007, -0.0005}[i], rate = i == 4 || i == 5 || i > 9 ? 48000 : 44100;
             const int n = ticks(at, by, rate);
-            printf("%s, %s, from sample %.0f on, %+.1f %%, %.0f Hz: %d ticks in ten seconds\n", b->name, stage ? stage == 1 ? "clean" : "stock" : "official", at, by, rate, n);
+            printf("%s, %s, from sample %.0f on, %+.5g %%, %.0f Hz: %d ticks in ten seconds\n", b->name, stage ? stage == 1 ? "clean" : "stock" : "official", at, by, rate, n);
             all += n;
             if (!stage) official_ticks[i] = n;
             assert(stage != 0 || i != 5 || all > 8);
@@ -621,6 +870,8 @@ int main(int argc, char **argv) {
     assert(argc > 1);
     setvbuf(stdout, NULL, _IOLBF, 0);
     assert(dlopen("libgcc_s.so.1", RTLD_NOW | RTLD_GLOBAL) && dlopen("libstdc++.so.6", RTLD_NOW | RTLD_GLOBAL)); // what the stretcher takes from them
+    turns_alone();
+    gap_at_its_edge();
     swr_find();
     printf("the resampler of these runs: %s\n", swr_new ? "libswresample" : "a curve, no libswresample here");
     for (int i = 1; i < argc; i++) check(argv[i]);

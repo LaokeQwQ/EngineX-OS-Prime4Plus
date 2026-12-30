@@ -33,6 +33,8 @@ const (
 	engineWaveMagic   = "EXWAVE1\x00"
 	engineWaveHead    = 60
 	engineWaveEntries = 160000 // SC_WS_ENTRIES
+	copyWaveStep      = 2      // the most blocks to an entry the hook takes for a copy (sc_ws_entries)
+	engineWaveShared  = "no waveforms shared"
 	engineWavePath    = 4096
 	engineWaveGrace   = 3 * time.Second         // Engine begins with the waveform as soon as it opens the song
 	engineWaveHold    = 1500 * time.Millisecond // a receiver's request waits this long for a waveform Engine is at
@@ -253,6 +255,13 @@ func findEngineWave(d deckState, take func(*engineWaveFile, io.Reader) bool) (fi
 	return "", state
 }
 
+// engineSharesWaves: this player's Engine leaves its finished waveforms in engineWaveDir, and its hook takes another's for a copy.
+func engineSharesWaves() bool {
+	b, err := os.ReadFile(filepath.Join(engineWaveDir, "engine"))
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return err == nil && pid > 0 && engineAlive(pid)
+}
+
 // engineSong is a deck's song by the names Engine may open it with: its file here, or its place on another player's drive.
 type engineSong struct {
 	names []string
@@ -453,7 +462,11 @@ func (s *Server) peerWaveGet(w http.ResponseWriter, r *http.Request) {
 			respond(w, wave)
 			return
 		case state == engineWaveNone:
-			http.Error(w, "no waveform", http.StatusNotFound)
+			why := "no waveform"
+			if !engineSharesWaves() {
+				why = engineWaveShared // whoever asks need not ask again
+			}
+			http.Error(w, why, http.StatusNotFound)
 			return
 		case q.Get("wait") != "1" || time.Now().After(until):
 			w.WriteHeader(http.StatusAccepted)
@@ -491,35 +504,100 @@ func (f *engineWaveFile) file(r io.Reader) []byte {
 	return append(out, body...)
 }
 
-// fetchEngineWaveFile gets that file for the copy of peer p's song: Engine here draws the copy with the source's own blocks at once, instead of
-// reading the whole copy for the same picture. nil: there is none, or it takes too long.
-func (s *Server) fetchEngineWaveFile(ctx context.Context, p peerDeck, port int) []byte {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+// fetchEngineWaveFile gets that file for the copy of peer p's song: Engine here draws the copy with the source's own blocks, instead of
+// calculating another picture from the copy. The source's Engine may be at it for many seconds (it answers 202 until it has it), so it is
+// asked for as long as the source holds the song. nil: the source has none, has let the song go or is gone, it takes too long, or the file
+// is one the hook cannot take (more than two blocks to an entry: a very long song). now (optional): the source's deck as it holds the song by
+// now, and false when none of its decks does.
+func (s *Server) fetchEngineWaveFile(ctx context.Context, p peerDeck, port int, now func() (peerDeck, bool)) []byte {
+	if p.DurationMS*105/1000 > copyWaveStep*engineWaveEntries { // no style's file of it can be taken: not waited for
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), copyWaveWait)
 	defer cancel()
-	u := fmt.Sprintf("http://%s/peer/decks/%d/wave?file=1&wait=1&key=%s", net.JoinHostPort(p.ip, strconv.Itoa(port)), p.Deck, url.QueryEscape(p.Key))
-	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
-	if err != nil {
-		return nil
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: 700 * time.Millisecond}).DialContext}}
+	held := true // by a deck of the source, as far as this player has heard
+	// ask: the status (0: no answer) and the body. An older player has no such address at all.
+	ask := func() (int, []byte) {
+		if now != nil {
+			p, held = now()
+		}
+		ctx, cancel := context.WithTimeout(ctx, engineWaveHold+5*time.Second)
+		defer cancel()
+		u := fmt.Sprintf("http://%s/peer/decks/%d/wave?file=1&wait=1&key=%s", net.JoinHostPort(p.ip, strconv.Itoa(port)), p.Deck, url.QueryEscape(p.Key))
+		req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+		if err != nil {
+			return 0, nil
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, nil
+		}
+		defer resp.Body.Close()
+		most := engineWaveHead + 6*engineWaveEntries
+		b, err := io.ReadAll(io.LimitReader(resp.Body, int64(most)+1))
+		if err != nil || len(b) > most {
+			return 0, nil
+		}
+		return resp.StatusCode, b
 	}
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil
+	var none, unloaded time.Time // since when the source has said so, with no other answer between
+	for silent := 0; ; {
+		asked := time.Now()
+		status, b := ask()
+		if status != http.StatusNotFound {
+			none = time.Time{}
+		}
+		if status != http.StatusConflict {
+			unloaded = time.Time{}
+		}
+		if status != 0 {
+			silent = 0
+		}
+		switch status {
+		case http.StatusOK:
+			r := bytes.NewReader(b)
+			if f, ok := readEngineWaveHead(r); !ok || f.head[2] > copyWaveStep || r.Len() != 6*int(f.head[3]) {
+				return nil
+			}
+			return b
+		case http.StatusAccepted: // its Engine is at it
+		case http.StatusNotFound:
+			// an older player without this address, or one whose Engine shares none: nothing will come
+			if bytes.HasPrefix(b, []byte("404 page not found")) || bytes.HasPrefix(b, []byte(engineWaveShared)) {
+				return nil
+			}
+			if none.IsZero() {
+				none = asked
+			}
+			if time.Since(none) >= copyWaveNone {
+				return nil
+			}
+		case http.StatusConflict: // not that song: it is still loading there, or gone
+			if unloaded.IsZero() {
+				unloaded = asked
+			}
+			if !held || time.Since(unloaded) >= copyWaveLoad {
+				return nil
+			}
+		default:
+			if silent++; silent > 6 {
+				return nil
+			}
+		}
+		wait := time.Duration(0)
+		if time.Since(asked) < copyWaveAgain {
+			wait = copyWaveAgain
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-s.closed:
+			return nil
+		case <-time.After(wait):
+		}
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil
-	}
-	most := engineWaveHead + 6*engineWaveEntries
-	b, err := io.ReadAll(io.LimitReader(resp.Body, int64(most)+1))
-	if err != nil || len(b) > most {
-		return nil
-	}
-	r := bytes.NewReader(b)
-	if f, ok := readEngineWaveHead(r); !ok || r.Len() != 6*int(f.head[3]) {
-		return nil
-	}
-	return b
 }
 
 // engineWaveOf is Engine's waveform of the song key, if this player already has it for another state of the same load. The caller holds c.mu.

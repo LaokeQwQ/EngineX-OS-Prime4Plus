@@ -557,6 +557,8 @@ func TestShadowCopyReadsSourceStreamedRowFromOwnLibrary(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	// The fixture's row has no peaks: the copy gets none either, not the guess a service puts there.
+	want, wantEXPF = nativeWithoutGuessedPeaks(want), expfWithoutGuessedPeaks(wantEXPF)
 	perfURL := source.URL + "/peer/decks/1/perf?key=k"
 	p := peerDeck{deckState: deckState{Deck: 1, Key: "k", Title: "Azu Tiwaline - Medium Time", StreamURI: uri}}
 	pair, err := s.peerAnalysisPair(context.Background(), perfURL, p)
@@ -640,6 +642,8 @@ func TestShadowCopyStreamedRowNeedsItsTitle(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
+	// As above: no guessed peaks in the copy.
+	want, wantEXPF = nativeWithoutGuessedPeaks(want), expfWithoutGuessedPeaks(wantEXPF)
 	perfURL := source.URL + "/peer/decks/1/perf?key=k"
 	p := peerDeck{deckState: deckState{Deck: 1, Key: "k", Title: title, StreamURI: uri}}
 	pair, err := s.peerAnalysisPair(context.Background(), perfURL, p)

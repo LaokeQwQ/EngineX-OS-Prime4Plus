@@ -2,6 +2,7 @@ package webui
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 )
@@ -162,4 +164,86 @@ no: qDiscardAsk(CARD,589) [qDiscard] 0
 yes: library/queue/discard?drive=CARD,drives qDiscarded(589)
 preview: tkLeft tkWhy_timing_unknown ~   odd.mp3 (no rule) ~  ~ a.mp3 | would-import | B 1.0 s
 queued: traktor/import?drive=CARD&preview=1,traktor/import?drive=CARD,drives`)
+}
+
+// #606 No. 54: a genre typed on the unit got into the drive's library at its next insertion into a unit only. The mount hook now asks
+// for it at the Eject, when Engine has let go of the library.
+func TestAnEjectSavesTheWaitingEdits(t *testing.T) {
+	s, drive, _ := traktorServer(t)
+	root := filepath.Join(s.mediaRoot(), drive)
+	mdb := filepath.Join(root, "Engine Library", "Database2", "m.db")
+	ask := func(url, from string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, url, nil)
+		req.RemoteAddr = from
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		return w
+	}
+	const unit, save = "127.0.0.1:43210", "/v1/enginex/library/save-queued?final=1&drive="
+	genre := func() (g string) {
+		db, err := sql.Open("sqlite", mdb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if err := db.QueryRow(`SELECT COALESCE(genre,'') FROM Track WHERE id=1`).Scan(&g); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	was := genre()
+	if err := enginedb.QueuePending(t.Context(), root, func(p *enginedb.Pending) {
+		p.TrackMetadata = append(p.TrackMetadata, enginedb.PendingTrackMetadata{TrackID: 1, Genre: "Polka", Comment: "typed", Label: "L"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"from the network": ask(save+drive, "192.168.1.20:40000"),
+		"another folder":   ask(save+"..%2Fetc", unit),
+		"no name":          ask(save, unit),
+	} {
+		if w.Code < 400 {
+			t.Errorf("%s: status %d %s", name, w.Code, w.Body)
+		}
+	}
+	// The first try of an Eject: Engine still has the library open. Nothing is written, and it is no fault to be shown on the page.
+	f, err := os.Open(mdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := exec.Command("sleep", "60")
+	engine.ExtraFiles = []*os.File{f}
+	if err := engine.Start(); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	go func() { _ = engine.Wait() }() // a killed program that nobody waits for keeps no file open, but stays in the list
+	defer func() { _ = engine.Process.Kill() }()
+	if w := ask(save+drive, unit); w.Code != http.StatusBadRequest || genre() != was {
+		t.Fatalf("the library is open: status %d %s, genre %q", w.Code, w.Body, genre())
+	}
+	if q := drivesNow(t, s)[drive].Queued; q == nil || q.Total != 1 || q.Why != "" {
+		t.Fatalf("after a try that came too early: %+v", q)
+	}
+	// Engine asks for the unmount a little before the last of its threads has closed the library.
+	closed := time.AfterFunc(250*time.Millisecond, func() { _ = engine.Process.Kill() })
+	defer closed.Stop()
+	if w := ask(save+drive, unit); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"saved":1`) || genre() != "Polka" {
+		t.Fatalf("closed while it is asked: status %d %s, genre %q", w.Code, w.Body, genre())
+	}
+	if enginedb.HasPending(root) {
+		t.Fatal("the edit still waits")
+	}
+	// An edit that cannot go in stays, and the page says why.
+	if err := enginedb.QueuePending(t.Context(), root, func(p *enginedb.Pending) {
+		p.TrackMetadata = append(p.TrackMetadata, enginedb.PendingTrackMetadata{TrackID: 404, Genre: "x"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if w := ask(save+drive, unit); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"left":1`) {
+		t.Fatalf("a song that is gone: status %d %s", w.Code, w.Body)
+	}
+	if q := drivesNow(t, s)[drive].Queued; q == nil || q.Total != 1 || q.Why != enginedb.PendingNoTrack {
+		t.Fatalf("a song that is gone: %+v", q)
+	}
 }

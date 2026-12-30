@@ -1220,6 +1220,22 @@ static void test_patch_files(const char *filename) {
             reverb_sites++;
         }
     assert(reverb_sites == 1);
+    unsigned note_sites = 0; // the crash reporter's notes: the function is left at once, and it is the one that both writers of a note call
+    for (size_t i = 0; i < build->edit_count; i++)
+        if (build->edits[i].feature == HF_TELEMETRY_BLOCK) {
+            const struct engine_edit *e = &build->edits[i];
+            uint32_t word;
+            memcpy(&word, e->replacement, 4);
+            assert(e->group == EDIT_ONE && e->size == 8 && word == 0xe12fff1eu && !memcmp(e->replacement + 4, e->expected + 4, 4)); // bx lr
+            unsigned calls = 0;
+            for (uint32_t at_ = 0x160000u; at_ + 4 <= 0x1f00000u; at_ += 4) {
+                memcpy(&word, image + at_, 4);
+                calls += word == (0xeb000000u | (((e->offset - at_ - 8u) >> 2) & 0xffffffu));
+            }
+            assert(calls == 2);
+            note_sites++;
+        }
+    assert(note_sites == 1);
     // Engine's A2DP sender is where install_bt_send looks for it
     assert(build->bt_send != 0);
     if (build->bt_send) {
@@ -1230,7 +1246,7 @@ static void test_patch_files(const char *filename) {
         assert(!memcmp(image + build->bt_send + 0xa8, ring_loads, sizeof ring_loads));
     }
     if (!strcmp(build->name, "5.4.0")) {
-        assert(build->edit_count == 46); // + #583 layer colours for a mixer, its questions about the layers and its BeatInfo, + #360 Link clock order, + Filter Reverb site (NH08), -1 net #477 RO edits, +2 #391 jog nudge, +4 #464 SRC, +3 input-wait
+        assert(build->edit_count == 47); // + the crash reporter's notes, + #583 layer colours for a mixer, its questions about the layers and its BeatInfo, + #360 Link clock order, + Filter Reverb site (NH08), -1 net #477 RO edits, +2 #391 jog nudge, +4 #464 SRC, +3 input-wait
         // #49: consoles (isConsole +0x23e != 0) skip SamplerOutput fallback; players have
         // isConsole == 0, and when four_deck_waveform=1 clears isPlayer (+0x23d),
         // the branch must still target Layer A / Layer B unconditionally.
@@ -1255,7 +1271,7 @@ static void test_patch_files(const char *filename) {
         }
         assert(sampler_patched);
     }
-    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 42); // + #360 Link clock order, + Filter Reverb site (NH08S / NH10), -1 net #477 RO edits, +3 input-wait
+    if (!strcmp(build->name, "5.4.0-sclive4")) assert(build->edit_count == 43); // + the crash reporter's notes, + #360 Link clock order, + Filter Reverb site (NH08S / NH10), -1 net #477 RO edits, +3 input-wait
     // #477: verify read-only media hook prologues and Database::m_databaseRootPath (+0x54) offset in the real ELF.
     assert(build->is_readonly_fn && build->db_is_readonly_fn && build->get_or_create_db_fn);
     {
@@ -2007,8 +2023,8 @@ static void test_rec_stream(const char *filename) {
             unsigned applied = 0;
             for (size_t i = 0; i < build->edit_count; i++)
                 applied += edit_state((uintptr_t)image, &build->edits[i]) == 2;
-            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? ((!strcmp(board, "JP21") || !strcmp(board, "JC11S")) ? 36 : 35) :
-                            (!strcmp(board, "NH08") ? 33 : (!strcmp(board, "JC11") ? 34 : 22));
+            unsigned want = !strcmp(build->name, "5.4.0-sclive4") ? ((!strcmp(board, "JP21") || !strcmp(board, "JC11S")) ? 37 : 36) :
+                            (!strcmp(board, "NH08") ? 34 : (!strcmp(board, "JC11") ? 35 : 23));
             assert(applied == want);
             assert(DSP_HOOK_COUNT == 21);
             printf("Default gate compatibility (%s): %u edits, %u DSP sites: PASS\n", board, applied, (unsigned)DSP_HOOK_COUNT);
@@ -2322,7 +2338,7 @@ static int drive_load(sqlite_bind_int64_fn entry, const char *dir) {
     return drive_load_kind(entry, NULL, dir, 0);
 }
 
-static void test_analysis_dispatch(const char *off, int gateway, int shadow, int stage, int jc11s) {
+static void test_analysis_dispatch(const char *off, int gateway, int shadow, int stage, int stems, int jc11s) {
     // Exercise both the player's peer + offline path and PRIME 4+'s offline-only path.
     const char *profile = jc11s ? "5.4.0-sclive4" : "5.4.0";
     const uint32_t lock = jc11s ? 0x1ef4100 : 0x1e85860, prepare = jc11s ? 0x1ef4614 : 0x1e85d74,
@@ -2406,10 +2422,12 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
     sqlite_exec_original = real_sqlite_exec;
 
     install_rekordbox_analysis(base, page);
-    assert(!!rbx_prepare_original == gateway);
-    assert(!!rbx_bind_original == (gateway || shadow || stage));
-    assert(!!rbx_bind_text_original == stage);
-    assert((memcmp(image + lock, lock_code, sizeof lock_code) != 0) == gateway);
+    const int usearch = hf_on(HF_UNICODE_SEARCH);
+    assert(!!rbx_prepare_original == (gateway || usearch));
+    assert(!!rbx_bind_original == (gateway || shadow || stage || stems));
+    assert(!!rbx_bind_text_original == (stage || stems));
+    assert(sc_rbs_enabled == stage);
+    assert((memcmp(image + lock, lock_code, sizeof lock_code) != 0) == (gateway || usearch));
     install_shadow_analysis(base, page);
     // Offline Library copies fill with the gateway alone; peer copies need four-deck.
     assert(shadow_analysis_enabled == (shadow || gateway));
@@ -2417,9 +2435,9 @@ static void test_analysis_dispatch(const char *off, int gateway, int shadow, int
     assert((memcmp(image + analyze, lock_code, sizeof lock_code) != 0) == shadow);
     assert((*(uintptr_t *)(image + loaded_slot) == (uintptr_t)shadow_loaded_on_deck) == shadow);
     assert((*(uintptr_t *)(image + loaded_slot) == base + loaded_fn) == !shadow);
-    if (gateway || shadow || stage) assert(((const uint32_t *)(base + bind))[1] == (uintptr_t)rbx_bind);
+    if (gateway || shadow || stage || stems) assert(((const uint32_t *)(base + bind))[1] == (uintptr_t)rbx_bind);
     else assert(!memcmp(image + bind, bind_code, sizeof bind_code));
-    if (stage) assert(((const uint32_t *)(base + bind_text))[1] == (uintptr_t)rbx_bind_text);
+    if (stage || stems) assert(((const uint32_t *)(base + bind_text))[1] == (uintptr_t)rbx_bind_text);
     else assert(!memcmp(image + bind_text, bind_text_code, sizeof bind_text_code));
     // The stock consumers use the prepared statement's SQLite handle and SQL.
     // Use libsqlite adapters for the test statements while keeping the patched
@@ -3437,6 +3455,21 @@ static void test_readonly_media_hooks(void) {
     puts("#477 read-only media hooks (isReadOnly, Database::isReadOnly, getOrCreateDatabase, HFS+ view, net://, #451 the deck's own library): PASS");
 }
 
+#include "test_no_drive_library.h"
+
+static int no_drive_refused(const char *path) {
+    uint32_t out_sp[2] = {0xdeadbeefu, 0xcafebabeu};
+    const int before = ro_test_get_or_create_calls;
+    get_or_create_db_hook(out_sp, NULL, &path);
+    return ro_test_get_or_create_calls == before;
+}
+
+static void test_no_drive_library(void) {
+    get_or_create_db_orig = ro_test_get_or_create_orig;
+    check_no_drive_library(no_drive_refused);
+    get_or_create_db_orig = NULL;
+}
+
 #include "test_rekordbox_file.h"
 #include "test_rekordbox_wave.h"
 
@@ -3474,19 +3507,23 @@ int main(int argc, char **argv) {
     test_alsa_boot_hook();
     test_stems_rendered_log();
     for (int i = 1; i < argc; i++) { test_patch_files(argv[i]); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_rekordbox_rows_site(argv[i]); }
-    // rb-bridge also owns the bind site (the stage fill for a drive's rows): with all three off
-    // it is left as Engine has it.
-    static const struct { const char *off; int gateway, shadow, stage; } cases[] = {
-        {"", 1, 1, 1}, {"gateway", 0, 1, 1}, {"four-deck", 1, 0, 1}, {"gateway,four-deck", 0, 0, 1},
-        {"rb-bridge", 1, 1, 0}, {"gateway,rb-bridge", 0, 1, 0}, {"four-deck,rb-bridge", 1, 0, 0},
-        {"gateway,four-deck,rb-bridge", 0, 0, 0},
+    // rb-bridge (the stage fill for a drive's rows) and the Stems (the cues that follow a song to its copy) own the bind
+    // site, too: with all four off it is left as Engine has it. The Stems keep it without the bridge, and fill no row of a drive.
+    static const struct { const char *off; int gateway, shadow, stage, stems; } cases[] = {
+        {"", 1, 1, 1, 1}, {"gateway", 0, 1, 1, 1}, {"four-deck", 1, 0, 1, 1}, {"gateway,four-deck", 0, 0, 1, 1},
+        {"rb-bridge,stems", 1, 1, 0, 0}, {"gateway,rb-bridge,stems", 0, 1, 0, 0}, {"four-deck,rb-bridge,stems", 1, 0, 0, 0},
+        {"gateway,four-deck,rb-bridge,stems", 0, 0, 0, 0},
+        {"gateway,four-deck,rb-bridge,unicode-search,stems", 0, 0, 0, 0},
+        {"rb-bridge", 1, 1, 0, 1}, {"gateway,rb-bridge", 0, 1, 0, 1}, {"four-deck,rb-bridge", 1, 0, 0, 1},
+        {"gateway,four-deck,rb-bridge", 0, 0, 0, 1}, {"gateway,four-deck,rb-bridge,unicode-search", 0, 0, 0, 1},
+        {"stems", 1, 1, 1, 0}, {"gateway,four-deck,stems", 0, 0, 1, 0},
     };
     for (int jc11s = 0; jc11s <= 1; jc11s++) {
         for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
             fflush(NULL);
             pid_t child = fork(); assert(child >= 0);
             if (!child) {
-                test_analysis_dispatch(cases[i].off, cases[i].gateway, jc11s ? 0 : cases[i].shadow, cases[i].stage, jc11s);
+                test_analysis_dispatch(cases[i].off, cases[i].gateway, jc11s ? 0 : cases[i].shadow, cases[i].stage, cases[i].stems, jc11s);
                 exit(0);
             }
             int status;
@@ -3553,5 +3590,6 @@ int main(int argc, char **argv) {
     }
     test_oa_is_shadow_path_edge_cases();
     test_readonly_media_hooks();
+    test_no_drive_library();
     return 0;
 }

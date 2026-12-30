@@ -1,6 +1,7 @@
 package providers
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -18,8 +19,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
+
+	"github.com/Cd1s/EngineX-OS/internal/soundfile"
 )
 
 const defaultMaxCache = 5000
@@ -605,9 +610,55 @@ func (p *SelfHostedProvider) subsonicSearch(ctx context.Context, query string) (
 	return out, nil
 }
 
+// IsText says that head, the beginning of a file, is written text: a sign-in page, an error message. Every kind of sound file has bytes in its
+// first few hundred that no text has.
+func IsText(head []byte) bool {
+	for _, sound := range []string{"ID3", "fLaC", "RIFF", "FORM", "OggS"} {
+		if bytes.HasPrefix(head, []byte(sound)) {
+			return false
+		}
+	}
+	for i, r := range string(head) {
+		cut := i > len(head)-utf8.UTFMax // a letter at the end of head can be cut off
+		if r == utf8.RuneError && !cut || r < ' ' && !strings.ContainsRune("\t\n\f\r", r) || r == 0x7f {
+			return false
+		}
+	}
+	return len(head) > 0
+}
+
+// soundNames are the endings whose files begin in a way we know.
+var soundNames = []string{".flac", ".mp3", ".ogg", ".wav", ".wave", ".aif", ".aiff", ".aifc", ".m4a", ".mp4", ".aac"}
+
+// NotASong says that the file at path, which has or gets a name with this ending, is something that a server sent instead of a song, with status 200: written text under any name, or, under the
+// name of a kind we know, a file that does not begin like sound of any kind we know. A kind that nobody here knows stays; Engine may play it.
+func NotASong(path, ending string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	if IsText(head[:n]) {
+		return true
+	}
+	st, err := f.Stat()
+	return err == nil && slices.Contains(soundNames, strings.ToLower(ending)) && !soundfile.BeginsAsSound(f, st.Size())
+}
+
+var errNotASong = errors.New("the server's answer is not a song")
+
 // A NAS or sign-in proxy may return an error document with HTTP 200. Reject
-// it before replacing a cached track, but allow generic and missing types.
+// it before replacing a cached track, but allow generic and missing types:
+// there the answer's first bytes say whether it is a document.
 func checkNASMediaError(resp *http.Response, provider string) error {
+	whole := bufio.NewReaderSize(resp.Body, 512)
+	head, headErr := whole.Peek(512)
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{whole, resp.Body}
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
 		ct = ct[:semi]
@@ -619,7 +670,15 @@ func checkNASMediaError(resp *http.Response, provider string) error {
 	isJSON := ct == "application/json" || ct == "text/json" || strings.HasSuffix(ct, "+json")
 	isXML := ct == "application/xml" || ct == "text/xml" || strings.HasSuffix(ct, "+xml")
 	if !isJSON && !isXML {
-		return nil
+		if headErr != nil && headErr != io.EOF || !IsText(head) {
+			return nil // sound; or the line broke, and whoever reads on hears of it
+		}
+		start := strings.TrimLeft(string(head), "\ufeff \t\r\n")
+		isJSON, isXML = strings.HasPrefix(start, "{"), strings.HasPrefix(start, "<")
+		if !isJSON && !isXML {
+			return nil // words alone: whoever keeps the file looks at it once more (NotASong)
+		}
+		ct = "text"
 	}
 	if provider != "subsonic" {
 		return fmt.Errorf("%s: unexpected document instead of audio", provider)
@@ -1705,6 +1764,17 @@ func saveStreamComing(ctx context.Context, size int64, destDir, filename string,
 		return "", err
 	}
 
+	ending := filepath.Ext(targetPath)
+	saved := targetPath
+	if ending == ".m4a" || ending == ".aac" {
+		// The player keeps either of these as .mp4 after the first load.
+		if _, err := os.Stat(saved); os.IsNotExist(err) {
+			saved = strings.TrimSuffix(saved, ending) + ".mp4"
+		}
+	}
+	if _, err := os.Stat(saved); err == nil && NotASong(tmpName, ending) && !NotASong(saved, filepath.Ext(saved)) {
+		return "", errNotASong // the song that is saved stays
+	}
 	if err := os.Rename(tmpName, targetPath); err != nil {
 		return "", err
 	}

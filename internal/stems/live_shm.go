@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync/atomic"
 	"unsafe"
 
@@ -155,15 +156,15 @@ func (r *liveRing) contains(index int) bool {
 	return false
 }
 
-// Do not evict the current or lookahead windows to publish background work.
+// Do not evict a wanted piece (liveTrack.wanted) to publish another.
 // Otherwise evict the most distant core, using recency to break ties.
-func (r *liveRing) victim(play, ahead int) int {
+func (r *liveRing) victim(play int, wanted []int) int {
 	best, dist := -1, -1
 	for i, p := range r.slots {
 		if p.age == 0 {
 			return i
 		}
-		if p.index >= play && p.index <= play+ahead {
+		if slices.Contains(wanted, p.index) {
 			continue
 		}
 		delta := max(p.index-play, play-p.index)

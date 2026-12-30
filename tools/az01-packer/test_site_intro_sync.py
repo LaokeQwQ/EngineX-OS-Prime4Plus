@@ -8,6 +8,8 @@ the code.
 import json
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import unittest
 
@@ -84,15 +86,45 @@ class SiteIntroSyncTest(unittest.TestCase):
         self.assertNotRegex(page, r"<link[^>]+ko-fi")  # no early connection either
         self.assertEqual(site.count('createElement("iframe")'), 1)
         show = give[give.index("  function show(id) {"):give.index("  function open(id) {")]
-        self.assertRegex(show, r'if \(tab === "kofi" && !form\) \{\s+form = document\.createElement\("iframe"\);')
+        self.assertIn('if (tab === "kofi" && !form) ask();', show)
+        self.assertEqual(len(re.findall(r"\bask\(\)", give)), 2)   # itself and the tab
+        self.assertEqual(len(re.findall(r"\bfill\(\)", give)), 2)  # itself and the picture that came
+        self.assertRegex(show, r'function fill\(\) \{\s+form = document\.createElement\("iframe"\);')
         self.assertEqual(len(re.findall(r"\bshow\(", give)), 4)  # itself, open(), a tab, an arrow key
         self.assertIn('$(".gb-foot a").href = way.kofi.href', give)
         order = [page.index(f'<script src="site/{n}.js?v=') for n in ("intro", "home", "give", "app")]
         self.assertEqual(order, sorted(order))
         self.assertIn('window.EXGive.open(give[1])', app)  # #support and #support/wechat, the addresses on GitHub
-        for word in ("form", "wait", "fine", "page", "wechat", "binance", "binance_open", "copy", "copied", "close"):
+        for word in ("form", "wait", "fine", "page", "check", "window", "wechat", "binance", "binance_open", "copy", "copied", "close"):
             self.assertIn(f"P.{word}", give, word)
             self.assertIn(word, self.intro["support"]["give"]["panel"])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not here")
+    def test_a_security_check_of_kofi_is_answered_with_a_button(self):
+        """29 December 2026: Ko-fi put a security check in front of its whole site. A browser does not show that inside another page, so the panel said "ko-fi.com
+        refused to connect", and a page is not told. A picture of Ko-fi's meets the same check: the frame is made only when it comes."""
+        give = (REPO_ROOT / "docs/site/give.js").read_text(encoding="utf-8")
+        part = give[give.index("  function foot() {"):give.index("  function open(id) {")]
+        self.assertRegex(give, r'const SMALL = "https://ko-fi\.com/img/[\w./]+"')
+        run = """
+const part = PART; const later = []; let frames = [], pictures = [];
+const el = (o) => Object.assign({ hidden: false, classList: { add() {} }, append(x) { frames.push(x); } }, o);
+const has = { ".gb-check": el({ hidden: true }), ".gb-foot": el({}), ".gb-foot a": el({}), "#gb-p-kofi": el({}) };
+const make = () => new Function("$", "document", "Image", "setTimeout", "clearTimeout", "say", "P", "FORM", "SMALL",
+  "let tab = 'kofi', form = null, asked = null;" + part + "; return { show: () => { if (tab === 'kofi' && !form) ask(); } };")(
+  (s) => has[s], { createElement: () => ({ addEventListener() {} }) }, class { constructor() { pictures.push(this); } },
+  (f) => later.push(f), (n) => { later[n - 1] = null; }, () => "", {}, "FORM", "SMALL");
+const now = () => [frames.length, has[".gb-check"].hidden, has[".gb-foot a"].hidden]; const out = [];
+let p = make();
+p.show(); p.show(); out.push(pictures.length, now());                              // asked once, nothing to see yet
+pictures[0].onerror(); out.push(now());                                            // the check: a button, no frame, one link
+p.show(); pictures[1].onload(); out.push(now(), frames[0].src); p.show(); out.push(pictures.length); // opened again, the check is over: the form, and it stays
+frames = []; pictures = []; later.length = 0; has[".gb-check"].hidden = true; p = make();
+p.show(); later[0](); out.push(now()); pictures[0].onload(); out.push(now());      // no answer at all, and one that comes too late
+console.log(JSON.stringify(out));
+""".replace("PART", json.dumps(part))
+        got = json.loads(subprocess.run(["node", "-e", run], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(got, [1, [0, True, False], [0, False, True], [1, True, False], "FORM", 2, [0, False, True], [0, False, True]])
 
     def test_readmes_llms_and_noscript_are_written_from_the_same_text(self):
         for name, want in readme_intro.build().items():
@@ -191,7 +223,7 @@ class SiteIntroSyncTest(unittest.TestCase):
     def test_the_home_page_names_at_most_four_things_of_an_r_release(self):
         news = self.intro["news"]
         if "before" in news:
-            self.assertRegex(news["title"]["e"], r" r\d+$")
+            self.assertRegex(news["title"]["e"], r" (r\d+|\{v\})$", "a release -rN, or a new version above the list of the one before")
             self.assertLessEqual(len(news["items"]), 4)
 
     def test_model_table_says_what_the_code_does(self):
@@ -232,8 +264,8 @@ class SiteIntroSyncTest(unittest.TestCase):
         self.assertRegex(settings, r"StemsFX:\s+!isAZ04,")
         self.assertEqual(have("stemsfx", True), every - az04)
         self.assertEqual(have("stemsfx", "engine"), az04)
-        self.assertRegex(settings, r'MicFX:\s+board == "SCLIVE4" \|\| board == "SCLIVE2",')
-        self.assertEqual(have("micfx", True), {"SCLIVE4", "SCLIVE2"})
+        self.assertRegex(settings, r'MicFX:\s+board == "SCLIVE4" \|\| board == "SCLIVE2" \|\| isMixstream,')
+        self.assertEqual(have("micfx", True), {"SCLIVE4", "SCLIVE2"} | go_set(update, "mixstreamBoards"))
         self.assertEqual(have("micfx", "engine"), az04)
         body = hook[hook.index("static int px_selector_capable(") :]
         boards = set(re.findall(r'strcmp\(product, "(\w+)"\)', body[: body.index("\n}")]))

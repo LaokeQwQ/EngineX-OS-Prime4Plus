@@ -4,9 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // availableMemory is how much memory the computer can give a new render without swapping: Linux's MemAvailable,
@@ -27,7 +28,7 @@ func memAvailable(f *os.File) (uint64, bool) {
 	return 0, false
 }
 
-var vmStatPage = regexp.MustCompile(`page size of (\d+) bytes`)
+var vmStatPage = lazyre.New(`page size of (\d+) bytes`)
 
 // vmStatAvailable reads macOS vm_stat: the pages a new process can have without paging anything out.
 func vmStatAvailable(out []byte) (uint64, bool) {

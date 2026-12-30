@@ -286,6 +286,16 @@ func TestMergeDeviceKeepsZeroPitchAndCue(t *testing.T) {
 
 // Two of us hear a CDJ-3000: the export gets its status packets, the bridge only what goes to everybody (keepalives, beats, positions). The
 // CDJ is MASTER for as long as its status says so, however many positions come between two of them, and whoever wrote last (#579).
+func TestMergeDeviceExpiresStaleStatusOnNewPosition(t *testing.T) {
+	oldAt := time.Now()
+	old := prolink.Device{LastSeen: oldAt, StatusAt: oldAt, Master: true, Sync: true, Playing: true, PlayState1: 7, PlayPositionMS: 100}
+	updated := prolink.Device{PacketType: 0x0b, LastSeen: oldAt.Add(2 * prolinkStatusKept), PlayPositionMS: 900, PrecisePosition: true}
+	got := mergeDevice(old, updated)
+	if got.Master || got.Sync || got.Playing || got.PlayState1 != 0 || got.PlayPositionMS != 900 {
+		t.Fatalf("stale status survived position: %+v", got)
+	}
+}
+
 func TestACDJ3000StaysMasterBetweenItsPositions(t *testing.T) {
 	live := filepath.Join(t.TempDir(), "prolink.json")
 	t.Setenv("ENGINEX_PROLINK_STATE", live)

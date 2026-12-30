@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -163,6 +164,105 @@ func TestBadExtentsRefuseTheVolume(t *testing.T) {
 		if _, err := Open(im, im.Size(), DefaultLimits()); found != 2 || !IsRefusal(err) || !strings.Contains(err.Error(), tc.needle) {
 			t.Errorf("%s: %v, want a refusal with %q", name, err, tc.needle)
 		}
+	}
+}
+
+func TestSparseHoleLongerThanContainerAndShortDstream(t *testing.T) {
+	const sparseSize = 64 << 30 // 64 GiB logical file on a tiny container
+	patchSparse := func(realMiddle bool) *apfstest.Image {
+		im := apfstest.New([]apfstest.Entry{
+			{Path: "Music/song.wav", Size: 5*apfstest.BS - 100},
+			{Path: "Disk/huge.dmg", Size: 12 * apfstest.BS, Frag: 3, Hole: true},
+		})
+		b := im.Block(im.FSRoot)
+		toc, keys := 56, 56+int(binary.LittleEndian.Uint16(b[42:]))
+		var hugeOID uint64
+		for i := 0; i < int(binary.LittleEndian.Uint32(b[36:])); i++ {
+			e := b[toc+8*i:]
+			k := b[keys+int(binary.LittleEndian.Uint16(e)):]
+			v := b[apfstest.BS-40-int(binary.LittleEndian.Uint16(e[4:])):]
+			if binary.LittleEndian.Uint64(k)>>60 == 3 && binary.LittleEndian.Uint64(v[100:]) == 12*apfstest.BS {
+				hugeOID = binary.LittleEndian.Uint64(k) & 0x0fffffffffffffff
+				put64(v, 100, sparseSize)
+			}
+		}
+		if hugeOID == 0 {
+			t.Fatal("sparse inode not found")
+		}
+		extIdx := 0
+		for i := 0; i < int(binary.LittleEndian.Uint32(b[36:])); i++ {
+			e := b[toc+8*i:]
+			k := b[keys+int(binary.LittleEndian.Uint16(e)):]
+			v := b[apfstest.BS-40-int(binary.LittleEndian.Uint16(e[4:])):]
+			hdr := binary.LittleEndian.Uint64(k)
+			if hdr>>60 != 8 || hdr&0x0fffffffffffffff != hugeOID {
+				continue
+			}
+			switch extIdx {
+			case 1:
+				put64(k, 8, 4*apfstest.BS)
+				put64(v, 0, sparseSize-8*apfstest.BS)
+				if realMiddle {
+					put64(v, 8, 20)
+				}
+			case 2:
+				put64(k, 8, sparseSize-4*apfstest.BS)
+				put64(v, 0, 4*apfstest.BS)
+			}
+			extIdx++
+		}
+		im.Seal(im.FSRoot)
+		return im
+	}
+
+	im := patchSparse(false)
+	vol, err := Open(im, im.Size(), DefaultLimits())
+	if err != nil {
+		t.Fatalf("sparse hole longer than container refused drive: %v", err)
+	}
+	got := map[string]*Entry{}
+	vol.Walk(func(p string, e *Entry) { got[p] = e })
+	var songBuf bytes.Buffer
+	if s := got["Music/song.wav"]; s == nil || vol.ReadFile(im, s, &songBuf) != nil || !bytes.Equal(songBuf.Bytes(), im.Content("Music/song.wav")) {
+		t.Fatalf("normal song beside sparse file did not read cleanly: %+v", s)
+	}
+	if h := got["Disk/huge.dmg"]; h == nil || h.Size != sparseSize || len(h.Extents) != 2 || h.Extents[1].Logical != sparseSize-4*BlockSize {
+		t.Fatalf("sparse file entry: %+v", h)
+	}
+
+	bad := patchSparse(true)
+	if _, err := Open(bad, bad.Size(), DefaultLimits()); !IsRefusal(err) || !strings.Contains(err.Error(), "longer than the container") {
+		t.Fatalf("real extent longer than container was not refused: %v", err)
+	}
+
+	// Alignment, overlap and int64 overflow checks still apply to holes.
+	if _, err := planExtents([]rawExtent{{logical: 0, length: 4097, phys: 0}}, 8192, 64, "hole"); !IsRefusal(err) {
+		t.Fatalf("unaligned hole accepted: %v", err)
+	}
+	if _, err := planExtents([]rawExtent{{logical: 0, length: 8192, phys: 0}, {logical: 4096, length: 4096, phys: 0}}, 16384, 64, "hole"); !IsRefusal(err) {
+		t.Fatalf("overlapping hole accepted: %v", err)
+	}
+	if _, err := planExtents([]rawExtent{{logical: math.MaxInt64 - BlockSize + 1, length: 2 * BlockSize, phys: 0}}, 8192, 64, "hole"); !IsRefusal(err) {
+		t.Fatalf("overflowing hole accepted: %v", err)
+	}
+
+	// dstreamSize: a size field shorter than 8 bytes, or ending behind the record, gives 0.
+	mkInode := func(xsize uint16, totalLen int) []byte {
+		v := make([]byte, 140)
+		binary.LittleEndian.PutUint16(v[92:], 1)
+		v[96] = inoExtDstream
+		binary.LittleEndian.PutUint16(v[98:], xsize)
+		put64(v, 100, 98765)
+		return v[:totalLen]
+	}
+	if got := dstreamSize(mkInode(40, 140)); got != 98765 {
+		t.Fatalf("valid dstreamSize = %d, want 98765", got)
+	}
+	if got := dstreamSize(mkInode(4, 140)); got != 0 {
+		t.Fatalf("short xsize=4 dstreamSize = %d, want 0", got)
+	}
+	if got := dstreamSize(mkInode(40, 120)); got != 0 {
+		t.Fatalf("truncated xsize=40 in 120-byte record dstreamSize = %d, want 0", got)
 	}
 }
 

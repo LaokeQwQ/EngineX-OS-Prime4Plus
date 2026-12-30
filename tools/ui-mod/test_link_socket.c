@@ -54,7 +54,9 @@ static void test_tcp_and_accept4(void) {
     assert(opt_int(client, IPPROTO_TCP, TCP_KEEPCNT) == 4);
 #endif
 #ifdef TCP_USER_TIMEOUT
-    assert(opt_int(client, IPPROTO_TCP, TCP_USER_TIMEOUT) == 30000);
+    // None: Linux counts it from an older hiccup and ends a connection at the second lost packet (#606)
+    assert(opt_int(client, IPPROTO_TCP, TCP_USER_TIMEOUT) == 0);
+    assert(opt_int(peer, IPPROTO_TCP, TCP_USER_TIMEOUT) == 0);
 #endif
     close(peer);
     close(client);

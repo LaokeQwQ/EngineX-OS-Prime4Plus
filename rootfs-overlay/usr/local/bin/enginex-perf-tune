@@ -134,7 +134,15 @@ case $0 in */bundle/bin/*) extended_profile=1 ;; esac
 perf_profile=balanced
 auto_sched=1
 perf_mode=
-if [ -r "$boot_ui/settings.conf" ]; then
+# Like readSettingsSource, honor a newer guard copy when /data filled up.
+# In particular, never apply a stale performance profile over a live Cool.
+settings_path=$boot_ui/settings.conf
+run_settings=${ENGINEX_GUARD_RUN_DIR:-/run/enginex/guard}/settings.conf
+if [ -f "$run_settings" ] && [ -r "$run_settings" ] &&
+   { [ ! -r "$settings_path" ] || [ "$run_settings" -nt "$settings_path" ]; }; then
+    settings_path=$run_settings
+fi
+if [ -r "$settings_path" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
         case $line in perf_profile=*|auto_sched=*|performance_mode=*) ;; *) continue ;; esac
         value=${line#*=}
@@ -149,12 +157,12 @@ if [ -r "$boot_ui/settings.conf" ]; then
             auto_sched=*)
                 extended_profile=1
                 case $value in
-                    0|false|FALSE|False) auto_sched=0 ;;
-                    1|true|TRUE|True) auto_sched=1 ;;
+                    0|[fF][aA][lL][sS][eE]) auto_sched=0 ;;
+                    1|[tT][rR][uU][eE]) auto_sched=1 ;;
                 esac ;;
             performance_mode=*) perf_mode=$value ;;
         esac
-    done < "$boot_ui/settings.conf"
+    done < "$settings_path"
 fi
 # Preserve the legacy minimal-club-mode fallback.
 if [ -z "$perf_mode" ]; then
@@ -212,10 +220,22 @@ prev_thermal=cool
 case $prev_state in *:hot|*:hot:*) prev_thermal=hot ;; esac
 if [ "$hot" -ge 85000 ]; then
     thermal=hot
-elif [ "$prev_thermal" = hot ] && [ "$hot" -gt 80000 ]; then
+elif [ "$prev_thermal" = hot ] && { [ "$hot" -eq 0 ] || [ "$hot" -gt 80000 ]; }; then
+    # Missing data is not proof that a hot GPU has cooled (same as nextThermalStage).
     thermal=hot
 else
     thermal=cool
+fi
+
+# Read the board only once, including on a Gen-2 deck with a faster CPU.
+dt_compat_file=${ENGINEX_DT_COMPAT_FILE:-$SYS/firmware/devicetree/base/compatible}
+_compat= newer=
+if [ -r "$dt_compat_file" ]; then
+    _compat=$(tr '\000' ' ' < "$dt_compat_file" 2>/dev/null) || _compat=
+    case " $_compat " in
+        *" inmusic,jp21 "*|*" inmusic,jp20 "*|*" inmusic,jc11s "*|*" inmusic,jp11s "*|\
+        *" inmusic,nh08s "*|*" inmusic,nh10 "*|*" inmusic,jp24 "*|*" inmusic,rmz2 "*) newer=1 ;;
+    esac
 fi
 
 # Plain RK3288 Gen-1 Turbo (<80 C ceiling with 5 C hysteresis): if Turbo OPPs (>1608 MHz)
@@ -225,11 +245,9 @@ turbo_cap=none
 cpu0_max=
 read_val "$SYS/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq" cpu0_max || cpu0_max=
 case $cpu0_max in ''|*[!0-9]*) cpu0_max=0 ;; esac
-if [ "$cpu0_max" -gt 1608000 ]; then
-    dt_compat_file=${ENGINEX_DT_COMPAT_FILE:-/sys/firmware/devicetree/base/compatible}
+if [ "$cpu0_max" -gt 1608000 ] && [ -z "$newer" ]; then
     is_plain_rk3288=
     if [ -r "$dt_compat_file" ]; then
-        _compat=$(tr '\000' ' ' < "$dt_compat_file" 2>/dev/null) || _compat=
         case " $_compat " in
             *" rockchip,rk3288 "*)
                 case " $_compat " in
@@ -254,13 +272,14 @@ if [ "$cpu0_max" -gt 1608000 ]; then
     fi
 fi
 
-# Minimal/Ultra restore the stock governor only on cool mains. Never override
-# an explicit dynamic profile, the thermal tier or a missing temperature sensor.
-perf_gov_cool=
-if [ -z "$battery" ] && [ "$hot" -gt 0 ] && [ "$hot" -le 80000 ] &&
-   [ "$perf_profile" = balanced ] && [ "$sched_mode" != thermal ] &&
-   { [ "$perf_mode" = minimal ] || [ "$perf_mode" = ultra ]; }; then
-    perf_gov_cool=1
+# Gen-2 keeps the official full CPU clock on cool mains (#298), even
+# in Standard/Club. Its GPU still follows the PRIME 4+ scheduler. Neither
+# overrides a manual profile, a thermal clamp or a missing temperature.
+perf_gov_cool= cpu_full=
+if [ -z "$battery" ] && [ "$hot" -gt 0 ] && [ "$hot" -lt 80000 ] &&
+   [ "$perf_profile" = balanced ] && [ "$sched_mode" != thermal ]; then
+    case $perf_mode in minimal|ultra) perf_gov_cool=1 ;; esac
+    if [ -n "$newer" ] || [ -n "$perf_gov_cool" ]; then cpu_full=full; fi
 fi
 
 # Keep the existing Gen-2 state format, including the thermal suffix. Extra
@@ -269,6 +288,11 @@ profile="$mode:$thermal"
 if [ -z "$battery" ] && [ -z "$perf_gov_cool" ] &&
    { [ -n "$extended_profile" ] || [ "$sched_mode" != none ]; }; then
     profile="$mode:$perf_profile:$sched_mode:$thermal"
+fi
+# At 80 C only the governor changes, not the 85/80 C GPU stage. Include
+# that transition in the state key so --if-changed cannot swallow it.
+if [ -n "$newer" ] && [ -z "$battery" ] && [ "$perf_profile" = balanced ]; then
+    profile="$profile:gen2:${cpu_full:-dyn}"
 fi
 if [ "$perf_mode" != standard ] || [ "$turbo_cap" != none ]; then
     profile="$profile:$perf_mode:${perf_gov_cool:+perf}${perf_gov_cool:-dyn}:$turbo_cap"
@@ -295,7 +319,7 @@ case $tier in
            { [ "$hot" -gt 79000 ] && [ "$cur_floor" = 1200000 ]; }; then
             cpu_floor=1200000
         fi
-        if [ -n "$cur_floor" ] && [ "$cur_floor" != "$cpu_floor" ]; then
+        if [ -z "$cpu_full" ] && [ -n "$cur_floor" ] && [ "$cur_floor" != "$cpu_floor" ]; then
             floor_changed=1
         fi ;;
     cool|thermal)
@@ -326,15 +350,17 @@ for cpu in 0 1 2 3; do
     elif [ "$turbo_cap" = open ]; then
         write_knob "$dir/scaling_max_freq" "$cpu0_max" quiet
     fi
-    if [ -n "$perf_gov_cool" ]; then
-        write_knob "$dir/scaling_governor" performance
+    if [ -n "$cpu_full" ]; then
+        # A GPU-only tier transition does not need to reset CPU policy.
+        read_val "$dir/scaling_governor" governor || governor=
+        [ "$governor" = performance ] || write_knob "$dir/scaling_governor" performance
     else
         write_knob "$dir/scaling_governor" ondemand
         write_knob "$dir/scaling_min_freq" "$cpu_floor"
     fi
 done
 # stream-sync is niced and must not raise the clock.
-if [ -z "$perf_gov_cool" ]; then
+if [ -z "$cpu_full" ]; then
     od_dir=$SYS/devices/system/cpu/cpufreq/ondemand
     write_knob "$od_dir/up_threshold" "$cpu_up" quiet
     write_knob "$od_dir/sampling_down_factor" "$cpu_down" quiet

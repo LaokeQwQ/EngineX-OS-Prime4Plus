@@ -16,10 +16,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 const (
@@ -58,9 +59,9 @@ var (
 	logCrashRetry  = time.Second
 	// Engine's own lines when it ends itself ("Engine quit with reason: UpdateFromUrl"; after its
 	// crash handler: "Crash with signal 11", then "Engine quit with reason: SOFT RESET").
-	logEngineQuit  = regexp.MustCompile(`Engine quit with reason:? *([A-Za-z][A-Za-z_ ]*)`)
-	logGuardQuit   = regexp.MustCompile(`quit reason ([A-Za-z][A-Za-z_ ]*)`)
-	logEngineCrash = regexp.MustCompile(`Crash with signal \d+`)
+	logEngineQuit  = lazyre.New(`Engine quit with reason:? *([A-Za-z][A-Za-z_ ]*)`)
+	logGuardQuit   = lazyre.New(`quit reason ([A-Za-z][A-Za-z_ ]*)`)
+	logEngineCrash = lazyre.New(`Crash with signal \d+`)
 	// The crash copy's directory sync; tests make it fail.
 	logSyncDir = syncDir
 )
@@ -91,7 +92,7 @@ type exitSign struct {
 // 'timeout' after the 30 s stop timeout): Engine hung while stopping, which is a copy worth keeping.
 // 75: at the start of every second-generation unit the official Engine ends itself with it to make room
 // for ours (start_wait in engine_ui_hook.c, #475); mostly systemd's SIGTERM is faster, on a busy unit not.
-var logStopResult = regexp.MustCompile(`code=exited, status=(143|130|129|75)/|code=killed, status=(15/TERM|2/INT|1/HUP)\b|Failed with result 'exit-code'`)
+var logStopResult = lazyre.New(`code=exited, status=(143|130|129|75)/|code=killed, status=(15/TERM|2/INT|1/HUP)\b|Failed with result 'exit-code'`)
 
 // A requested-stop line and PID 1's result line belong to one stop when they are at most this far apart,
 // either way round: the main process dies at systemd's SIGTERM, the guard says so once Engine has ended,

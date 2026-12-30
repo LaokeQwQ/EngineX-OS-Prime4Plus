@@ -190,3 +190,20 @@ func (g *guardianEdits) lostCovers(before error, errOut io.Writer) {
 	}
 	fmt.Fprintf(errOut, "engine-guardian: lost covers: given back=%d\n", n)
 }
+
+// history gives the songs of the history in the unit's own memory the analysis that came after they had been played (pkg/dbhealer/history_analysis.go),
+// on the same terms.
+func (g *guardianEdits) history(before error, errOut io.Writer) {
+	if before != nil {
+		return
+	}
+	ctx, cancel := g.limit(g.hold)
+	defer cancel()
+	n, err := dbhealer.HealInternalHistory(ctx, g.mount)
+	if n > 0 {
+		fmt.Fprintf(errOut, "engine-guardian: history: analysis given to songs=%d\n", n)
+	}
+	if err != nil {
+		fmt.Fprintln(errOut, "engine-guardian: history: songs without their analysis wait for the next start:", err)
+	}
+}

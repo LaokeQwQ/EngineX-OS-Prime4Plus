@@ -58,7 +58,7 @@ elif args[0].endswith('drive_stems.py'):
 
 @unittest.skipUnless(os.name == 'posix', 'POSIX launcher')
 class LauncherPython(unittest.TestCase):
-    def launch(self, ready, offline=False, start='3.15', keep=False, windows=1, slow=0):
+    def launch(self, ready, offline=False, start='3.15', keep=False, windows=1, slow=0, extra=()):
         if not keep:
             t = tempfile.TemporaryDirectory()
             self.addCleanup(t.cleanup)
@@ -76,7 +76,7 @@ class LauncherPython(unittest.TestCase):
         env = dict(PATH=str(self.home / 'bin'), HOME=str(self.home), ENGINEX_STEMS_HOME=str(self.home / 'home'), ENGINEX_STEMS_ENGINE='torch', SSL_CERT_FILE='/x',
                    STATE=str(state), READY=json.dumps(ready), OFFLINE='1' if offline else '0', SLOW=str(slow))
         (self.home / 'home').mkdir(exist_ok=True)
-        started = [subprocess.Popen(['/bin/sh', str(SCRIPT), '--drive', '/a'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        started = [subprocess.Popen(['/bin/sh', str(SCRIPT), '--drive', '/a', *extra], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True) for _ in range(windows)]
         ended = [subprocess.CompletedProcess(p.args, None, *p.communicate(timeout=60)) for p in started]
         for p, r in zip(started, ended):
@@ -168,6 +168,19 @@ class LauncherPython(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn('cannot reach pypi.org', r.stderr)
         self.assertFalse([x for x in did if x.startswith('3.13')])
+
+    def test_listing_playlists_needs_no_engine(self):
+        r, did = self.launch({'3.16': ['torch']}, start='3.16', offline=True, extra=('--list',))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse([x for x in did if 'demucs' in x or ' model ' in x], did)
+        self.assertIn('3.16 program venv', did)
+
+    def test_listing_playlists_fetches_nothing(self):
+        # Not even the two packages the sound is worked with: without internet the list ended before it had begun.
+        r, did = self.launch({'3.16': ['scipy']}, start='3.16', offline=True, extra=('--list',))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse([x for x in did if 'pip' in x], did)
+        self.assertIn('3.16 program venv', did)
 
 
 if __name__ == '__main__':

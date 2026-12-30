@@ -243,6 +243,46 @@ func (c *carrier) compose(n *member, text string, from int, in *member) (string,
 	return out.String(), holds, ok
 }
 
+// both runs our start or stop handler and then theirs, where each side has given an object one of its own (two Mods on one screen,
+// #603): with one of them left out its Mod does not start, or does not clean up. Each runs in a function of its own, so a "return" or
+// a name in one does not reach the other, and an error in one is said in the journal and does not keep the other from running.
+func (c *carrier) both(their, ours *member, what string) {
+	step := "start"
+	if their.key == "Component.onDestruction" {
+		step = "stop"
+	}
+	call := func(p *page, m *member) string {
+		i := m.first
+		for p.word(i) != ":" {
+			i++
+		}
+		i++
+		last := m.last
+		if p.word(last) == ";" {
+			last--
+		}
+		behind := i // the word behind a parameter list
+		for depth := 0; behind <= last; behind++ {
+			if p.word(behind) == "(" {
+				depth++
+			} else if p.word(behind) == ")" {
+				depth--
+			}
+			if depth == 0 {
+				behind++
+				break
+			}
+		}
+		does := "(() => {\n" + p.text(i, last) + "\n})();"
+		if p.word(i) == "function" || p.word(behind) == "=>" {
+			does = "(" + p.text(i, last) + ")();"
+		}
+		return "try { " + does + " } catch (e) { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + (e && e.fileName ? \" (\" + e.fileName + \":\" + e.lineNumber + \")\" : \"\")) }"
+	}
+	c.add(&edit{from: c.m.toks[their.first].start, to: c.m.toks[their.last].end,
+		text: their.key + ": {\n" + call(c.n, ours) + "\n" + call(c.m, their) + "\n}", what: what})
+}
+
 func (c *carrier) remove(m *member, what string) *edit {
 	from, to := c.m.toks[m.first].start, c.m.toks[m.last].end
 	line := strings.LastIndexByte(c.m.src[:from], '\n') + 1
@@ -320,6 +360,8 @@ func (c *carrier) entries(b, m, n *node) {
 			c.insert(m, n, i, what)
 		case c.same(old, their):
 			c.replace(their, x, what)
+		case old == nil && (x.key == "Component.onCompleted" || x.key == "Component.onDestruction"):
+			c.both(their, x, what)
 		case old == nil:
 			c.leave(what)
 		case old.obj != nil && their.obj != nil && x.obj != nil && c.bm.to[old.obj] == their.obj && c.bn.to[old.obj] == x.obj:

@@ -15,7 +15,14 @@
 //      thread ONLY (dynamically checked prctl(PR_GET_NAME) == "Thread (pooled)" and
 //      SCHED_OTHER), synthesizes isAnalyzed = 1 and overviewWaveFormData (from the same
 //      RAM LRU) while keeping m.db isAnalyzed = 0 on disk and NEVER altering deck-load
-//      threads (TrackLoad*, J:Searchingtrac, J:Fetchingperfo, J:Importingtrac, SceneGraph).
+//      threads (TrackLoad*, J:Searchingtrac, J:Fetchingperfo, J:Importingtrac) or, for a drive's
+//      own rows, SceneGraph.
+//   4. The same for the list of a rekordbox stick in a linked deck (Engine Link, "net://<deck>/<volume>/..."): this deck
+//      has no ANLZ files, so the overview comes from this deck's service (rekordbox_list_link.h), which has the deck
+//      with the stick make the same picture. Only rows that deck has a picture for are answered. Engine's screen thread
+//      (on the newer models its drawing thread, SceneGraph, too) reads a list's row itself when it gets there before the
+//      list's own thread, which then leaves the row alone: there a linked row is answered from memory only, and a row not
+//      there yet is fetched by a thread of ours for its next read.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -97,7 +104,7 @@ struct sc_rbb_cache_entry {
     int64_t track_id;
     uint64_t lru_tick;
     time_t neg_until;
-    uint8_t state;   // 0 = empty, 1 = valid, 2 = negative (unreadable ANLZ)
+    uint8_t state;   // 0 = empty, 1 = valid, 2 = negative (unreadable ANLZ), 3 = a linked deck is being asked for it
     uint8_t is_mono; // 1 = monochrome source (PWAV/PWV2/PWV3)
     uint8_t rgb_blob[SC_RBB_BLOB_LEN];
 };
@@ -124,6 +131,44 @@ static uint64_t sc_rbb_lru_seq;
 static struct sc_rbb_drive sc_rbb_tbl[SC_RBB_MAX_DRIVES];
 static struct sc_rbb_cache_entry *sc_rbb_cache; /* SC_RBB_CACHE_CAP (0.8 MB), taken for the first overview; under sc_rbb_mu */
 static __thread int sc_rbb_in_hook;
+
+// ---- Libraries in linked decks ----
+enum {
+    SC_RBB_LINKS = 4,          // linked libraries told apart at once
+    SC_RBB_LINK_WAIT_MS = 250, // the longest a row waits for its picture
+    SC_RBB_LINK_NONE_SECS = 30,
+    SC_RBB_LINK_REFUSED_SECS = 30,
+    SC_RBB_LINK_QUIET_SECS = 5, // after two questions in a row with no answer; doubled each time, to a minute
+};
+// What sc_rbb_link_ask says of one row.
+enum {
+    SC_RBB_ASK_NONE = 0,     // no picture for this row
+    SC_RBB_ASK_PICTURE = 1,  // raw is the overview
+    SC_RBB_ASK_LATER = -1,   // not yet: ask again soon
+    SC_RBB_ASK_SILENT = -2,  // no answer in time
+    SC_RBB_ASK_REFUSED = -3, // that deck, or that library, has no pictures: leave it alone for a while
+};
+struct sc_rbb_link {
+    char db[512];     // Engine's address of the library, empty: unused
+    char uuid[64];    // its own id, empty: not read yet
+    const void *conn; // the connection the id was read on
+    time_t read_at, quiet_until, uuid_retry_at;
+    int uuid_inflight;
+    uint64_t gen; // as a drive's: a new number when the library is opened again or is another one
+    uint8_t misses, strikes;
+};
+static struct sc_rbb_link sc_rbb_links[SC_RBB_LINKS]; // under sc_rbb_mu
+static int sc_rbb_link_on;                            // relaxed atomic: Engine has opened a linked deck's library
+// Rows the screen thread asked for before they were here, for our own thread to fetch. Under sc_rbb_mu.
+enum { SC_RBB_AHEAD = 32 };
+static struct { uint64_t gen; int64_t id; int slot; } sc_rbb_ahead[SC_RBB_AHEAD];
+static unsigned sc_rbb_ahead_in, sc_rbb_ahead_out;
+static pthread_cond_t sc_rbb_ahead_cv = PTHREAD_COND_INITIALIZER;
+static int (*sc_rbb_ahead_begin)(void); // set by the hook: starts sc_rbb_ahead_run as it starts its threads
+static int sc_rbb_ahead_thread;          // 1 once started
+// Set by rekordbox_list_link.h: one row's picture from this deck's service, and a library's own id from its connection.
+static int (*sc_rbb_link_ask)(const char *db, const char *uuid, uint64_t epoch, int64_t id, uint8_t raw[SC_RBB_RAW_LEN]);
+static int (*sc_rbb_link_uuid)(void *db, char uuid[64]);
 
 __attribute__((unused)) static inline void sc_rbb_bump_thr_epoch(void) {
     uint32_t next = __atomic_add_fetch(&sc_rbb_thr_epoch, 1u, __ATOMIC_RELEASE);
@@ -1133,6 +1178,245 @@ static int sc_rbb_fetch_overview(int slot, uint64_t expected_gen, int64_t track_
     return ok;
 }
 
+// ---- A linked deck's library: net://<deck>/<volume>/Engine Library/Database2/m.db ----
+
+// A deck's internal library, the volume "(Unknown)", has nothing of rekordbox's.
+static int sc_rbb_is_link_main(const char *main) {
+    static const char tail[] = "/Engine Library/Database2/m.db";
+    if (!main || strncmp(main, "net://", 6)) return 0;
+    const char *vol = strchr(main + 6, '/');
+    if (!vol || vol == main + 6) return 0;
+    const char *end = strchr(vol + 1, '/');
+    if (!end || end == vol + 1 || strcmp(end, tail)) return 0;
+    return !(end - vol - 1 == 9 && !memcmp(vol + 1, "(Unknown)", 9));
+}
+
+// Engine opens a linked deck's library (again), so a stick may have changed there: what was kept of any is asked for anew.
+__attribute__((unused)) static void sc_rbb_link_opened(void) {
+    pthread_mutex_lock(&sc_rbb_mu);
+    for (int i = 0; i < SC_RBB_LINKS; i++) {
+        struct sc_rbb_link *l = &sc_rbb_links[i];
+        if (!l->db[0]) continue;
+        l->conn = NULL;
+        l->uuid[0] = '\0';
+        l->read_at = l->uuid_retry_at = 0;
+        l->uuid_inflight = 0;
+        l->quiet_until = 0;
+        l->misses = l->strikes = 0;
+        __atomic_store_n(&l->gen, __atomic_add_fetch(&sc_rbb_gen_seq, 1ULL, __ATOMIC_RELEASE), __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&sc_rbb_mu);
+    __atomic_store_n(&sc_rbb_link_on, 1, __ATOMIC_RELAXED);
+}
+
+// The slot of the linked library on connection db, its own id read again when the connection is another one or the id
+// was read a while ago; -1 without one. Called with sc_rbb_mu unlocked, on a browse thread.
+static int sc_rbb_link_of(void *db, const char *main, uint64_t *gen) {
+    if (!sc_rbb_link_uuid || strlen(main) >= sizeof sc_rbb_links[0].db) return -1;
+    time_t now = sc_rbb_mono_sec();
+    if (!now) now = 1;
+    pthread_mutex_lock(&sc_rbb_mu);
+    int slot = -1, spare = 0;
+    for (int i = 0; i < SC_RBB_LINKS && slot < 0; i++) {
+        if (!strcmp(sc_rbb_links[i].db, main)) slot = i;
+        else if (sc_rbb_links[i].gen < sc_rbb_links[spare].gen) spare = i; // an unused one has gen 0
+    }
+    if (slot < 0) {
+        slot = spare;
+        struct sc_rbb_link *added = &sc_rbb_links[slot];
+        memcpy(added->db, main, strlen(main) + 1);
+        added->uuid[0] = '\0';
+        added->conn = NULL;
+        added->read_at = added->quiet_until = added->uuid_retry_at = 0;
+        added->uuid_inflight = 0;
+        added->misses = added->strikes = 0;
+        __atomic_store_n(&added->gen, __atomic_add_fetch(&sc_rbb_gen_seq, 1ULL, __ATOMIC_RELEASE), __ATOMIC_RELEASE);
+    }
+    struct sc_rbb_link *l = &sc_rbb_links[slot];
+    if (!l->uuid[0] || l->conn != db || now - l->read_at >= SC_RBB_REFRESH_SECS) {
+        if (l->uuid_inflight || now < l->uuid_retry_at) {
+            if (l->uuid[0] && l->conn == db) { *gen = l->gen; pthread_mutex_unlock(&sc_rbb_mu); return slot; }
+            pthread_mutex_unlock(&sc_rbb_mu);
+            return -1;
+        }
+        const uint64_t before = l->gen;
+        l->uuid_inflight = 1;
+        pthread_mutex_unlock(&sc_rbb_mu);
+        char uuid[64] = {0};
+        const int ok = sc_rbb_link_uuid(db, uuid);
+        pthread_mutex_lock(&sc_rbb_mu);
+        if (l->gen != before || strcmp(l->db, main)) {
+            pthread_mutex_unlock(&sc_rbb_mu);
+            return -1;
+        }
+        l->uuid_inflight = 0;
+        if (!ok || !uuid[0]) {
+            l->uuid_retry_at = sc_rbb_mono_sec() + 2; // not one network lookup for every column
+            if (l->uuid[0] && l->conn == db) { *gen = l->gen; pthread_mutex_unlock(&sc_rbb_mu); return slot; }
+            pthread_mutex_unlock(&sc_rbb_mu);
+            return -1;
+        }
+        l->uuid_retry_at = 0;
+        if (strcmp(l->uuid, uuid)) {
+            memcpy(l->uuid, uuid, sizeof l->uuid);
+            l->quiet_until = 0;
+            l->misses = l->strikes = 0;
+            __atomic_store_n(&l->gen, __atomic_add_fetch(&sc_rbb_gen_seq, 1ULL, __ATOMIC_RELEASE), __ATOMIC_RELEASE);
+        }
+        l->conn = db;
+        l->read_at = now;
+    }
+    *gen = l->gen;
+    pthread_mutex_unlock(&sc_rbb_mu);
+    return slot;
+}
+
+// A linked row's picture into dst: from the cache, else asked for, once at a time per row. 0: none (yet). A deck that
+// does not answer costs two rows their wait and is then left alone for a while, so that a list scrolls as before.
+static int sc_rbb_fetch_link(int slot, uint64_t gen, int64_t id, uint8_t dst[SC_RBB_BLOB_LEN]) {
+    if (slot < 0 || slot >= SC_RBB_LINKS || id <= 0 || !sc_rbb_link_ask) return 0;
+    struct sc_rbb_link *l = &sc_rbb_links[slot];
+    static int said_memory;
+    struct sc_rbb_cache_entry *e, *victim;
+    time_t now;
+    for (int waited = 0;; waited++) {
+        now = sc_rbb_mono_sec();
+        if (!now) now = 1;
+        pthread_mutex_lock(&sc_rbb_mu);
+        if (!sc_rbb_cache) sc_rbb_cache = (struct sc_rbb_cache_entry *)sc_mem_take(SC_RBB_CACHE_CAP * sizeof *sc_rbb_cache, "the rekordbox overview cache", &said_memory);
+        if (!sc_rbb_cache || l->gen != gen) {
+            pthread_mutex_unlock(&sc_rbb_mu);
+            return 0;
+        }
+        e = victim = NULL;
+        for (int i = 0; i < SC_RBB_CACHE_CAP && !e; i++) {
+            struct sc_rbb_cache_entry *c = &sc_rbb_cache[i];
+            if (c->state && c->drive_gen == gen && c->track_id == id) e = c;
+            else if (c->state != 3 && (!victim || (victim->state && (!c->state || c->lru_tick < victim->lru_tick)))) victim = c;
+        }
+        if (!e || e->state != 3) break;
+        pthread_mutex_unlock(&sc_rbb_mu); // another thread is asking for this row: its answer is this one's too
+        if (waited >= SC_RBB_LINK_WAIT_MS / 2) return 0;
+        nanosleep(&(struct timespec){0, 2000000}, NULL);
+    }
+    if (e && e->state == 2 && now >= e->neg_until) {
+        e->state = 0;
+        victim = e;
+        e = NULL;
+    }
+    if (e) {
+        e->lru_tick = ++sc_rbb_lru_seq;
+        const int ok = e->state == 1;
+        if (ok) memcpy(dst, e->rgb_blob, SC_RBB_BLOB_LEN);
+        pthread_mutex_unlock(&sc_rbb_mu);
+        return ok;
+    }
+    uint8_t *raw = victim && now >= l->quiet_until ? (uint8_t *)malloc(SC_RBB_RAW_LEN) : NULL;
+    if (!raw) {
+        pthread_mutex_unlock(&sc_rbb_mu);
+        return 0;
+    }
+    victim->state = 3;
+    victim->drive_gen = gen;
+    victim->track_id = id;
+    victim->lru_tick = ++sc_rbb_lru_seq;
+    char db[sizeof l->db], uuid[sizeof l->uuid];
+    memcpy(db, l->db, sizeof db);
+    memcpy(uuid, l->uuid, sizeof uuid);
+    pthread_mutex_unlock(&sc_rbb_mu);
+
+    const int got = sc_rbb_link_ask(db, uuid, gen, id, raw);
+    if (got == SC_RBB_ASK_PICTURE) sc_rbb_qcompress_stored(raw, dst);
+    free(raw);
+
+    now = sc_rbb_mono_sec();
+    if (!now) now = 1;
+    pthread_mutex_lock(&sc_rbb_mu);
+    if (l->gen != gen) {
+        if (victim->state == 3 && victim->drive_gen == gen && victim->track_id == id) victim->state = 0;
+        pthread_mutex_unlock(&sc_rbb_mu);
+        return 0;
+    }
+    if (victim->state == 3 && victim->drive_gen == gen && victim->track_id == id) {
+        victim->state = got == SC_RBB_ASK_PICTURE ? 1 : 2;
+        // An answer that did not come is remembered for a moment too: Engine reads a row's columns one by one.
+        victim->neg_until = now + (got == SC_RBB_ASK_NONE ? SC_RBB_LINK_NONE_SECS : 2);
+        if (got == SC_RBB_ASK_PICTURE) memcpy(victim->rgb_blob, dst, SC_RBB_BLOB_LEN);
+    }
+    if (l->gen == gen) {
+        if (got == SC_RBB_ASK_SILENT) {
+            if (++l->misses >= 2) {
+                const int secs = SC_RBB_LINK_QUIET_SECS << l->strikes;
+                l->quiet_until = now + (secs < 60 ? secs : 60);
+                if (l->strikes < 4) l->strikes++;
+                l->misses = 1; // after the pause one question tries again
+            }
+        } else if (got == SC_RBB_ASK_REFUSED) {
+            l->quiet_until = now + SC_RBB_LINK_REFUSED_SECS;
+        } else if (got != SC_RBB_ASK_LATER) { // "later" says nothing either way: a deck that never answers gets it too
+            l->misses = l->strikes = 0;
+        }
+    }
+    pthread_mutex_unlock(&sc_rbb_mu);
+    return got == SC_RBB_ASK_PICTURE;
+}
+
+__attribute__((unused)) static void *sc_rbb_ahead_run(void *arg) {
+    (void)arg;
+    static uint8_t blob[SC_RBB_BLOB_LEN];
+    (void)prctl(PR_SET_NAME, "rbb-list-ahead", 0, 0, 0);
+    sc_rbb_in_hook++;
+    pthread_mutex_lock(&sc_rbb_mu);
+    for (;;) {
+        while (sc_rbb_ahead_out == sc_rbb_ahead_in) pthread_cond_wait(&sc_rbb_ahead_cv, &sc_rbb_mu);
+        const unsigned at = sc_rbb_ahead_out++ % SC_RBB_AHEAD;
+        const int slot = sc_rbb_ahead[at].slot;
+        const uint64_t gen = sc_rbb_ahead[at].gen;
+        const int64_t id = sc_rbb_ahead[at].id;
+        pthread_mutex_unlock(&sc_rbb_mu);
+        (void)sc_rbb_fetch_link(slot, gen, id, blob);
+        pthread_mutex_lock(&sc_rbb_mu);
+    }
+    return NULL;
+}
+
+// A linked row's picture for the screen thread: what is in memory, never a wait. A row not there is queued once.
+static int sc_rbb_peek_link(int slot, uint64_t gen, int64_t id, uint8_t dst[SC_RBB_BLOB_LEN]) {
+    if (slot < 0 || slot >= SC_RBB_LINKS || id <= 0) return 0;
+    int ok = 0, known = 0;
+    pthread_mutex_lock(&sc_rbb_mu);
+    if (sc_rbb_links[slot].gen != gen || !sc_rbb_links[slot].uuid[0]) {
+        pthread_mutex_unlock(&sc_rbb_mu);
+        return 0;
+    }
+    for (int i = 0; sc_rbb_cache && i < SC_RBB_CACHE_CAP && !known; i++) {
+        struct sc_rbb_cache_entry *c = &sc_rbb_cache[i];
+        if (!c->state || c->drive_gen != gen || c->track_id != id) continue;
+        known = c->state != 2 || sc_rbb_mono_sec() < c->neg_until;
+        if (c->state == 1) {
+            c->lru_tick = ++sc_rbb_lru_seq;
+            memcpy(dst, c->rgb_blob, SC_RBB_BLOB_LEN);
+            ok = 1;
+        }
+    }
+    for (unsigned q = sc_rbb_ahead_out; !known && q != sc_rbb_ahead_in; q++)
+        known = sc_rbb_ahead[q % SC_RBB_AHEAD].id == id && sc_rbb_ahead[q % SC_RBB_AHEAD].gen == gen;
+    if (!known && sc_rbb_links[slot].gen == gen && sc_rbb_ahead_begin) {
+        if (!sc_rbb_ahead_thread && !(sc_rbb_ahead_thread = sc_rbb_ahead_begin())) {
+            pthread_mutex_unlock(&sc_rbb_mu);
+            return 0; // no worker took the row; the next screen read may retry
+        }
+        if (sc_rbb_ahead_in - sc_rbb_ahead_out == SC_RBB_AHEAD) sc_rbb_ahead_out++; // the oldest is off the screen
+        const unsigned at = sc_rbb_ahead_in++ % SC_RBB_AHEAD;
+        sc_rbb_ahead[at].slot = slot;
+        sc_rbb_ahead[at].gen = gen;
+        sc_rbb_ahead[at].id = id;
+        pthread_cond_signal(&sc_rbb_ahead_cv);
+    }
+    pthread_mutex_unlock(&sc_rbb_mu);
+    return ok;
+}
+
 // Parse Engine Library/Database2/OverviewData/<uuid>/<id>.rgb from rel.
 static int sc_rbb_parse_rgb_rel(const char *rel, char uuid_out[64], int64_t *id_out) {
     static const char pfx[] = "Engine Library/Database2/OverviewData/";
@@ -1497,11 +1781,45 @@ static int sc_rbb_cover_statx(sc_rbb_statx_fn real, int dirfd, const char *path,
 }
 #endif
 
+// A file for a write that is taken and thrown away: it is in memory only and gone at the close.
+static int sc_rbb_open_discard(int flags) {
+#ifdef __NR_memfd_create
+    int fd = (int)syscall(__NR_memfd_create, "rb_cover_write", (flags & O_CLOEXEC) ? (unsigned int)MFD_CLOEXEC : 0u);
+    if (fd >= 0) return fd;
+#endif
+    errno = EROFS;
+    return -1;
+}
+
+// The picture as a copy in memory, for the read-write open Engine's library thread serves a cover over Link from. A player that
+// plays the song over Link also writes the cover back through it (its history entry is kept on this stick), ftruncate to 0
+// first: on rekordbox's file, handed out read-only, that failed (EINVAL), the player's job threw and the entry was lost. Every read is the picture, a write
+// lands in the copy and is gone at the close; the stick's file is never open for writing. A copy that cannot be made leaves
+// the read-only file, as before.
+static int sc_rbb_open_cover_copy(char full[PATH_MAX], struct sc_rbb_art_ref *ref, int flags) {
+    int fd = sc_rbb_open_cover_at(full, ref, flags);
+    if (fd < 0) return fd;
+    int copy = sc_rbb_open_discard(flags);
+    if (copy < 0) return fd;
+    char buf[16384];
+    ssize_t n;
+    off_t at = 0;
+    while ((n = pread(fd, buf, sizeof buf, at)) > 0 && write(copy, buf, (size_t)n) == n) at += n;
+    if (n != 0 || lseek(copy, 0, SEEK_SET) != 0) {
+        close(copy);
+        return fd;
+    }
+    close(fd);
+    return copy;
+}
+
 // An open of a cover name (SC_RBB_K_ART). A read-only one goes to Engine's file first and gets the picture only when
 // there is none. A write intent: Engine's own file passes through; for a mapped cover the stick does not have,
 // nothing is ever created or truncated (review Finding 1): the read-write open Engine's library thread serves Link
-// from (O_RDWR|O_CREAT, twin 2026-11-29) gets the picture read-only, and any other, or one that cannot be served,
-// fails closed.
+// from (O_RDWR|O_CREAT, twin 2026-11-29) gets a copy of the picture in memory (sc_rbb_open_cover_copy). A whole new file (O_WRONLY|O_CREAT|O_TRUNC) is what
+// Engine saves when it copies a song's row with its cover, into History for one; refused, that job fails and the entry is
+// lost. It is taken into memory and thrown away: rekordbox's picture is what every later read gets. Any other write, and
+// a read-write one that cannot be served, fails closed.
 typedef int (*sc_rbb_openat_fn)(int, const char *, int, ...);
 static int sc_rbb_cover_open(sc_rbb_openat_fn real, int dirfd, const char *path, int flags, mode_t mode) {
     int acc = flags & O_ACCMODE;
@@ -1518,7 +1836,9 @@ static int sc_rbb_cover_open(sc_rbb_openat_fn real, int dirfd, const char *path,
     // lookup without intent and scans the whole Artwork folder again (643 us a call at 2,400 files, bench 2026-11-29).
     if (faccessat(AT_FDCWD, path, F_OK, 0) == 0 || errno != ENOENT) return real(dirfd, path, flags, mode);
     if (found == 1 && acc == O_RDWR && !(flags & (O_TRUNC | O_APPEND | O_EXCL | O_DIRECTORY)))
-        return sc_rbb_open_cover_at(full, &ref, flags);
+        return sc_rbb_open_cover_copy(full, &ref, flags);
+    if (acc == O_WRONLY && (flags & (O_CREAT | O_TRUNC)) == (O_CREAT | O_TRUNC) && !(flags & (O_APPEND | O_EXCL | O_DIRECTORY)))
+        return sc_rbb_open_discard(flags);
     errno = found == 2 ? ENOENT : EROFS; // refused: there is no picture; any other write: the stick is not ours to write
     return -1;
 }
@@ -1646,6 +1966,8 @@ struct sc_rbb_stmt_meta {
     int col_id;
     int col_analyzed;
     int col_overview;
+    int col_origin; // pdbImportKey, where the statement has it
+    int link;       // drive_slot is a linked library's (sc_rbb_links), not a drive's
     int64_t inline_id;
 };
 
@@ -1676,26 +1998,37 @@ static __thread struct {
     const uint8_t *blob;
 } sc_rbb_tls_promise;
 
-static int sc_rbb_is_browse_thread(void) {
-    if (!__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED)) return 0;
+enum { SC_RBB_THREAD_OTHER = -1, SC_RBB_THREAD_LIST = 1, SC_RBB_THREAD_SCREEN = 2 };
+
+// Which of Engine's threads this is, as far as its column reads matter here: 0 when none of them does right now.
+static int sc_rbb_reader_thread(void) {
+    const int linked = __atomic_load_n(&sc_rbb_link_on, __ATOMIC_RELAXED);
+    if (!__atomic_load_n(&sc_rbb_active, __ATOMIC_RELAXED) && !linked) return 0;
     if (sc_rbb_in_hook) return 0;
     int use_cache = __atomic_load_n(&sc_rbb_thr_cache_on, __ATOMIC_RELAXED);
     uint32_t ep = 0;
+    int kind = SC_RBB_THREAD_OTHER;
     if (use_cache) {
         ep = __atomic_load_n(&sc_rbb_thr_epoch, __ATOMIC_ACQUIRE);
-        if (sc_rbb_thr_gen == ep) return sc_rbb_thr_is_browse > 0;
+        if (sc_rbb_thr_gen == ep) kind = sc_rbb_thr_is_browse;
     }
-    int ok = 0;
-    if (sc_rbb_is_sched_other()) {
-        char comm[16];
-        memset(comm, 0, sizeof comm);
-        if (prctl(PR_GET_NAME, comm, 0, 0, 0) == 0 && strcmp(comm, "Thread (pooled)") == 0) ok = 1;
+    if (!use_cache || sc_rbb_thr_gen != ep) {
+        if (sc_rbb_is_sched_other()) {
+            char comm[16];
+            memset(comm, 0, sizeof comm);
+            if (prctl(PR_GET_NAME, comm, 0, 0, 0) == 0) {
+                if (!strcmp(comm, "Thread (pooled)")) kind = SC_RBB_THREAD_LIST;
+                // The newer models (64-bit Engine) read a list's rows on the drawing thread, too.
+                else if (!strcmp(comm, "EMain") || !strcmp(comm, "EPlanckApp") || !strcmp(comm, "SceneGraph")) kind = SC_RBB_THREAD_SCREEN;
+            }
+        }
+        if (use_cache) {
+            sc_rbb_thr_is_browse = (int8_t)kind;
+            sc_rbb_thr_gen = ep;
+        }
     }
-    if (use_cache) {
-        sc_rbb_thr_is_browse = (int8_t)(ok ? 1 : -1);
-        sc_rbb_thr_gen = ep;
-    }
-    return ok;
+    if (kind == SC_RBB_THREAD_LIST) return kind;
+    return kind == SC_RBB_THREAD_SCREEN && linked ? kind : 0;
 }
 
 static uint64_t sc_rbb_fast_sql_hash(const char *s, size_t *out_len) {
@@ -1766,7 +2099,18 @@ static int64_t sc_rbb_sql_inline_id(const char *sql) {
     return 0;
 }
 
-static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
+// The slot of a linked library already known (its id read by the list's thread), without any I/O; -1 without one.
+static int sc_rbb_link_known(const char *main, uint64_t *gen) {
+    int slot = -1;
+    pthread_mutex_lock(&sc_rbb_mu);
+    for (int i = 0; i < SC_RBB_LINKS && slot < 0; i++)
+        if (sc_rbb_links[i].uuid[0] && !strcmp(sc_rbb_links[i].db, main)) slot = i, *gen = sc_rbb_links[i].gen;
+    pthread_mutex_unlock(&sc_rbb_mu);
+    return slot;
+}
+
+// screen: Engine's screen thread asks, which is answered about linked libraries only and never waits for a drive.
+static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt, int screen) {
     if (!stmt || !sc_rbb_sq.sql || !sc_rbb_sq.col_count || !sc_rbb_sq.col_name ||
         !sc_rbb_sq.db_handle || !sc_rbb_sq.db_filename)
         return NULL;
@@ -1799,7 +2143,7 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
             c->prep_epoch = cur_prep;
         }
         if (c->relevant) {
-            uint64_t cur_gen = __atomic_load_n(&sc_rbb_tbl[c->drive_slot].gen, __ATOMIC_ACQUIRE);
+            uint64_t cur_gen = __atomic_load_n(c->link ? &sc_rbb_links[c->drive_slot].gen : &sc_rbb_tbl[c->drive_slot].gen, __ATOMIC_ACQUIRE);
             if (cur_gen != c->drive_gen) {
                 // Refresh stale slot when .rb-bridge-browse regenerated or evicted.
                 break;
@@ -1833,6 +2177,7 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
     m.col_id = -1;
     m.col_analyzed = -1;
     m.col_overview = -1;
+    m.col_origin = -1;
 
     const char *s = sc_sql_skip_ws_and_comments(sql);
     if (s && n > 0 && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
@@ -1841,23 +2186,34 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
         const char *fname = db ? sc_rbb_sq.db_filename(db, "main") : NULL;
         char mount[PATH_MAX];
         const char *rel = NULL;
-        if (fname && sc_rbb_parse_mount(fname, mount, &rel) &&
-            !strcmp(rel, "Engine Library/Database2/m.db")) {
-            int slot = sc_rbb_ensure_drive(mount);
-            if (slot >= 0) {
-                for (int i = 0; i < n; i++) {
-                    const char *cn = sc_rbb_sq.col_name(stmt, i);
-                    if (!cn) continue;
-                    if (m.col_id < 0 && (!strcasecmp(cn, "id") || !strcasecmp(cn, "trackId")))
-                        m.col_id = i;
-                    else if (m.col_analyzed < 0 && !strcasecmp(cn, "isAnalyzed"))
-                        m.col_analyzed = i;
-                    else if (m.col_overview < 0 && !strcasecmp(cn, "overviewWaveFormData"))
-                        m.col_overview = i;
-                }
-                if (m.col_analyzed >= 0 || m.col_overview >= 0) {
-                    if (m.col_id < 0) m.inline_id = sc_rbb_sql_inline_id(s);
-                    if (m.col_id >= 0 || m.inline_id > 0) {
+        const int linked = fname && sc_rbb_link_ask && sc_rbb_is_link_main(fname);
+        const int drive = !screen && fname && sc_rbb_parse_mount(fname, mount, &rel) && !strcmp(rel, "Engine Library/Database2/m.db");
+        int slot = drive ? sc_rbb_ensure_drive(mount) : -1;
+        if (linked || slot >= 0) {
+            for (int i = 0; i < n; i++) {
+                const char *cn = sc_rbb_sq.col_name(stmt, i);
+                if (!cn) continue;
+                if (m.col_id < 0 && (!strcasecmp(cn, "id") || !strcasecmp(cn, "trackId")))
+                    m.col_id = i;
+                else if (m.col_analyzed < 0 && !strcasecmp(cn, "isAnalyzed"))
+                    m.col_analyzed = i;
+                else if (m.col_overview < 0 && !strcasecmp(cn, "overviewWaveFormData"))
+                    m.col_overview = i;
+                else if (m.col_origin < 0 && !strcasecmp(cn, "pdbImportKey"))
+                    m.col_origin = i;
+            }
+            if (m.col_analyzed >= 0 || m.col_overview >= 0) {
+                if (m.col_id < 0) m.inline_id = sc_rbb_sql_inline_id(s);
+                if (m.col_id >= 0 || m.inline_id > 0) {
+                    if (linked) {
+                        uint64_t gen = 0;
+                        const int link = screen ? sc_rbb_link_known(fname, &gen) : sc_rbb_link_of(db, fname, &gen);
+                        if (link < 0) return NULL; // its id could not be read (yet): look again next time
+                        m.link = 1;
+                        m.drive_slot = link;
+                        m.drive_gen = gen;
+                        m.relevant = 1;
+                    } else {
                         pthread_mutex_lock(&sc_rbb_mu);
                         if (sc_rbb_tbl[slot].used && sc_rbb_tbl[slot].has_index) {
                             m.drive_slot = slot;
@@ -1886,6 +2242,8 @@ static const struct sc_rbb_stmt_meta *sc_rbb_inspect_stmt(void *stmt) {
 }
 
 static int64_t sc_rbb_stmt_track_id(void *stmt, const struct sc_rbb_stmt_meta *m) {
+    // A linked library's row that rekordbox did not make is never asked for.
+    if (m->link && m->col_origin >= 0 && sc_rbb_sq.col_int64(stmt, m->col_origin) == 0) return 0;
     if (m->col_id >= 0) return (int64_t)sc_rbb_sq.col_int64(stmt, m->col_id);
     return m->inline_id;
 }
@@ -1906,13 +2264,15 @@ static int sc_rbb_drive_has_track(int slot, uint64_t gen, int64_t tid) {
     return ok;
 }
 
+static __thread int sc_rbb_on_screen; // set around a column read of the screen thread
 static const uint8_t *sc_rbb_get_tls_overview(void *stmt, const struct sc_rbb_stmt_meta *m, int64_t tid) {
     if (sc_rbb_tls_cur.valid && sc_rbb_tls_cur.stmt == stmt &&
         sc_rbb_tls_cur.drive_gen == m->drive_gen && sc_rbb_tls_cur.track_id == tid) {
         return sc_rbb_tls_blobs[sc_rbb_tls_cur.slot];
     }
     unsigned slot = (sc_rbb_tls_cur.slot + 1u) % SC_RBB_TLS_BLOB_SLOTS;
-    if (!sc_rbb_fetch_overview(m->drive_slot, m->drive_gen, tid, sc_rbb_tls_blobs[slot]))
+    if (m->link ? !(sc_rbb_on_screen ? sc_rbb_peek_link : sc_rbb_fetch_link)(m->drive_slot, m->drive_gen, tid, sc_rbb_tls_blobs[slot])
+                : !sc_rbb_fetch_overview(m->drive_slot, m->drive_gen, tid, sc_rbb_tls_blobs[slot]))
         return NULL;
     sc_rbb_tls_cur.stmt = stmt;
     sc_rbb_tls_cur.drive_gen = m->drive_gen;
@@ -1922,14 +2282,22 @@ static const uint8_t *sc_rbb_get_tls_overview(void *stmt, const struct sc_rbb_st
     return sc_rbb_tls_blobs[slot];
 }
 
+// Whether the row is answered as analysed: a drive's rekordbox rows; a linked library's once their picture is here.
+static int sc_rbb_has_overview(void *stmt, const struct sc_rbb_stmt_meta *m, int64_t tid) {
+    if (m->link) return tid > 0 && sc_rbb_get_tls_overview(stmt, m, tid) != NULL;
+    return sc_rbb_drive_has_track(m->drive_slot, m->drive_gen, tid);
+}
+
 __attribute__((unused)) static int sc_rbb_column_int_hook(void *stmt, int col) {
     int val = sc_rbb_sq.col_int(stmt, col);
-    if (val != 0 || !sc_rbb_is_browse_thread()) return val;
+    int who;
+    if (val != 0 || !(who = sc_rbb_reader_thread())) return val;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m && col == m->col_analyzed) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
-        if (sc_rbb_drive_has_track(m->drive_slot, m->drive_gen, tid)) val = 1;
+        if (sc_rbb_has_overview(stmt, m, tid)) val = 1;
     }
     sc_rbb_in_hook--;
     return val;
@@ -1937,12 +2305,14 @@ __attribute__((unused)) static int sc_rbb_column_int_hook(void *stmt, int col) {
 
 __attribute__((unused)) static long long sc_rbb_column_int64_hook(void *stmt, int col) {
     long long val = sc_rbb_sq.col_int64(stmt, col);
-    if (val != 0 || !sc_rbb_is_browse_thread()) return val;
+    int who;
+    if (val != 0 || !(who = sc_rbb_reader_thread())) return val;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m && col == m->col_analyzed) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
-        if (sc_rbb_drive_has_track(m->drive_slot, m->drive_gen, tid)) val = 1;
+        if (sc_rbb_has_overview(stmt, m, tid)) val = 1;
     }
     sc_rbb_in_hook--;
     return val;
@@ -1951,13 +2321,15 @@ __attribute__((unused)) static long long sc_rbb_column_int64_hook(void *stmt, in
 __attribute__((unused)) static int sc_rbb_column_type_hook(void *stmt, int col) {
     int ty = sc_rbb_sq.col_type(stmt, col);
     // SQLITE_NULL == 5, SQLITE_INTEGER == 1, SQLITE_BLOB == 4
-    if (ty != 5 || !sc_rbb_is_browse_thread()) return ty;
+    int who;
+    if (ty != 5 || !(who = sc_rbb_reader_thread())) return ty;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m) {
         if (col == m->col_analyzed) {
             int64_t tid = sc_rbb_stmt_track_id(stmt, m);
-            if (sc_rbb_drive_has_track(m->drive_slot, m->drive_gen, tid)) ty = 1;
+            if (sc_rbb_has_overview(stmt, m, tid)) ty = 1;
         } else if (col == m->col_overview) {
             int64_t tid = sc_rbb_stmt_track_id(stmt, m);
             if (tid > 0 && sc_rbb_get_tls_overview(stmt, m, tid) != NULL) ty = 4;
@@ -1969,9 +2341,11 @@ __attribute__((unused)) static int sc_rbb_column_type_hook(void *stmt, int col) 
 
 __attribute__((unused)) static int sc_rbb_column_bytes_hook(void *stmt, int col) {
     int n = sc_rbb_sq.col_bytes(stmt, col);
-    if (n > 0 || !sc_rbb_is_browse_thread()) return n;
+    int who;
+    if (n > 0 || !(who = sc_rbb_reader_thread())) return n;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m && col == m->col_overview) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
         const uint8_t *blob = tid > 0 ? sc_rbb_get_tls_overview(stmt, m, tid) : NULL;
@@ -1993,9 +2367,11 @@ __attribute__((unused)) static const void *sc_rbb_column_blob_hook(void *stmt, i
         sc_rbb_tls_promise.stmt = NULL;
         return sc_rbb_tls_promise.blob;
     }
-    if (!sc_rbb_is_browse_thread()) return p;
+    const int who = sc_rbb_reader_thread();
+    if (!who) return p;
     sc_rbb_in_hook++;
-    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt);
+    sc_rbb_on_screen = who == SC_RBB_THREAD_SCREEN;
+    const struct sc_rbb_stmt_meta *m = sc_rbb_inspect_stmt(stmt, sc_rbb_on_screen);
     if (m && col == m->col_overview) {
         int64_t tid = sc_rbb_stmt_track_id(stmt, m);
         if (tid > 0) p = sc_rbb_get_tls_overview(stmt, m, tid);

@@ -85,8 +85,8 @@ func mergeDevice(old, updated prolink.Device) prolink.Device {
 	// The flags are those of the player's last status packet. Two of us hear a player: the export gets its status packets, the other only what
 	// goes to everybody, and a CDJ-3000 sends 30 positions a second. So the newer status has them, whoever brings it, and a report that knows of
 	// none leaves them alone while the last one is fresh: a CDJ-3000 was MASTER for us only until its next position came (#579).
-	fresh := !res.StatusAt.IsZero() && updated.LastSeen.Sub(res.StatusAt) < prolinkStatusKept
-	if updated.StatusAt.After(res.StatusAt) || updated.PacketType != 0x0b && (updated.StatusAt.Equal(res.StatusAt) || !fresh) {
+	stale := !res.StatusAt.IsZero() && updated.LastSeen.Sub(res.StatusAt) >= prolinkStatusKept
+	if updated.StatusAt.After(res.StatusAt) || stale || updated.PacketType != 0x0b && (updated.StatusAt.Equal(res.StatusAt) || res.StatusAt.IsZero()) {
 		res.StatusAt = updated.StatusAt
 		res.Playing = updated.Playing
 		res.PlayState1 = updated.PlayState1 // CUE held is play mode 7, without the play flag (#217)

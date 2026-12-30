@@ -131,29 +131,48 @@ func loopsUsed(blob []byte) bool {
 	return o != len(blob)
 }
 
+// mayBeOwnAnalysis says whether a grid is as long as those of our own analyzers.
+func mayBeOwnAnalysis(beats []byte) bool {
+	return len(beats) >= 4 && binary.BigEndian.Uint32(beats) == ownBeatLen
+}
+
+// notWorkedOn returns the tempo of each analyzed song from first to last whose row does not speak against giving its analysis back: it is
+// not from rekordbox, its grid is not locked and no loop is played when it is loaded.
+func notWorkedOn(ctx context.Context, tx *sql.Tx, first, last int64) (map[int64]float64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.bpmAnalyzed FROM Track t JOIN PerformanceData p ON p.trackId=t.id
+ WHERE t.id>=? AND t.id<=? AND t.isAnalyzed=1 AND COALESCE(t.pdbImportKey,0)<=0 AND COALESCE(t.isBeatGridLocked,0)=0
+   AND p.thirdPartySourceId IS NULL AND COALESCE(p.activeOnLoadLoops,0)=0`, first, last)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	free := map[int64]float64{}
+	for rows.Next() {
+		var id int64
+		var bpm sql.NullFloat64
+		if err := rows.Scan(&id, &bpm); err != nil {
+			return nil, err
+		}
+		free[id] = bpm.Float64
+	}
+	return free, rows.Err()
+}
+
 // giveBackOwnAnalysis returns one track to "not analyzed" (Engine's own reset: isAnalyzed=0, bpmAnalyzed=NULL, no
 // blobs) when its analysis is ours and the DJ has not worked on it. Rekordbox tracks, locked grids, cues and loops are
 // left alone. The key goes too when it is the one we wrote: -1 is Engine's own value for a track it has not analyzed, and
 // with NULL it would not store the key again if it finds key 0.
-func giveBackOwnAnalysis(ctx context.Context, tx *sql.Tx, id int64, track, beats, cues, loops []byte) (bool, error) {
-	if len(beats) < 4 || binary.BigEndian.Uint32(beats) != ownBeatLen || padsUsed(cues) || loopsUsed(loops) {
+// free holds what notWorkedOn says about the songs of this page.
+func giveBackOwnAnalysis(ctx context.Context, tx *sql.Tx, id int64, track, beats, cues, loops []byte, free map[int64]float64) (bool, error) {
+	bpm, ok := free[id]
+	if !ok || !mayBeOwnAnalysis(beats) || padsUsed(cues) || loopsUsed(loops) || !ownDSPAnalysis(track, beats, bpm) {
 		return false, nil
-	}
-	var bpm sql.NullFloat64
-	err := tx.QueryRowContext(ctx, `SELECT t.bpmAnalyzed FROM Track t JOIN PerformanceData p ON p.trackId=t.id
- WHERE t.id=? AND t.isAnalyzed=1 AND COALESCE(t.pdbImportKey,0)<=0 AND COALESCE(t.isBeatGridLocked,0)=0
-   AND p.thirdPartySourceId IS NULL AND COALESCE(p.activeOnLoadLoops,0)=0`, id).Scan(&bpm)
-	if err != nil || !ownDSPAnalysis(track, beats, bpm.Float64) {
-		if err == sql.ErrNoRows {
-			err = nil
-		}
-		return false, err
 	}
 	raw, _ := DecodeQCompress(track)
 	key := int64(int32(binary.BigEndian.Uint32(raw[16:20])))
 	if _, err := tx.ExecContext(ctx, `UPDATE Track SET isAnalyzed=0,bpmAnalyzed=NULL,bpm=NULL,key=CASE WHEN key IS NULL OR key=? THEN -1 ELSE key END WHERE id=?`, key, id); err != nil {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE PerformanceData SET trackData=NULL,overviewWaveFormData=NULL,beatData=NULL WHERE trackId=?`, id)
+	_, err := tx.ExecContext(ctx, `UPDATE PerformanceData SET trackData=NULL,overviewWaveFormData=NULL,beatData=NULL WHERE trackId=?`, id)
 	return err == nil, err
 }

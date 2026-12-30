@@ -15,8 +15,8 @@ import (
 var copyUIBools = []string{
 	"engineLighting", "soundSwitchQuickAccess", "autoAnalyze", "masterLimiter", "autoGain", "aiBeatgrid", "analyzePlaylist", "outputEq", "outputEqBooth",
 	"fourDeckWaveform", "pairedView", "prolinkWaveform", "upfaderEcho",
-	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "cueCountdown", "swapLoopOrder",
-	"stemsEqMode", "eqModeBadges", "hotCueParameterStems", "stemsFx", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets", "customPadsSplit",
+	"browserDualColumn", "tracklistWaveform", "tapWaveformToPreview", "playlistButtons", "cueCountdown", "swapLoopOrder",
+	"stemsEqMode", "eqModeBadges", "showStemsSource", "hotCueParameterStems", "stemsFx", "beatJumpPads", "fineTempoMode", "sdHighSpeed", "rollHideTriplets", "customPadsSplit",
 	"autoMix", "autoMixSync", "autoMixReturn",
 	"keyShiftPads", "autoGc", "autoSched",
 }
@@ -34,7 +34,7 @@ var copyUIEnums = map[string][]string{
 	"pioneerFxFilter": uiPioneerFxOverrides, "pioneerFxEcho": uiPioneerFxOverrides, "pioneerFxWash": uiPioneerFxOverrides,
 	"pioneerFxNoise": uiPioneerFxOverrides, "pioneerFxReverb": uiPioneerFxOverrides,
 	"deckBarAction": uiDeckBarActions, "trackGain": uiTrackGains, "micFx": uiMicFXTypes, "micFxBeats": uiMicFXBeats, "micFx2": uiMicFX2Types, "micEchoBeats": uiMicEchoBeats,
-	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes, "stemsComputers": uiStemsComputers, "autoMixBars": uiAutoMixBars, "autoMixReturnBars": uiAutoMixReturnBars,
+	"stemsEqPast": uiStemsEqPasts, "stemsHome": uiStemsHomes, "stemsComputers": uiStemsComputers, "autoMixBars": uiAutoMixBars, "autoMixReturnBars": uiAutoMixReturnBars, "autoMixStyle": uiAutoMixStyles, "autoMixRange": uiAutoMixRanges,
 }
 
 // copyUILists are the fixed-length string lists: exactly count entries, each one of choices.
@@ -130,7 +130,7 @@ func copyUIForBoard(v uiSettings, board string) map[string]json.RawMessage {
 	if v.MicEchoBeats == "off" { // the same for #547
 		delete(all, "micEchoBeats")
 	}
-	for key, usual := range map[string]bool{"autoMix": !v.AutoMix, "autoMixSync": v.AutoMixSync, "autoMixBars": v.AutoMixBars == "4", "autoMixReturn": v.AutoMixReturn, "autoMixReturnBars": v.AutoMixReturnBars == "16"} { // and for #578
+	for key, usual := range map[string]bool{"autoMix": !v.AutoMix, "autoMixSync": v.AutoMixSync, "autoMixBars": v.AutoMixBars == "4", "autoMixReturn": v.AutoMixReturn, "autoMixReturnBars": v.AutoMixReturnBars == "16", "autoMixStyle": v.AutoMixStyle == "fade", "autoMixRange": v.AutoMixRange == "deck"} { // and for #578
 		if usual {
 			delete(all, key)
 		}
@@ -146,6 +146,12 @@ func copyUIForBoard(v uiSettings, board string) map[string]json.RawMessage {
 	}
 	if v.StemsComputers != stemsComputersAll { // and for #548
 		delete(all, "stemsComputers")
+	}
+	if !v.PlaylistButtons { // r10 does not know this post-r10 setting; its default must stay absent
+		delete(all, "playlistButtons")
+	}
+	if v.ShowStemsSource { // and for #594
+		delete(all, "showStemsSource")
 	}
 	if !slices.Contains(v.PadModeSlots, "CUSTOM") { // and for #573: the pads say nothing while no button has the mode
 		delete(all, "customPads")
@@ -192,6 +198,8 @@ func copyUISupported(key, board string) bool {
 		return c.Mixer
 	case "stemsEqMode", "stemsEqPast", "eqModeBadges":
 		return c.StemsEq
+	case "playlistButtons":
+		return !az04Boards[board] // #601: PRIME 4 G2 and SYSTEM ONE have the buttons themselves
 	case "hotCueParameterStems":
 		return c.ParameterButtons
 	case "stemsFx":
@@ -290,10 +298,13 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	if _, ok := values["trackSound"]; !ok && values["autoGain"] != nil {
 		merged["trackSound"] = json.RawMessage(`"clean"`)
 	}
-	for key, usual := range map[string]string{"autoMix": "false", "autoMixSync": "true", "autoMixBars": `"4"`, "autoMixReturn": "true", "autoMixReturnBars": `"16"`} { // #578: the same
+	for key, usual := range map[string]string{"autoMix": "false", "autoMixSync": "true", "autoMixBars": `"4"`, "autoMixReturn": "true", "autoMixReturnBars": `"16"`, "autoMixStyle": `"fade"`, "autoMixRange": `"deck"`} { // #578: the same
 		if _, ok := values[key]; !ok && values["autoGain"] != nil {
 			merged[key] = json.RawMessage(usual)
 		}
+	}
+	if _, ok := values["showStemsSource"]; !ok && values["autoGain"] != nil { // #594: the same
+		merged["showStemsSource"] = json.RawMessage("true")
 	}
 	if _, ok := values["stemsHome"]; !ok && values["stemsTarget"] != nil { // #545: every deck that makes Stems its own way sends stemsTarget
 		merged["stemsHome"] = json.RawMessage(`"library"`)

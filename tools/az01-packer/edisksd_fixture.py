@@ -112,7 +112,11 @@ class Manager(dbus.service.Object):
 
 def main(root, drives, port, *start):
     DBusGMainLoop(set_as_default=True)
-    bus = dbus.bus.BusConnection(f"unix:path={root}/run/dbus/system_bus_socket")
+    # DBus unix addresses are ASCII percent-encoded. Do not use str.isalnum here:
+    # it accepts non-ASCII Unicode characters and can break paths with non-ASCII roots.
+    safe = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_/.*"
+    where = "".join(chr(b) if b in safe else f"%{b:02X}" for b in f"{root}/run/dbus/system_bus_socket".encode("utf-8"))  # a "+" in a folder's name is no address
+    bus = dbus.bus.BusConnection(f"unix:path={where}")
     held = dbus.service.BusName(NAME, bus)  # noqa: F841 (the name goes with the object)
     manager = Manager(bus, root, drives)
     for name in start:

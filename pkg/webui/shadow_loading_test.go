@@ -59,7 +59,12 @@ func validTestPerformanceBlobs(bpm float64) (track, beats, overview []byte) {
 
 func validTestEXPF(bpm float64) []byte {
 	track, beats, overview := validTestPerformanceBlobs(bpm)
+	// Peaks as a source's Engine measured them: what a copy gets as it was sent. Guessed ones are taken out on the way
+	// (shadow_copy_wave_test.go).
 	track = enginedb.TrackDataPeaks(track, overview)
+	for c, v := range []float32{0.6541, 0.3877, 0.1923} {
+		binary.BigEndian.PutUint64(track[20+8*c:], math.Float64bits(float64(v)))
+	}
 	var b bytes.Buffer
 	b.WriteString("EXPF")
 	_ = binary.Write(&b, binary.LittleEndian, uint32(1))

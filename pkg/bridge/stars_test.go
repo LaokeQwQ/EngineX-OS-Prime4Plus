@@ -101,10 +101,10 @@ func TestStarsOfAnEarlierVersion(t *testing.T) {
 			if got := ratings(t, mount); !reflect.DeepEqual(got, want) || onDemand && strings.Contains(out.String(), "mount snapshot") || strings.Contains(out.String(), "show the stars") {
 				t.Fatalf("the next insert: %v, want %v, by the first line of the snapshot alone:\n%s", got, want, out)
 			}
-			starsExport(t, mount, [5]byte{4, 5, 2, 1, 0}, time.Hour) // rekordbox changes three of them, two of which are the DJ's
+			starsExport(t, mount, [5]byte{4, 5, 2, 1, 0}, time.Hour) // rekordbox changes three of them, two of which the DJ changed too
 			mountNow(t, mount, o)
 			quietRows(t, mount)
-			want = []string{"80", "100", "0", "40", "0"}
+			want = []string{"80", "100", "40", "20", "0"} // what rekordbox changed since is rekordbox's
 			if got := ratings(t, mount); !reflect.DeepEqual(got, want) {
 				t.Fatalf("after a new export: %v, want %v", got, want)
 			}
@@ -123,7 +123,8 @@ func TestStarsOfAnEarlierVersionAfterANewExport(t *testing.T) {
 		starsExport(t, mount, [5]byte{4, 2, 1, 5, 0}, time.Hour)
 		mountNow(t, mount, o)
 		quietRows(t, mount)
-		if got, want := ratings(t, mount), []string{"80", "40", "20", "40", "0"}; !reflect.DeepEqual(got, want) {
+		// Song 4: the DJ gave it two stars, and rekordbox five since: rekordbox's.
+		if got, want := ratings(t, mount), []string{"80", "40", "20", "100", "0"}; !reflect.DeepEqual(got, want) {
 			t.Errorf("onDemand %v: %v, want %v", onDemand, got, want)
 		}
 	}

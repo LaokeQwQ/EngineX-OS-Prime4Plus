@@ -13,7 +13,7 @@ window.ENGINEX_INTRO = {
   "prime4plus_edition": {
     "title": {"s": "PRIME 4+ 专版 · 仅适用于 JC11S", "t": "PRIME 4+ 專版 · 僅適用於 JC11S", "e": "PRIME 4+ edition · JC11S only"},
     "downloads": {"s": "下载本仓库的签名版本", "t": "下載本儲存庫的簽署版本", "e": "Download the signed PRIME 4+ release"},
-    "warning": {"s": "请勿用于 PRIME 4 或 PRIME 4 G2。首次安装可能清空内置存储，操作前请备份音乐与曲库。", "t": "請勿用於 PRIME 4 或 PRIME 4 G2。首次安裝可能清空內建儲存空間，操作前請備份音樂與曲庫。", "e": "Not for PRIME 4 or PRIME 4 G2. Back up your music and library first: initial installation may erase internal storage."},
+    "warning": {"s": "请勿用于 PRIME 4 或 PRIME 4 G2。安装器和固件请从同一个专版发布页下载，不要混用上游文件。首次安装可能清空内置存储，请先备份音乐、曲库和设置。", "t": "請勿用於 PRIME 4 或 PRIME 4 G2。安裝程式與韌體請從同一個專版發行頁面下載，勿混用上游檔案。首次安裝可能清空內建儲存空間，請先備份音樂、曲庫與設定。", "e": "Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same PRIME 4+ release, not the upstream catalog. Back up your music, library and settings first: initial installation may erase internal storage."},
     "upstream": {"s": "下方是上游的多机型说明，并非本专版的支持机型列表。", "t": "下方為上游的多機型說明，並非本專版的支援機型清單。", "e": "The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition."},
     "more": {"s": "上游通用安装说明与下载（非本专版）", "t": "上游通用安裝說明與下載（非本專版）", "e": "Upstream instructions and downloads (not the PRIME 4+ edition)"},
     "report": {"s": "反馈专版问题", "t": "回報專版問題", "e": "Report an issue with this edition"}
@@ -41,7 +41,8 @@ window.ENGINEX_INTRO = {
   },
   "cta": {
     "download": { "s": "下载 {v}", "t": "下載 {v}", "e": "Download {v}" },
-    "guide": { "s": "使用指南", "t": "使用指南", "e": "User guide" }
+    "guide": { "s": "使用指南", "t": "使用指南", "e": "User guide" },
+    "star": { "s": "在 GitHub 点 Star", "t": "在 GitHub 按 Star", "e": "Star on GitHub" }
   },
   "hero": {
     "video": "fourdecks",
@@ -53,9 +54,9 @@ window.ENGINEX_INTRO = {
     }
   },
   "recorded": {
-    "s": "视频录自 EngineX {v} 的真实屏幕画面，在测试台上录制。",
-    "t": "影片錄自 EngineX {v} 的真實螢幕畫面，在測試台上錄製。",
-    "e": "The videos are recorded from EngineX {v}'s own screen on a test bench."
+    "s": "视频是 EngineX 的真实屏幕画面，在测试台上录制。",
+    "t": "影片是 EngineX 的真實螢幕畫面，在測試台上錄製。",
+    "e": "The videos are recorded from EngineX's own screen on a test bench."
   },
   "what": {
     "title": { "s": "它是什么", "t": "它是什麼", "e": "What it is" },
@@ -142,9 +143,9 @@ window.ENGINEX_INTRO = {
         "by": { "s": "一位 PRIME 4 用户，两台唱机", "t": "一位 PRIME 4 使用者，兩台唱盤", "e": "A PRIME 4 owner, two turntables" }
       },
       "note": {
-        "s": "两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 还没有人在真机上试过。SC LIVE 4 背面的 `MIC 2 / AUX` 开关请放在 MIC 2：一位用户在真机上测过，AUX 输入此时照常工作。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 6 dB；ZONE 开启时 DVS 只用 CH4。",
-        "t": "兩台唱盤已在真實的 PRIME 4 上確認可用；PRIME 4 G2、SC LIVE 4 與 SYSTEM ONE 還沒有人在實機上試過。SC LIVE 4 背面的 `MIC 2 / AUX` 開關請放在 MIC 2：一位使用者在實機上測過，AUX 輸入此時照常運作。在 PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時，各碟軌會低 6 dB；ZONE 開啟時 DVS 只用 CH4。",
-        "e": "Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. Leave the `MIC 2 / AUX` switch on the back of the SC LIVE 4 at MIC 2: an owner has measured on the real unit that AUX keeps working there. On PRIME 4 and PRIME 4+ the decks play 6 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only."
+        "s": "两台唱机已在真实的 PRIME 4 上确认可用；PRIME 4 G2、SC LIVE 4 与 SYSTEM ONE 还没有人在真机上试过。SC LIVE 4 背面的 `MIC 2 / AUX` 开关请放在 MIC 2：一位用户在真机上测过，AUX 输入此时照常工作。在 PRIME 4 与 PRIME 4+ 上，Deck 4 以外的碟轨使用 DVS 时，各碟轨会低 10 dB；ZONE 开启时 DVS 只用 CH4。",
+        "t": "兩台唱盤已在真實的 PRIME 4 上確認可用；PRIME 4 G2、SC LIVE 4 與 SYSTEM ONE 還沒有人在實機上試過。SC LIVE 4 背面的 `MIC 2 / AUX` 開關請放在 MIC 2：一位使用者在實機上測過，AUX 輸入此時照常運作。在 PRIME 4 與 PRIME 4+ 上，Deck 4 以外的碟軌使用 DVS 時，各碟軌會低 10 dB；ZONE 開啟時 DVS 只用 CH4。",
+        "e": "Two turntables are confirmed on a real PRIME 4; nobody has tried them on a real PRIME 4 G2, SC LIVE 4 or SYSTEM ONE yet. Leave the `MIC 2 / AUX` switch on the back of the SC LIVE 4 at MIC 2: an owner has measured on the real unit that AUX keeps working there. On PRIME 4 and PRIME 4+ the decks play 10 dB quieter while a deck other than Deck 4 uses DVS, and with ZONE on DVS uses CH4 only."
       },
       "on": { "s": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "t": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE", "e": "PRIME 4 · PRIME 4+ · PRIME 4 G2 · SC LIVE 4 · SYSTEM ONE" }
     },
@@ -208,9 +209,9 @@ window.ENGINEX_INTRO = {
           "e": "Playlists, likes and search in the unit's own browser. Tracks you have played stay on the unit and play again without a network."
         },
         {
-          "s": "Spotify 用来浏览和搜索；播放时，声音来自你已登录的另一个服务。",
-          "t": "Spotify 用來瀏覽和搜尋；播放時，聲音來自你已登入的另一個服務。",
-          "e": "Spotify is there for browsing and searching; the sound comes from another service you are signed in to."
+          "s": "Spotify 用来浏览和搜索；播放时，声音来自你已登录的另一个服务。一代机型上的 Apple Music 也是这样；二代机型用 Engine 自带的 Apple Music 播放。",
+          "t": "Spotify 用來瀏覽和搜尋；播放時，聲音來自你已登入的另一個服務。一代機型上的 Apple Music 也是這樣；二代機型用 Engine 內建的 Apple Music 播放。",
+          "e": "Spotify is there for browsing and searching; the sound comes from another service you are signed in to. So it is with Apple Music on the first-generation models; the second generation plays it through Engine's own Apple Music."
         },
         {
           "s": "WebDAV、NAS、OneDrive 与 Google Drive 就排在它们旁边。",
@@ -239,9 +240,9 @@ window.ENGINEX_INTRO = {
       },
       "points": [
         {
-          "s": "用网线连接 CDJ-3000、XDJ-AZ 或电脑上的 rekordbox：互相浏览磁盘、交接 MASTER，并看到对方的波形。",
-          "t": "用網路線連接 CDJ-3000、XDJ-AZ 或電腦上的 rekordbox：互相瀏覽磁碟、交接 MASTER，並看到對方的波形。",
-          "e": "Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives, hand over MASTER and see the other side's waveforms."
+          "s": "用网线连接 CDJ-3000、XDJ-AZ 或电脑上的 rekordbox：互相浏览磁盘、交接 MASTER。播放器、PRIME 4、PRIME 4+、PRIME 4 G2 与 SC LIVE 4 还会显示对方的波形。",
+          "t": "用網路線連接 CDJ-3000、XDJ-AZ 或電腦上的 rekordbox：互相瀏覽磁碟、交接 MASTER。播放機、PRIME 4、PRIME 4+、PRIME 4 G2 與 SC LIVE 4 還會顯示對方的波形。",
+          "e": "Connect a CDJ-3000, an XDJ-AZ or rekordbox on a computer with a network cable: browse each other's drives and hand over MASTER. The players, PRIME 4, PRIME 4+, PRIME 4 G2 and SC LIVE 4 also show the other side's waveforms."
         },
         {
           "s": "Pro DJ Link 默认关闭，在 `设置 → 服务 → Pro DJ Link` 开启。",
@@ -301,9 +302,9 @@ window.ENGINEX_INTRO = {
           "e": "Six PX effects in the Beat FX list: Spiral, Pitch Echo, Slip Roll, Dub Echo, Space and Jet Flanger."
         },
         {
-          "s": "一体机的主输出有自己的三段 `输出 EQ`；SC LIVE 4 与 SC LIVE 2 的麦克风可加混响或跟拍回声。",
-          "t": "一體機的主輸出有自己的三段 `輸出 EQ`；SC LIVE 4 與 SC LIVE 2 的麥克風可加殘響或跟拍回聲。",
-          "e": "A three-band `Output EQ` for the main output of the all-in-ones; reverb or an echo in time for the microphone of SC LIVE 4 and SC LIVE 2."
+          "s": "一体机的主输出有自己的三段 `输出 EQ`；SC LIVE 4、SC LIVE 2 与三款 Mixstream 的麦克风可加混响或跟拍回声。",
+          "t": "一體機的主輸出有自己的三段 `輸出 EQ`；SC LIVE 4、SC LIVE 2 與三款 Mixstream 的麥克風可加殘響或跟拍回聲。",
+          "e": "A three-band `Output EQ` for the main output of the all-in-ones; reverb or an echo in time for the microphone of SC LIVE 4, SC LIVE 2 and the three Mixstreams."
         },
         {
           "s": "Color FX、输出 EQ 与麦克风效果默认关闭。",
@@ -369,9 +370,9 @@ window.ENGINEX_INTRO = {
       "nav": { "s": "保护", "t": "保護", "e": "Safe & fast" },
       "t": { "s": "保护你的磁盘，演出时反应更快", "t": "保護你的磁碟，演出時反應更快", "e": "Careful with your drives, quick on stage" },
       "d": {
-        "s": "借来的 U 盘可以用只读方式打开：照常播放，盘上什么都不会写入。插盘时设备会问你一次。",
-        "t": "借來的隨身碟可以用唯讀方式開啟：照常播放，碟上什麼都不會寫入。插碟時設備會問你一次。",
-        "e": "Open a borrowed stick read-only: it plays as usual and nothing is written to it. The unit asks when you plug one in."
+        "s": "借来的 U 盘可以用只读方式打开：照常播放，盘上什么都不会写入。想在每次插盘时被询问，请选 `配置 → 曲库 → 只读媒体 → 插入时询问`。",
+        "t": "借來的隨身碟可以用唯讀方式開啟：照常播放，碟上什麼都不會寫入。想在每次插碟時被詢問，請選 `設定檔 → 曲庫 → 唯讀媒體 → 插入時詢問`。",
+        "e": "Open a borrowed stick read-only: it plays as usual and nothing is written to it. To be asked for every stick, choose `Profile → Library → Read-only media → Ask when inserted`."
       },
       "points": [
         {
@@ -462,7 +463,7 @@ window.ENGINEX_INTRO = {
         "t": { "s": "音乐来源", "t": "音樂來源", "e": "Music sources" },
         "items": [
           { "s": "TIDAL、网易云音乐、Spotify、Deezer、SoundCloud、Beatport、Apple Music", "t": "TIDAL、網易雲音樂、Spotify、Deezer、SoundCloud、Beatport、Apple Music", "e": "TIDAL, NetEase Cloud Music, Spotify, Deezer, SoundCloud, Beatport, Apple Music" },
-          { "s": "原厂的 SoundCloud、Apple Music 与 Amazon Music 仍可使用", "t": "原廠的 SoundCloud、Apple Music 與 Amazon Music 仍可使用", "e": "Engine's own SoundCloud, Apple Music and Amazon Music stay" },
+          { "s": "原厂自带的流媒体仍可使用：全部机型有 SoundCloud，二代机型还有 Apple Music 与 Amazon Music", "t": "原廠內建的串流仍可使用：全部機型有 SoundCloud，二代機型還有 Apple Music 與 Amazon Music", "e": "Engine's own streaming stays: SoundCloud on all models, Apple Music and Amazon Music on the second generation" },
           { "s": "WebDAV、NAS、OneDrive、Google Drive", "t": "WebDAV、NAS、OneDrive、Google Drive", "e": "WebDAV, NAS, OneDrive, Google Drive" },
           { "s": "离线曲库：放过的曲目断网也能放", "t": "離線曲庫：播過的曲目斷網也能播", "e": "Offline Library: played tracks without a network" },
           { "s": "音质可选 FLAC 或 320 kbps", "t": "音質可選 FLAC 或 320 kbps", "e": "FLAC or 320 kbps" },
@@ -476,7 +477,11 @@ window.ENGINEX_INTRO = {
         "items": [
           { "s": "直接使用 rekordbox 5、6、7 的 U 盘", "t": "直接使用 rekordbox 5、6、7 的隨身碟", "e": "rekordbox 5, 6 and 7 sticks as they are" },
           { "s": "通过 Pro DJ Link 连接 CDJ、XDJ-AZ 与电脑上的 rekordbox", "t": "透過 Pro DJ Link 連接 CDJ、XDJ-AZ 與電腦上的 rekordbox", "e": "Pro DJ Link with CDJs, XDJ-AZ and rekordbox on a computer" },
-          { "s": "导入 Traktor 写在 MP3 里的 Cue、Loop、网格与调性", "t": "匯入 Traktor 寫在 MP3 裡的 Cue、Loop、網格與調性", "e": "Cues, loops, grid and key that Traktor saved in MP3 files" },
+          {
+            "s": "导入 Traktor 写在 MP3 里的 Cue、Loop、网格与调性，以及 Serato 的 Hot Cue 和 Loop",
+            "t": "匯入 Traktor 寫在 MP3 裡的 Cue、Loop、網格與調性，以及 Serato 的 Hot Cue 和 Loop",
+            "e": "Cues, loops, grid and key that Traktor saved in MP3 files, hot cues and loops from Serato"
+          },
           { "s": "只读媒体：插入时询问、始终只读或始终正常", "t": "唯讀媒體：插入時詢問、始終唯讀或始終正常", "e": "Read-only media: ask, always or never" },
           { "s": "FAT32、exFAT、NTFS、Mac HFS+；APFS 只读（PRIME 4 G2 与 SYSTEM ONE 需先开启）", "t": "FAT32、exFAT、NTFS、Mac HFS+；APFS 唯讀（PRIME 4 G2 與 SYSTEM ONE 需先開啟）", "e": "FAT32, exFAT, NTFS, Mac HFS+; APFS read-only (a switch on PRIME 4 G2 and SYSTEM ONE)" },
           { "s": "曲目列表显示波形，点击波形即可试听", "t": "曲目清單顯示波形，點擊波形即可試聽", "e": "Waveforms in the track list, tap one to preview" },
@@ -551,7 +556,7 @@ window.ENGINEX_INTRO = {
       { "m": ["SYSTEM ONE"], "c": { "dvs": 2, "decks": 2, "linked": false, "stemseq": true, "stemsfx": "engine", "colorfx": true, "px": false, "outeq": "engine", "micfx": "engine" } },
       { "m": ["SC LIVE 2"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": true } },
       { "m": ["PRIME 2", "PRIME GO", "PRIME GO+"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": true, "outeq": true, "micfx": false } },
-      { "m": ["Mixstream Pro", "Mixstream Pro+", "Mixstream Pro Go"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": false, "outeq": true, "micfx": false } },
+      { "m": ["Mixstream Pro", "Mixstream Pro+", "Mixstream Pro Go"], "c": { "dvs": 0, "decks": 2, "linked": false, "stemseq": true, "stemsfx": true, "colorfx": true, "px": false, "outeq": true, "micfx": true } },
       { "m": ["SC5000", "SC5000M", "SC6000", "SC6000M"], "c": { "dvs": 0, "decks": "2+2", "linked": "full", "stemseq": false, "stemsfx": true, "colorfx": false, "px": false, "outeq": false, "micfx": false } }
     ],
     "words": {
@@ -568,51 +573,61 @@ window.ENGINEX_INTRO = {
     }
   },
   "news": {
-    "title": { "s": "{v} r8 至 r10 的新内容", "t": "{v} r8 至 r10 的新內容", "e": "New in {v} r8 to r10" },
+    "title": { "s": "{v} 的新内容", "t": "{v} 的新內容", "e": "New in {v}" },
     "items": [
       {
-        "s": "**CDJ-3000 与碟机联机**：CDJ 打开碟机里的 rekordbox U 盘时，分类和顺序与插在它自己的接口上一样；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
-        "t": "**CDJ-3000 與播放機連線**：CDJ 開啟播放機裡的 rekordbox 隨身碟時，分類和順序與插在它自己的連接埠上一樣；播放機上的串流歌曲會作為一張 SD 卡出現在 CDJ 上。",
-        "e": "**A CDJ-3000 beside your unit**: it opens the rekordbox stick in your unit the way it does in its own port, and finds your streaming songs on an SD card."
+        "s": "**Key Lock 每个速度都在调上**：打开 Key Lock 后歌曲不再偏低，高音旁边的杂音也小得多（`曲目声音` 为 `纯净`，默认）。",
+        "t": "**Key Lock 每個速度都在調上**：打開 Key Lock 後歌曲不再偏低，高音旁邊的雜音也小得多（`曲目聲音` 為 `純淨`，預設）。",
+        "e": "**Key Lock in tune at every tempo**: your songs are no longer a little flat with Key Lock on, and the false tones beside the high notes are far quieter (`Track Sound` on `Clean`, the default)."
       },
       {
-        "s": "**自动混音，所有机型**：在控制中心的 `连续播放` 旁边选择它，歌单的下一首就会对着拍子进歌。碰一下推子或转盘，就由你接管。",
-        "t": "**自動混音，所有機型**：在控制中心的 `連續播放` 旁邊選擇它，歌單的下一首就會對著拍子進歌。碰一下推桿或轉盤，就由你接管。",
-        "e": "**Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song of your list comes in on the beat. Touch a fader or the jog wheel, and the decks are yours."
+        "s": "**自动混音更像你自己在混**：你在空闲碟轨上备好的歌从你停的位置进，还可以用 EQ 来混（`自动混音方式`）。所有机型都有。",
+        "t": "**自動混音更像你自己在混**：你在空閒碟軌上備好的歌從你停的位置進，還可以用 EQ 來混（`自動混音方式`）。所有機型都有。",
+        "e": "**Auto Mix works more like you do**: the song you have ready comes in from where you left it, and it can mix with the EQ (`Auto Mix Style`). On every model."
       },
       {
-        "s": "**rekordbox 的星级和封面**：U 盘里歌曲的星级会显示在列表中，新歌的封面不再丢失。",
-        "t": "**rekordbox 的星級和封面**：隨身碟裡歌曲的星級會顯示在清單中，新歌的封面不再遺失。",
-        "e": "**Stars and covers**: the ratings of your rekordbox stick show in the list, and a new song keeps its cover."
+        "s": "**歌曲边下载边播放**：SoundCloud、网易云和你自己服务器上的歌曲，载入一两秒后就能播放，网络慢时也一样。",
+        "t": "**歌曲邊下載邊播放**：SoundCloud、網易雲和你自己伺服器上的歌曲，載入一兩秒後就能播放，網路慢時也一樣。",
+        "e": "**Songs play while they come in**: songs of SoundCloud, NetEase and your own server play a second or two after LOAD, on a slow line, too."
       },
       {
-        "s": "**SYSTEM ONE 与 SC LIVE 4：两台唱机**：第一台接 AUX，第二台接两个麦克风输入。",
-        "t": "**SYSTEM ONE 與 SC LIVE 4：兩台唱盤**：第一台接 AUX，第二台接兩個麥克風輸入。",
-        "e": "**Two turntables on SYSTEM ONE and SC LIVE 4**: the first one on AUX, the second one on the two microphone inputs."
+        "s": "**SYNC 可以跟随 CDJ-3000**：CDJ 是 MASTER 时，在碟机上按 SYNC，碟轨就跟上它的速度和拍子。",
+        "t": "**SYNC 可以跟隨 CDJ-3000**：CDJ 是 MASTER 時，在播放機上按 SYNC，碟軌就跟上它的速度和拍子。",
+        "e": "**SYNC follows a CDJ-3000**: when the CDJ is MASTER, press SYNC on your unit, and your deck takes its tempo and beat."
       }
     ],
     "before": {
-      "title": { "s": "{v}、r2 至 r7 的新内容", "t": "{v}、r2 至 r7 的新內容", "e": "New in {v} and r2 to r7" },
+      "title": { "s": "5.4.0.5（含 r2 至 r10）的新内容", "t": "5.4.0.5（含 r2 至 r10）的新內容", "e": "New in 5.4.0.5 with r2 to r10" },
       "items": [
+        {
+          "s": "**CDJ-3000 与碟机联机**：CDJ 打开碟机里的 rekordbox U 盘时，分类和顺序与插在它自己的接口上一样；碟机上的流媒体歌曲会作为一张 SD 卡出现在 CDJ 上。",
+          "t": "**CDJ-3000 與播放機連線**：CDJ 開啟播放機裡的 rekordbox 隨身碟時，分類和順序與插在它自己的連接埠上一樣；播放機上的串流歌曲會作為一張 SD 卡出現在 CDJ 上。",
+          "e": "**A CDJ-3000 beside your unit**: it opens the rekordbox stick in your unit the way it does in its own port, and finds your streaming songs on an SD card."
+        },
+        {
+          "s": "**自动混音，所有机型**：在控制中心的 `连续播放` 旁边选择它，下一首就会对着拍子进歌。碰一下通道推子或转盘，就由你接管。",
+          "t": "**自動混音，所有機型**：在控制中心的 `連續播放` 旁邊選擇它，下一首就會對著拍子進歌。碰一下聲道推桿或轉盤，就由你接管。",
+          "e": "**Auto Mix on every model**: choose it beside `Continue` in the Control Center, and the next song comes in on the beat. Touch a channel fader or the jog wheel, and the decks are yours."
+        },
+        {
+          "s": "**rekordbox 的星级和封面**：U 盘里歌曲的星级会显示在列表中，新歌的封面不再丢失。",
+          "t": "**rekordbox 的星級和封面**：隨身碟裡歌曲的星級會顯示在清單中，新歌的封面不再遺失。",
+          "e": "**Stars and covers**: the ratings of your rekordbox stick show in the list, and a new song keeps its cover."
+        },
+        {
+          "s": "**SYSTEM ONE 与 SC LIVE 4：两台唱机**：第一台接 AUX，第二台接两个麦克风输入。",
+          "t": "**SYSTEM ONE 與 SC LIVE 4：兩台唱盤**：第一台接 AUX，第二台接兩個麥克風輸入。",
+          "e": "**Two turntables on SYSTEM ONE and SC LIVE 4**: the first one on AUX, the second one on the two microphone inputs."
+        },
         {
           "s": "**唱机也能用 SLIP 和 Loop Roll**：松手后，歌曲就在它本来该到的位置，和没有唱片的碟轨一样。",
           "t": "**唱盤也能用 SLIP 和 Loop Roll**：放手後，歌曲就在它本來該到的位置，和沒有唱片的碟軌一樣。",
           "e": "**SLIP and loop rolls work with your turntables**: let go, and the song is where it would have been without them, as on a deck without a record."
         },
         {
-          "s": "**存储卡和 U 盘可以干净地拔出**：碟轨上有带 Stems 的歌曲时也能弹出；关机后 Windows 不再提示修复存储卡。",
-          "t": "**記憶卡和隨身碟可以乾淨地拔出**：碟軌上有帶 Stems 的歌曲時也能退出；關機後 Windows 不再提示修復記憶卡。",
-          "e": "**Cards and sticks come out cleanly**: Eject works while songs with Stems are on the decks, and after you turn the unit off, Windows no longer offers to repair the card."
-        },
-        {
           "s": "**网页控制台记得你的手机**：保持登录，可以用自己的 PIN 打开，还能把碟机的设置存成手机上的一个文件。",
           "t": "**網頁主控台記得你的手機**：保持登入，可以用自己的 PIN 開啟，還能把播放機的設定存成手機上的一個檔案。",
           "e": "**The Web Console remembers your phone**: it stays signed in, opens with a PIN of your own, and can save the unit's settings as a file on your phone."
-        },
-        {
-          "s": "**PRIME 4 G2 与 SYSTEM ONE：麦克风 Echo 跟拍**：按主导碟轨的 1/4、1/2、3/4 或 1 拍重复。",
-          "t": "**PRIME 4 G2 與 SYSTEM ONE：麥克風 Echo 跟拍**：按主導碟軌的 1/4、1/2、3/4 或 1 拍重複。",
-          "e": "**PRIME 4 G2 and SYSTEM ONE: the microphone's echo on the beat**: 1/4, 1/2, 3/4 or 1 beat of the deck that leads."
         },
         {
           "s": "**唱机变速，音调不变**：用时间码唱片控制碟轨时，Key Lock 现在也有效：推动唱机的变速推子，歌曲的音调保持不变。",
@@ -628,11 +643,6 @@ window.ENGINEX_INTRO = {
           "s": "**自定义打击垫模式**：每个打击垫都有自己的功能，例如 Cue、循环、Roll、跳拍或某个分轨，在手机上设置。",
           "t": "**自訂打擊墊模式**：每個打擊墊都有自己的功能，例如 Cue、循環、Roll、跳拍或某個分軌，在手機上設定。",
           "e": "**A pad mode of your own**: every pad gets its own job, a hot cue, a loop, a roll, a beat jump or a Stems part, set up on your phone."
-        },
-        {
-          "s": "**开机直接进入电脑模式**：在网页控制台打开 `开机进入电脑模式`，开机后直接进入官方的电脑模式，可以只用一次或始终如此，不必先等 DJ 软件启动。",
-          "t": "**開機直接進入電腦模式**：在網頁主控台開啟 `開機進入電腦模式`，開機後直接進入官方的電腦模式，可以只用一次或一律如此，不必先等 DJ 軟體啟動。",
-          "e": "**Straight into Computer Mode**: `Start in Computer Mode` in the Web Console takes the unit there when you switch it on, once or always, without waiting for the DJ software first."
         }
       ]
     },
@@ -712,11 +722,18 @@ window.ENGINEX_INTRO = {
         "t": "EngineX OS 免費、開源。如果你用得開心，歡迎支持它的開發。",
         "e": "EngineX OS is free and open source. If you enjoy using it, consider supporting its development."
       },
+      "star": {
+        "s": "不花钱也能帮忙：在 GitHub 点一颗 Star，其他 DJ 会更容易找到 EngineX。",
+        "t": "不花錢也能幫忙：在 GitHub 按一顆 Star，其他 DJ 會更容易找到 EngineX。",
+        "e": "Helping costs nothing, too: a star on GitHub makes it easier for other DJs to find EngineX."
+      },
       "panel": {
         "form": { "s": "Ko-fi 支持表单", "t": "Ko-fi 支持表單", "e": "Ko-fi form" },
         "wait": { "s": "正在打开 Ko-fi…", "t": "正在開啟 Ko-fi…", "e": "Opening Ko-fi…" },
         "fine": { "s": "银行卡或 PayPal，由 Ko-fi 处理。", "t": "信用卡或 PayPal，由 Ko-fi 處理。", "e": "Card or PayPal, handled by Ko-fi." },
         "page": { "s": "没有显示？打开 Ko-fi 页面", "t": "沒有顯示？開啟 Ko-fi 頁面", "e": "Nothing there? Open Ko-fi's page" },
+        "check": { "s": "Ko-fi 正在做安全检查，表单暂时不能显示在这里。Ko-fi 的页面会单独打开，这个页面不会关闭。", "t": "Ko-fi 正在進行安全檢查，表單暫時不能顯示在這裡。Ko-fi 的頁面會另外開啟，這個頁面不會關閉。", "e": "Ko-fi is running a security check right now, so its form can't be shown in here. Ko-fi's page opens separately, and this one stays open." },
+        "window": { "s": "打开 Ko-fi", "t": "開啟 Ko-fi", "e": "Open Ko-fi" },
         "wechat": { "s": "用微信扫一扫，金额由你决定。", "t": "用微信掃一掃，金額由你決定。", "e": "Scan it with WeChat. You choose the amount." },
         "binance": { "s": "用币安 App 扫一扫，或者转到这个 ID。", "t": "用幣安 App 掃一掃，或者轉到這個 ID。", "e": "Scan it with the Binance app, or send to this ID." },
         "binance_open": { "s": "打开币安", "t": "開啟幣安", "e": "Open Binance" },

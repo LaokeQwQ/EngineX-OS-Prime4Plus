@@ -65,8 +65,10 @@ type preparingAnalyzer interface {
 type libraryAnalyzeRequest struct {
 	// Path is a folder or file to analyze; for a playlist job it is any path on the drive that
 	// holds the playlist (the drive's mount point works).
-	Path  string `json:"path"`
-	Force bool   `json:"force"`
+	Path      string     `json:"path"`
+	Mount     mountParam `json:"mount,omitempty"`
+	mountRoot string
+	Force     bool `json:"force"`
 	// Playlist is the exact title (letter case ignored) of a playlist whose never-analyzed tracks
 	// are analyzed; PlaylistID is its Engine playlist id instead. A title is only ever a title, so a
 	// playlist named "128" is found by "128", and the id goes in PlaylistID. Send one of the two.
@@ -286,6 +288,17 @@ func (s *Server) handleLibraryAnalyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Path = strings.TrimSpace(req.Path)
+	if req.Mount.value != nil {
+		for _, d := range s.dropDrives() {
+			if pathWithin(d.Path, req.Path) && len(d.Path) > len(req.mountRoot) {
+				req.mountRoot = d.Path
+			}
+		}
+		if _, err := s.guardMount(r.Context(), req.mountRoot, req.Mount.value); err != nil {
+			refuseChangedDrive(w)
+			return
+		}
+	}
 	// A playlist of only blanks is a mistake: trimmed to "" it would read as no playlist and analyze the
 	// whole path as a folder. (An empty string is the same as leaving the field out.)
 	if req.Playlist != "" && strings.TrimSpace(req.Playlist) == "" {
@@ -417,6 +430,16 @@ func (s *Server) runLibraryAnalysis(j *libraryAnalyzeJob, req libraryAnalyzeRequ
 		return
 	}
 	defer closeLib()
+	// This job can spend time waiting for a slot before it even opens
+	// the library. Keep its original mount check for each track commit.
+	if req.Mount.value != nil {
+		var err error
+		jobCtx, err = s.guardMount(jobCtx, req.mountRoot, req.Mount.value)
+		if err != nil || !pathWithin(req.mountRoot, lib.Root()) {
+			m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "error", errDriveChanged.Error() })
+			return
+		}
+	}
 	// The analyzer is chosen once per job, from the one setting the deck and the console share.
 	// Engine keeps the analyzer EngineX has always used here; BeatGridX takes the grid and BPM
 	// from the single-pass import path and keeps the key, waveform and peaks.
@@ -593,6 +616,10 @@ tracks:
 				continue tracks
 			}
 			_, res, wasSkipped, analyzeErr := lib.CommitExisting(jobCtx, prepared, opts)
+			if errors.Is(analyzeErr, errDriveChanged) {
+				m.update(j, func(st *libraryAnalyzeStatus) { st.State, st.Error = "error", errDriveChanged.Error() })
+				return
+			}
 			if analyzeErr == nil {
 				result = res
 				skipped = wasSkipped

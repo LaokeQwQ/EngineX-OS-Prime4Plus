@@ -47,24 +47,24 @@ static void test_reverb_design_numbers(void) {
  * responses are the same sequence, and the difference of the two renders is only float rounding. Measured once on the build: the relative
  * difference over 0.05 .. 0.6 s is ~1 (a clearly different response); the unmodulated reference is below 1e-5. */
 static void test_reverb_modulation_present(void) {
-    const unsigned rate = 48000u, n = rate * 3u, T = (rate * 137u) / 100u;
+    const unsigned rate = 48000u, n = rate * 3u, T = (rate * 137u) / 100u, F = rate / 100u; /* F: the first impulse, behind the 2 ms in which the effect starts */
     struct cfx_t_ev ev[2];
     unsigned ne = 0;
     rs_events(ev, &ne, 0, CFX_P_COLOR, rs_code(200));
     rs_events(ev, &ne, 0, CFX_P_PARAM, rs_code(127));
     memset(rs_x, 0, sizeof rs_x);
-    rs_x[0][0] = 1.0f;
-    rs_x[1][0] = 0.7f;
+    rs_x[0][F] = 1.0f;
+    rs_x[1][F] = 0.7f;
     rs_run(CFX_REVERB, rate, 2u, rs_x[0], rs_x[1], rs_y[0], rs_y[1], n, ev, ne); /* one impulse */
-    rs_x[0][T] = 1.0f;
-    rs_x[1][T] = 0.7f;
+    rs_x[0][F + T] = 1.0f;
+    rs_x[1][F + T] = 0.7f;
     rs_run(CFX_REVERB, rate, 2u, rs_x[0], rs_x[1], rs_z[0], rs_z[1], n, ev, ne); /* the same impulse again at T */
     const unsigned from = rate / 20u, len = rate * 11u / 20u;
     for (unsigned ch = 0; ch < 2u; ++ch) {
         double num = 0.0, den = 0.0;
         for (unsigned i = from; i < from + len; ++i) {
-            double r1 = (double)rs_y[ch][i];
-            double r2 = (double)rs_z[ch][T + i] - (double)rs_y[ch][T + i];
+            double r1 = (double)rs_y[ch][F + i];
+            double r2 = (double)rs_z[ch][F + T + i] - (double)rs_y[ch][F + T + i];
             num += (r2 - r1) * (r2 - r1);
             den += r1 * r1;
         }
@@ -77,8 +77,10 @@ static void test_reverb_modulation_present(void) {
 
 /* fingerprints of the renders in cfx_rs_testkit.h (rs_gold_cases order), measured on aarch64 and armhf (equal); CFX_PRINT_GOLDEN=1 prints new ones */
 static const unsigned long long golden[RS_GOLDEN_N] = {
-    0xeb4d9ad4b9172087ull, 0x48c3acf5639921d6ull, 0x41c9af23f3c3b3c8ull, 0xc023dfb5c1d93d86ull, 0x8e8a518b8873d1f8ull, 0xc64f506d91eb0820ull,
-    0x4e9a4f5b683f3ea8ull, 0x3eb289536f2a7810ull, 0x63ef49bc190cb3ccull, 0xd945ed04dc5cf6b5ull, 0x1a85bc77345bcfd0ull, 0x2bf7aad1d7e50905ull, 0xd41169284a76c082ull, 0xfbda5cc8d1630ec2ull, 0x17c3bc2a55558c35ull};
+    0x28a35dd11f542895ull, 0x820b423ee73e0896ull, 0xa65016025e94003cull, 0x39eb18f3ac81024aull, 0x13b711e1d24bf4daull, 0x5367886babe47747ull,
+    0xde66fe51c107df2eull, 0xdfe29eb4082491e9ull, 0x54150cdbb0fac5fcull, 0x682eb813bd6a5c50ull, 0xf2ef9dac80db5085ull, 0x9e636df3e0806820ull,
+    0x767887d0ddc9e030ull, 0x85bccb2f9eaee52full, 0x5a31eb93c4ed8cf0ull,
+};
 
 static uint32_t wk_idle(const struct cfx_processor *p) { return ((const struct cfx_reverb *)p)->idle; }
 static uint32_t wk_filled(const struct cfx_processor *p) { return ((const struct cfx_reverb *)p)->fill == CFX_RS_FILLED; }

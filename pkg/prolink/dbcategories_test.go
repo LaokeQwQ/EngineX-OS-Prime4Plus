@@ -83,7 +83,7 @@ func askLibrary(t *testing.T, lib *rekordbox.Library) *cdjAsker {
 	return a
 }
 
-// A real CDJ-3000 was asked about a stick in its own port. Our unit says the same about the same songs: every category, what is below it,
+// The software of a CDJ-3000 (3.22) was asked about a stick in its own port. Our unit says the same about the same songs: every category, what is below it,
 // every order, every search, row by row.
 func TestOurListsAreThoseOfARealCDJ3000(t *testing.T) {
 	raw, err := os.ReadFile("testdata/cdj3000-answers.json")

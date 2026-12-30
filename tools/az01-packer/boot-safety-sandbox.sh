@@ -15,7 +15,7 @@ if [ "${1:-}" != --inner ]; then
     image=$(realpath "$1")
     export W=$(realpath -m "$2")
     [ ! -e "$W" ] || { echo 'Use a new work directory' >&2; exit 2; }
-    case $(basename "$image") in *-JP07-Update.img) export PRODUCT=JP07 ;; *-JC11-Update.img) export PRODUCT=JC11 ;; *) exit 2 ;; esac
+    case $(basename "$image") in *-JP07-Update.img|*-JP07-r??-Update.img) export PRODUCT=JP07 ;; *-JC11-Update.img|*-JC11-r??-Update.img) export PRODUCT=JC11 ;; *) exit 2 ;; esac
     mkdir -p "$W"
     python3 "$REPO/tools/az01-packer/az01_packer.py" unpack "$image" --output "$W/image" > "$W/unpack.json"
     # Deliberately block the real Engine before main(), after loading its normal
@@ -117,15 +117,16 @@ PY
     mkdir -p "$R/media/USB-Late"
     in_root /bin/mount -t "$REPORT_FS" /dev/sdy1 /media/USB-Late
     wait_for 10 bash -c 'compgen -G "$1/EngineX-boot-report-*.txt" >/dev/null' sh "$R/media/USB-Late"
-    python3 - "$R/media/USB-Test" > "$C/report-proof.json" <<'PY'
+    # The official base the image stands on, as the release gate reads it: the first three parts of our version.
+    python3 - "$R/media/USB-Test" "$(cut -d. -f1-3 "$R/etc/enginex/version.txt")" > "$C/report-proof.json" <<'PY'
 import json,pathlib,sys
 reports=list(pathlib.Path(sys.argv[1]).glob('EngineX-boot-report-*.txt'))
 assert reports
 for report in reports:
     body=report.read_bytes()
     assert b'test-secret' not in body and b'198.51.100.2' not in body
-    assert b'\nStock Engine: 5.3.0\n' in body
-print(json.dumps({'redacted':True,'stockEngine':'5.3.0','reports':len(reports)}))
+    assert f'\nStock Engine: {sys.argv[2]}\n'.encode() in body, body[:600]
+print(json.dumps({'redacted':True,'stockEngine':sys.argv[2],'reports':len(reports)}))
 PY
     cp "$R/media/USB-Test/"*.txt "$C/usb/"
     cp "$R/media/USB-Late/"*.txt "$C/late/"

@@ -79,11 +79,16 @@ func PerfModeIsUltra(mode string) bool {
 	return NormalizePerformanceMode(mode) == PerfModeUltra
 }
 
-// PerformanceModeFromSettingsFile reads performance_mode= directly from settings.conf
-// without requiring a Server instance. Falls back to checking legacy minimal-club-mode
+// PerformanceModeFromSettingsFile reads performance_mode= without taking the UI
+// lock. For settings.conf it uses the same effective source as loadUI, including
+// the guard's /run fallback when /data is full. Falls back to legacy minimal-club-mode
 // paused.json when no explicit performance_mode= line is present.
 func PerformanceModeFromSettingsFile(settingsPath string) string {
-	if raw, err := os.ReadFile(settingsPath); err == nil {
+	read := os.ReadFile
+	if filepath.Base(settingsPath) == "settings.conf" {
+		read = func(path string) ([]byte, error) { return readSettingsBytes(filepath.Dir(path)) }
+	}
+	if raw, err := read(settingsPath); err == nil {
 		for _, line := range strings.Split(string(raw), "\n") {
 			k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
 			if !ok {

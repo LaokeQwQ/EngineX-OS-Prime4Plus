@@ -56,6 +56,7 @@ answered = threading.Condition()
 probe_seen = [0.0]
 serial = [0]
 slow = {"ms": 0, "fail": 0}  # /agent/slow?ms=N&fail=0|1 (browse-storm.sh): every answer of a service this late, or none but an error
+other = {"file": ""}  # /agent/media?file=<path>: the media host sends this file instead, so Stems are made of another sound than Engine plays (#470)
 ROWS = int(os.environ.get("TIDAL_LIST_ROWS") or 0)  # further songs in the playlist, so that it loads page by page
 FIRST = 77650000
 
@@ -131,6 +132,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def media(self, name):
         time.sleep(float(os.environ.get("TIDAL_MEDIA_DELAY") or 0))  # a slow line: every answer of the media host comes this late
         data = {"plain.flac": flac, "plain.mp4": aac}.get(name, b"\0" * 4096)
+        if other["file"]:
+            with open(other["file"], "rb") as f:
+                data = f.read()
         start, end = 0, len(data) - 1
         m = re.match(r"bytes=(\d+)-(\d*)$", self.headers.get("Range", ""))
         if m:
@@ -166,6 +170,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer({})
         if path == "/agent/state":
             return self.answer({"up": time.time() - probe_seen[0] < 5})
+        if path == "/agent/media":
+            other["file"] = query.get("file", [""])[0]
+            return self.answer({})
         if path == "/agent/slow":
             slow.update({k: int(query.get(k, ["0"])[0]) for k in slow})
             return self.answer({})
@@ -223,10 +230,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             "urls": ["http://127.0.0.1:%d/media/%s?track=%d" % (port, name, number)]}
                 if encryption != "NONE":
                     manifest["keyId"] = "c2FuZGJveA=="
+                gain, peak = -7.0, 0.99
+                if number == 77640617 and "TIDAL_PLAIN_LUFS" in os.environ:
+                    gain = -18.0 - float(os.environ["TIDAL_PLAIN_LUFS"])
+                    peak = 10 ** (float(os.environ["TIDAL_PLAIN_PEAK_DB"]) / 20)
                 return self.answer({"trackId": number, "assetPresentation": "FULL", "audioMode": "STEREO", "audioQuality": "LOSSLESS",
                                     "manifestMimeType": "application/vnd.tidal.bts", "manifestHash": "x",
                                     "manifest": base64.b64encode(json.dumps(manifest).encode()).decode(), "albumReplayGain": -7.0,
-                                    "albumPeakAmplitude": 0.99, "trackReplayGain": -7.0, "trackPeakAmplitude": 0.99})
+                                    "albumPeakAmplitude": 0.99, "trackReplayGain": gain, "trackPeakAmplitude": peak})
         if re.fullmatch(r"/v1/(genres|moods|featured|rising)", path):
             return self.answer([])
         return self.answer(page(query, []))  # nothing in this category, as a valid empty page

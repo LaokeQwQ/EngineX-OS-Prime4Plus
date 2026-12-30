@@ -255,7 +255,7 @@ static void cfx_dub_echo_process(struct cfx_processor *p, const float *const *in
     struct cfx_tape_q *q = &e->q;
     const unsigned chans = p->channels;
     for (unsigned i = 0; i < frames; ++i) {
-        const float send = cfx_sm_step(&e->sm_send) * cfx_sm_step(&e->sm_in);
+        const float send = cfx_sm_step(&e->sm_send) * cfx_sm_step(&e->sm_in) * cfx_first_ms(p->tick + i, p->rate);
         const float ret = cfx_sm_step(&e->sm_ret);
         q->g = cfx_sm_step(&e->sm_fb);
         q->hold = cfx_sm_step(&e->sm_hold);

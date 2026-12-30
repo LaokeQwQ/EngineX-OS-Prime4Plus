@@ -8,6 +8,7 @@
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, engine.log, stream-sync.log, tidal.log.
 # The work directory keeps the unpacked rootfs images, the programs and the pack, so a second run starts at once; delete it when done.
 #   TIDAL_CASES='rows plain encrypted small marks loads elsewhere player'   cases to run (default: all, see tidal-stems-driver.py)
+#                         'delete' (Delete Stems of streamed songs, #545) runs only when it is named
 #                         'twins' runs only when it is named: it plugs in a second drive, CARD. So does 'soak': TIDAL_LOADS streamed
 #                         loads in a row, measured by ui-soak-trace.c, which TIDAL_TRACE=1 puts in (<board>/soak.tsv and qt.tsv)
 #                         'gain' too: Track Gain on Load of a streamed track, with TIDAL_SETTINGS='track_gain=-3'
@@ -45,6 +46,7 @@ board_spec() {
         JC11) echo 'gen1|fw-5.4.0/PRIME4|PRIME 4 Audio|8|2|1280x800' ;;
         NH08) echo 'gen1|fw-5.4.0/MIXSTREAMPRO|NH08|8|2|1280x800' ;;
         JP21) echo 'gen2|fw-5.4.0/SCLIVE4|JP21|8|2|1280x800' ;;
+        JP11S) echo 'gen2|fw-5.4.0-gen2/PRIMEGOPLUS|JP11|8|2|1280x800' ;; # PRIME GO+, the SC LIVE 4 family's program
         NH10) echo 'gen2|fw-5.4.0-gen2/MIXSTREAMPROGO|NH10|8|2|1280x800' ;;
         JC11S) echo 'gen2|fw-5.4.0-gen2/PRIME4PLUS|PRIME 4 Audio|8|2|1280x800' ;; # the name both PRIME 4 Engines look for; without it no deck loads
         JP24) echo 'az04|fw-5.4.0-gen2/PRIME4G2|JP24|8|8|1280x800' ;;
@@ -192,8 +194,10 @@ for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.
 mkdir -p "$R/mnt/ex" "$R/usr/local/bin" "$R/data/enginex/ui/packs" "$R/data/enginex/state" "$R/data/enginex/cache/engine" "$R/data/enginex/bundle/bin" \
     "$R/data/enginex/stream-save" "$R/data/enginex/Stream" "$R/media"
 mount -t tmpfs tmpfs "$R/media"; mkdir "$R/media/STICK"
+# A drive is a mount: the hook makes no library for a plain folder under /media.
+mount -t tmpfs tmpfs "$R/media/STICK"
 drives=(-extraDriveDir=/media/STICK)
-case " ${TIDAL_CASES:-} " in *" twins "*) mkdir "$R/media/CARD"; drives+=(-extraDriveDir=/media/CARD) ;; esac
+case " ${TIDAL_CASES:-} " in *" twins "*) mkdir "$R/media/CARD"; mount -t tmpfs tmpfs "$R/media/CARD"; drives+=(-extraDriveDir=/media/CARD) ;; esac
 cg=
 if [ -n "${TIDAL_STICK:-}" ]; then
     cp --sparse=always "$TIDAL_STICK" "$O/stick.img"

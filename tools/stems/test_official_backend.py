@@ -427,7 +427,7 @@ class OfficialExtractionTest(unittest.TestCase):
 
 
 class OfficialNativeBridgeRegressionTest(unittest.TestCase):
-    def _make_mock_official_child(self, path: Path, *, emit_midstream_zeros=True, non_zero_residual=True, pause_mid=0.0):
+    def _make_mock_official_child(self, path: Path, *, emit_midstream_zeros=True, non_zero_residual=True, pause_mid=0.0, done_header=b'done=true\n\n'):
         script = f'''#!{sys.executable}
 import os, struct, sys, time
 import numpy as np
@@ -488,7 +488,7 @@ while True:
         if {pause_mid!r} > 0 and blocks == 3:
             time.sleep({pause_mid!r})
     elif act == b"done":
-        out.write(b"done=true\\n\\n")
+        out.write({done_header!r})
         out.flush()
         break
 '''
@@ -566,6 +566,98 @@ while True:
             # Verify engine_aac.deck_planes with packed_stems=4 also preserves the 4th stem!
             dp4 = engine_aac.deck_planes(got.reshape(4, 2, -1), packed_stems=4)
             np.testing.assert_allclose(dp4[6:8], expected_melody, atol=1e-3)
+
+    def test_native_completion_markers_and_split_whole_song_writes(self):
+        class _PartialDst:
+            def __init__(self, limit):
+                self.limit = limit
+                self.buf = bytearray()
+                self.writes = 0
+
+            def write(self, data):
+                chunk = bytes(data[:self.limit])
+                self.buf.extend(chunk)
+                self.writes += 1
+                return len(chunk)
+
+            def flush(self):
+                pass
+
+        class _ZeroDst:
+            def write(self, data):
+                return 0
+
+            def flush(self):
+                pass
+
+        hdr_dst = _PartialDst(limit=3)
+        worker.header_write(hdr_dst, returnFrames=128, pcm=0)
+        self.assertEqual(bytes(hdr_dst.buf), b'returnFrames=128\npcm=0\n\n')
+        self.assertGreater(hdr_dst.writes, 1)
+        with self.assertRaises(BrokenPipeError):
+            worker.header_write(_ZeroDst(), returnFrames=0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            mock_bin = t / 'stems-processor'
+            self._make_mock_official_child(mock_bin, emit_midstream_zeros=False)
+            req, _ = self._build_session_input(n_blocks=3, block_size=128)
+            env = {'ENGINEX_STEMS_AAC': '0', 'ENGINEX_STEMS_PACKED_STEMS': '4'}
+            ref_out = io.BytesIO()
+            with mock.patch.dict(os.environ, env):
+                worker.serve_engine_native(str(mock_bin), worker.Input(io.BytesIO(req)), ref_out)
+            expected = ref_out.getvalue()
+
+            partial = _PartialDst(limit=19)
+            with mock.patch.dict(os.environ, env):
+                worker.serve_engine_native(str(mock_bin), worker.Input(io.BytesIO(req)), partial)
+            self.assertEqual(bytes(partial.buf), expected)
+            self.assertGreater(partial.writes, 20)
+
+            with self.assertRaises(BrokenPipeError):
+                with mock.patch.dict(os.environ, env):
+                    worker.serve_engine_native(str(mock_bin), worker.Input(io.BytesIO(req)), _ZeroDst())
+
+        failure_markers = (
+            b'done=failed\n\n',
+            b'done=0\n\n',
+            b'error=render failed\n\n',
+            b'preparing=failed\n\n',
+        )
+        success_markers = (b'done=1\n\n', b'done=1234\n\n')
+        for marker in failure_markers:
+            with self.subTest(end_header=marker):
+                with tempfile.TemporaryDirectory() as tmp:
+                    mock_bin = Path(tmp) / 'stems-processor'
+                    self._make_mock_official_child(mock_bin, emit_midstream_zeros=False, done_header=marker)
+                    req, _ = self._build_session_input(n_blocks=2, block_size=64)
+                    out = io.BytesIO()
+                    with self.assertRaises(ValueError):
+                        with mock.patch.dict(os.environ, env):
+                            worker.serve_engine_native(str(mock_bin), worker.Input(io.BytesIO(req)), out)
+                    self.assertNotIn(b'returnFrames=0\n\n', out.getvalue())
+
+        for marker in success_markers:
+            with self.subTest(end_header=marker):
+                with tempfile.TemporaryDirectory() as tmp:
+                    mock_bin = Path(tmp) / 'stems-processor'
+                    self._make_mock_official_child(mock_bin, emit_midstream_zeros=False, done_header=marker)
+                    req, x = self._build_session_input(n_blocks=2, block_size=64)
+                    out = io.BytesIO()
+                    with mock.patch.dict(os.environ, env):
+                        worker.serve_engine_native(str(mock_bin), worker.Input(io.BytesIO(req)), out)
+                    raw = out.getvalue()
+                    self.assertNotIn(b'done=', raw)
+                    self.assertTrue(raw.endswith(b'returnFrames=0\n\n'))
+                    src = io.BytesIO(raw)
+                    frames = 0
+                    while (header := _header_read(src)) is not None:
+                        if b'returnFrames' in header:
+                            count = int(header[b'returnFrames'])
+                            if count:
+                                src.read(count * 8 * 4)
+                                frames += count
+                    self.assertEqual(frames, x.shape[1])
 
     def test_aac2_ordering_and_packet_ahead_of_reply_invariant(self):
         class LookaheadFakeEncoder:

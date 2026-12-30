@@ -32,7 +32,7 @@
 | **官方遥测、Sentry 与冻结探针** | 每次触摸/按键写 `/data/.../analytics/posthog.db` 与 `events.db`；后台常驻 `crashpad_handler` 与 4 个 `J:I:Takingfreez` 探针线程 | `posthog.db` / `events.db` 在 SQLite 层直接重定向为 `":memory:"`（文件层兜底至 `/tmp` tmpfs）；`crashpad_handler` 派生在 `posix_spawn`/`execve` 层直接短路返回 `ENOENT`；瞬时 `J:*` 作业名与 `Freeze Checker` 保留继承的调度策略；专用 `sentry*`/`CrashHandler*` 线程避开 `CPU1/2`，使用 `SCHED_OTHER` + `nice 10` + best-effort I/O 7；`/etc/hosts` 与 `dnsmasq` 屏蔽遥测域名（保留 `ipv4.connman.inmusicbrands.com` 在线检测） |
 | **Engine 内部后台分析与封面解码线程** | `Analysis Queue`、`QQuickPixmapRea`、`FileInfoThread`、`Dropbox*`、`Beatport*` 与实时音频混跑，大图解码易打断 `CPU0` 音频中断 | 拦截 `pthread_setname_np`、`prctl`/`__prctl_time64(PR_SET_NAME)` 与调度/亲和性设置：专用后台分析、云服务及崩溃处理线程避开 `CPU1/2`，使用 `SCHED_OTHER` + `nice 10` + best-effort 最低 I/O 优先级 7；Qt 全局封面读取线程 `QQuickPixmapRea` 仅避开 `CPU1/2`，保留调用方的正常 nice/I/O 优先级；文件夹浏览器 USB 扫描线程 `FileInfoThread` 避开 `CPU1/2`，保持 `nice 10` 和原 I/O 优先级，为同盘播放保留余量 |
 | **文件系统与只读盘支持** | HFS+ 被错误改写为不存在的 `ufsd` 驱动导致挂载失败；只读盘挂载后被 `handleReadOnlyDeviceEjected` 自动弹出 | 解锁原生 `hfsplus` 驱动与未知文件系统支持位；禁止只读盘自动弹出；对只读 HFS+ Rekordbox 盘自动把 `/data/enginex/hfs-libraries/<卷 ID>` 绑定为可写 `Engine Library` 视图，退盘时自动 `MNT_DETACH` |
-| **Linux 内核与硬件实时调优** | CPU 最低频 126MHz（落入 408MHz 区间易发生 ALSA XRUN）；GPU 锁最高频发热；USB/SATA 启用自动休眠 | CPU `ondemand` 保底 **1.2 GHz**（`up_threshold=50`, `sampling_down_factor=10`，实测 ~72°C 不降频）；GPU `simple_ondemand` 低频让出热设计功耗；中断、中断线程与内核 `workqueue/cpumask` 按原厂摆放（5.3.0.5 起，#298）；USB/SATA/JMicron 禁用休眠 (`autosuspend=-1`)；千兆网卡协商 + Wi-Fi 禁用省电与漫游 |
+| **Linux 内核与硬件实时调优** | CPU 最低频 126MHz（落入 408MHz 区间易发生 ALSA XRUN）；GPU 锁最高频发热；USB/SATA 启用自动休眠 | 一代机 CPU `ondemand` 保底 **1.2 GHz**（`up_threshold=50`, `sampling_down_factor=10`，实测 ~72°C 不降频）；二代机插电时保持原厂的 `performance` 满频（5.4.0.6 起）；GPU `simple_ondemand` 低频让出热设计功耗；中断、中断线程与内核 `workqueue/cpumask` 按原厂摆放（5.3.0.5 起，#298）；USB/SATA/JMicron 禁用休眠 (`autosuspend=-1`)；千兆网卡协商 + Wi-Fi 禁用省电与漫游 |
 
 ---
 
@@ -168,7 +168,7 @@ Engine 打开外接存储后，任何外部进程写其 `m.db` / `hm.db` 都会�
     - 一键启动：`tools/stems/run-home-worker.sh`（macOS / Linux）与 `run-home-worker.ps1`（Windows，NVIDIA 显卡自动安装 CUDA 版 torch）。
 
 ### 3. Linux 系统服务与调优脚本 (`rootfs-overlay/`)
-- `usr/local/bin/enginex-perf-tune`：开机和每次 Engine 启动后执行，设置 CPU `ondemand` 与 `1.2GHz` 下限、GPU `simple_ondemand`、内核 `vm`/`fs`/网络缓冲参数、U 盘与 SD 预读、保留 `bfq` 调度器、关闭 USB/SATA 休眠 (`autosuspend=-1`, `link_power_management_policy=max_performance`)。中断、中断线程、Engine 线程与 `workqueue/cpumask` 从 5.3.0.5 起交还原厂（#298：重新绑核会让一台碟机载歌时另一台卡顿）。
+- `usr/local/bin/enginex-perf-tune`：开机和每次 Engine 启动后执行，设置一代机 CPU `ondemand` 与 `1.2GHz` 下限（二代机插电时保持原厂 `performance`）、GPU `simple_ondemand`、内核 `vm`/`fs`/网络缓冲参数、U 盘与 SD 预读、保留 `bfq` 调度器、关闭 USB/SATA 休眠 (`autosuspend=-1`, `link_power_management_policy=max_performance`)。中断、中断线程、Engine 线程与 `workqueue/cpumask` 从 5.3.0.5 起交还原厂（#298：重新绑核会让一台碟机载歌时另一台卡顿）。
 - `usr/local/bin/enginex-debloat`：开机/离线幂等补丁，开启千兆网口 (`az01-ethernet-speed 1000`)、禁用 `encrypt-fs.sh` 中的危险自动擦除 (`az01-update --erase-data`)、修正 `setup-usb-gadget.sh` 语法错误 (`shift1` $\rightarrow$ `shift 1`)、将 `journald` 设为 `volatile` (RAM 16M)、屏蔽 PostHog/Logstash 遥测域名、关闭 `wlan0` 省电模式、开启 `ntfs3` `force` 挂载。
 - `usr/lib/modprobe.d/brcmfmac.conf`：设置 `options brcmfmac roamoff=1 feature_disable=0x82000` 根治博通 Wi-Fi 漫游断流。
 

@@ -4,6 +4,7 @@
  *   - with the hook it is one tone at its full level, at every tempo, every sample rate, with a shifted key, in each of Engine's qualities;
  *   - it is the same sound at the same time: up to a few kHz, where the official curve is right, every sample that is given out is the official one, so two decks
  *     lie together as they did; and Engine finds the place it is told right, and corrects nothing;
+ *   - a tempo that is as good as none, up to 0.1 % faster, leaves the song as it is, in its key (#464);
  *   - the choice can be changed in the middle of a song, and nothing but the treble changes; `stock` is the official sound to the last bit. */
 #define _GNU_SOURCE
 #define ENGINE_UI_HOOK_TEST
@@ -186,6 +187,42 @@ static void both(const char *name, const struct deck *d, double tone_hz) {
     else assert(fabs(f - was) < 0.1 && fabs(level - was_level) < 0.001); // 1024 samples for 512: there is nothing between two samples
 }
 
+/* A tempo that is as good as none (#464): from the first hair above 0 on the official way is 3.4 cents flat and takes the song apart. Ours gives it out as it went in, that much faster.
+ * The song is a chord from a low tone to a very high one, and every sample is compared with the same chord, computed. */
+static double chord(double at, float rate) {
+    static const double tones[] = {210, 1000, 7000, 12000, 15000};
+    double v = 0;
+    for (unsigned t = 0; t < sizeof tones / sizeof *tones; t++) v += 0.1 * sin(2 * M_PI * tones[t] * at / rate);
+    return v;
+}
+/* How far x is from the chord at the most, when it comes as much later as fits best. */
+static double beside_chord(const float *x, int to, float rate, double tempo, double *later) {
+    double least = 9;
+    *later = 0;
+    for (double step = 0.05; step > 0.0004; step /= 10) {
+        const double from = step > 0.04 ? -8 : *later - step * 10, end = step > 0.04 ? 8 : *later + step * 10;
+        for (double by = from; by <= end; by += step) {
+            double worst = 0;
+            for (int i = (int)rate / 2; i < to && worst < least; i += step > 0.04 ? 7 : 3) worst = fmax(worst, fabs(x[i] - chord((i - by) * (1 + tempo / 100), rate)));
+            if (worst < least) least = worst, *later = by;
+        }
+    }
+    return least;
+}
+static void as_it_is(const char *name, int mode, float rate, double tempo) {
+    const struct deck d = {rate, tempo, 1, mode, 0, -1, NULL, 0};
+    double later, was_later;
+    for (int i = 0; i < SOUND; i++) song[0][i] = song[1][i] = (float)chord(i, rate);
+    song_on = 0;
+    const struct run a = play(&d, official);
+    song_on = 1;
+    const struct run b = play(&d, heard);
+    const double was = beside_chord(official[0], a.out, rate, tempo, &was_later), is = beside_chord(heard[0], b.out, rate, tempo, &later);
+    printf("%s, %s, %.0f Hz, %+.7f %%: the key is %.7f (official %.7f), beside the song by %.5f at the most (official %.5f), %.3f samples later, place %.2f off\n", name,
+        mode == PRO ? "Pro" : mode == EFFICIENT ? "Efficient" : "Mobile", rate, tempo, b.pitch, a.pitch, is, was, later, b.drift);
+    assert(fabs(b.pitch - (1 + tempo / 100)) < 4e-7 && a.pitch < 0.99905 && was > 0.1 && is < 0.003 && fabs(later) < 3 && !b.fixes && b.late < 72);
+}
+
 static void check(const char *path) {
     static const struct { uint32_t vtable, create; } known[] = {{0x2cb25e8, 0x1fb553c + 1}, {0x2d33ee8, 0x2023ddc + 1}, {0x2e73b50, 0x1db79a0}};
     const struct engine_build *b;
@@ -233,7 +270,7 @@ static void check(const char *path) {
     assert(!memcmp(heard[0], official[0], (size_t)r.out * sizeof(float)) && !memcmp(heard[1], official[1], (size_t)r.out * sizeof(float)) && r.late == 0);
 
     // Every tempo, every quality, a jump, a shifted key, every rate a song can have.
-    static const double tempos[] = {2, -6, 0.02, -0.02, 1.2825587, -2, 6, 8, -8, 16, -16, 50, -50, 0};
+    static const double tempos[] = {2, -6, 0.1, 0.2, -0.02, 1.2825587, -2, 6, 8, -8, 16, -16, 50, -50, 0};
     for (unsigned t = 0; t < sizeof tempos / sizeof *tempos; t++) both(b->name, &(struct deck){44100, tempos[t], 1, EFFICIENT, 0, -1, NULL, 0}, 15000);
     static const float rates[] = {22050, 32000, 48000, 88200, 96000, 192000};
     for (unsigned t = 0; t < sizeof rates / sizeof *rates; t++)
@@ -245,6 +282,12 @@ static void check(const char *path) {
         both(b->name, &(struct deck){44100, 2, 1.0594631f, mode, 0, -1, NULL, 0}, 12000);
         both(b->name, &(struct deck){44100, -6, 0.8908987f, mode, 0, -1, NULL, 0}, 15000);
     }
+
+    static const double nothing[] = {6e-6, 0.0004885, 0.02, 0.0976};
+    for (unsigned t = 0; t < sizeof nothing / sizeof *nothing; t++) as_it_is(b->name, EFFICIENT, 44100, nothing[t]);
+    as_it_is(b->name, EFFICIENT, 48000, 0.0004885);
+    as_it_is(b->name, PRO, 44100, 0.0004885);
+    as_it_is(b->name, MOBILE, 44100, 0.0004885);
 
     // The choice is changed in the middle of the song, or the memory comes there: the low tone goes on sample for sample, and the high one has its full level.
     for (int to = 0; to < 3; to++) {

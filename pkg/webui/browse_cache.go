@@ -229,10 +229,25 @@ func browseKey(provider, session, operation, id string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// get returns a private copy: enrichment, sorting and OmniSource's title prefix
-// must never mutate the cached value. Expired successes return immediately while
-// one independent, bounded refresh runs; cold callers share the same flight.
+// A decoded hit can borrow immutable cache slices. A freshly decoded page
+// already belongs to this request. Only get and browseTracks consume a read;
+// both hand callers private slices for enrichment, sorting and title changes.
+type browseRead struct {
+	browseData
+	shared bool
+}
+
 func (c *browseCache) get(ctx context.Context, key string, load func(context.Context) (browseData, error)) (browseData, error) {
+	r, err := c.read(ctx, key, load)
+	if r.shared {
+		return r.clone(), err
+	}
+	return r.browseData, err
+}
+
+// Expired successes return immediately while one independent, bounded
+// refresh runs; cold callers share the same flight.
+func (c *browseCache) read(ctx context.Context, key string, load func(context.Context) (browseData, error)) (browseRead, error) {
 	c.mu.Lock()
 	now := c.now()
 	e := c.entries[key]
@@ -240,13 +255,13 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 		epoch := c.epoch
 		if err := c.lookupDisk(ctx, key, now); err != nil {
 			c.mu.Unlock()
-			return browseData{}, err
+			return browseRead{}, err
 		}
 		if c.epoch != epoch {
 			// A settings change or reclaim detached the original request.
 			// Don't start another fetch with the old provider after that clear.
 			c.mu.Unlock()
-			return browseData{}, errBrowseBusy
+			return browseRead{}, errBrowseBusy
 		}
 		now, e = c.now(), c.entries[key]
 	}
@@ -254,7 +269,7 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 	// refresh a stale page. Already running shared flights are unaffected.
 	if err := ctx.Err(); err != nil {
 		c.mu.Unlock()
-		return browseData{}, err
+		return browseRead{}, err
 	}
 	if len(c.pending) > 0 {
 		c.scheduleDiskPreload(key, now)
@@ -265,7 +280,7 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 			data, cause := e.data, e.err
 			c.mu.Unlock()
 			v, _ := decodeBrowse(data)
-			return v, cause
+			return browseRead{browseData: v}, cause
 		}
 		if !e.partial && e.data != nil && now.Sub(e.at) < c.stale {
 			if (e.disk || now.Sub(e.at) >= c.ttl) && !now.Before(e.retry) {
@@ -274,30 +289,30 @@ func (c *browseCache) get(ctx context.Context, key string, load func(context.Con
 			view := e.view
 			c.mu.Unlock()
 			if view != nil {
-				return view.clone(), nil
+				return browseRead{browseData: *view, shared: true}, nil
 			}
 			return c.decodeHit(key, e)
 		}
 		if e.err != nil && now.Before(e.retry) {
 			err := e.err
 			c.mu.Unlock()
-			return browseData{}, err
+			return browseRead{}, err
 		}
 	}
 	f := c.start(key, load)
 	c.mu.Unlock()
 	if f == nil {
-		return browseData{}, errBrowseBusy
+		return browseRead{}, errBrowseBusy
 	}
 	select {
 	case <-ctx.Done():
-		return browseData{}, ctx.Err()
+		return browseRead{}, ctx.Err()
 	case <-f.done:
 		v, err := decodeBrowse(f.data)
 		if f.err != nil {
 			err = f.err
 		}
-		return v, err
+		return browseRead{browseData: v}, err
 	}
 }
 
@@ -463,8 +478,14 @@ func (c *browseCache) evictExpired() int {
 	c.pending, c.warm = nil, nil
 	now := c.now()
 	removed := 0
-	c.releaseViews()
+	c.releaseViewsBefore(time.Time{})
 	for k, e := range c.entries {
+		// A negative result has no snapshot timestamp or payload to reclaim.
+		// Forgetting it here would hammer an offline provider or re-fetch an
+		// over-limit playlist just when memory is tight.
+		if e.data == nil && now.Before(e.retry) {
+			continue
+		}
 		if now.Sub(e.at) > c.ttl {
 			c.forgetEntry(k)
 			removed++
@@ -608,25 +629,50 @@ func decodeBrowse(data []byte) (browseData, error) {
 	return v, err
 }
 
-// clone copies the slices that callers enrich or reorder. Strings are
-// immutable. Bound each nested artist slice so append cannot affect a neighbour.
-func (v browseData) clone() browseData {
-	out := browseData{Lists: slices.Clone(v.Lists), Tracks: slices.Clone(v.Tracks)}
+// One allocation for all nested artist lists. Limit each slice's capacity
+// so appending a credit cannot overwrite the next track's credits.
+func (v browseData) artistBuffer() []string {
 	n := 0
 	for i := range v.Tracks {
 		n += len(v.Tracks[i].Artists)
 	}
-	artists := make([]string, n)
+	return make([]string, n)
+}
+
+func copyBrowseArtists(dst, src []string) ([]string, []string) {
+	if src == nil {
+		return nil, dst
+	}
+	n := copy(dst, src)
+	return dst[:n:n], dst[n:]
+}
+
+func (v browseData) clone() browseData {
+	out := browseData{Lists: slices.Clone(v.Lists), Tracks: slices.Clone(v.Tracks)}
+	artists := v.artistBuffer()
 	for i := range out.Tracks {
-		src := out.Tracks[i].Artists
-		if src == nil {
-			continue
-		}
-		n := copy(artists, src)
-		out.Tracks[i].Artists = artists[:n:n]
-		artists = artists[n:]
+		out.Tracks[i].Artists, artists = copyBrowseArtists(artists, v.Tracks[i].Artists)
 	}
 	return out
+}
+
+// Project straight into the caller's final Track slice. On a hot playlist
+// avoid cloning an entire []browseTrack only to discard it after conversion.
+func (r browseRead) providerTracks() []providers.Track {
+	tracks := make([]providers.Track, len(r.Tracks))
+	var artists []string
+	if r.shared {
+		artists = r.artistBuffer()
+	}
+	for i := range r.Tracks {
+		t := &r.Tracks[i]
+		tracks[i] = t.Track
+		tracks[i].ThumbURL, tracks[i].Preview = t.Thumb, t.PreviewURL
+		if r.shared {
+			tracks[i].Artists, artists = copyBrowseArtists(artists, t.Artists)
+		}
+	}
+	return tracks
 }
 
 // Charge the actual slice capacities on this architecture. The serialized
@@ -645,37 +691,46 @@ func (v browseData) cost(encoded int) int {
 // Only a second visit spends space on a decoded view. It must fit in
 // unused cache bytes, and views together get at most 1/8 of the existing
 // budget. Disk snapshots are being refreshed and are not promoted.
-func (c *browseCache) decodeHit(key string, e *browseEntry) (browseData, error) {
+func (c *browseCache) decodeHit(key string, e *browseEntry) (browseRead, error) {
 	v, err := decodeBrowse(e.data)
 	if err != nil || e.disk || len(e.data) > browseMemoryBytes/8 {
-		return v, err
+		return browseRead{browseData: v}, err
 	}
 	n := v.cost(len(e.data))
 	c.mu.Lock()
 	maxBytes, _ := c.limits()
-	save := c.entries[key] == e && e.view == nil && n <= maxBytes-c.bytes && n <= maxBytes/8-c.viewBytes
+	// The first pages opened after boot must not monopolize the decoded
+	// budget forever. Under pressure, retire only views idle for a full TTL,
+	// and only if the new one could fit without evicting any raw metadata.
+	budget := min(maxBytes/8, maxBytes-(c.bytes-c.viewBytes))
+	save := c.entries[key] == e && e.view == nil && n <= budget
+	if save && n > budget-c.viewBytes {
+		c.releaseViewsBefore(c.now().Add(-c.ttl))
+		save = n <= budget-c.viewBytes
+	}
 	if save {
 		e.view, e.viewBytes = &v, n
 		c.viewBytes += n
 		c.bytes += n
 	}
 	c.mu.Unlock()
-	if save {
-		return v.clone(), nil
-	}
-	return v, nil
+	return browseRead{browseData: v, shared: save}, nil
 }
 
-// Call with mu held. Views are expendable before evicting a useful snapshot.
-func (c *browseCache) releaseViews() {
+// Call with mu held. A zero cutoff discards every view before reclaim or
+// eviction of any raw snapshot.
+func (c *browseCache) releaseViewsBefore(cutoff time.Time) {
 	if c.viewBytes == 0 {
 		return
 	}
 	for _, e := range c.entries {
+		if e.view == nil || (!cutoff.IsZero() && !e.used.Before(cutoff)) {
+			continue
+		}
+		c.bytes -= e.viewBytes
+		c.viewBytes -= e.viewBytes
 		e.view, e.viewBytes = nil, 0
 	}
-	c.bytes -= c.viewBytes
-	c.viewBytes = 0
 }
 
 func (c *browseCache) forgetEntry(key string) {
@@ -706,7 +761,7 @@ func (c *browseCache) insert(key string, e *browseEntry) {
 	c.entries[key] = e
 	c.bytes += len(e.data)
 	if c.bytes > maxBytes {
-		c.releaseViews()
+		c.releaseViewsBefore(time.Time{})
 	}
 	for c.bytes > maxBytes || len(c.entries) > maxEntries {
 		oldest := ""
@@ -998,7 +1053,7 @@ func (g *tidalGateway) browseTracks(ctx context.Context, provider, session strin
 		g.s.deezerOpened()
 	}
 	whose := cloudCacheSession(session, p)
-	data, err := g.browse.get(ctx, browseKey(provider, whose, "tracks", id), g.loadFor(session, whose, p, func(ctx context.Context) (browseData, error) {
+	page, err := g.browse.read(ctx, browseKey(provider, whose, "tracks", id), g.loadFor(session, whose, p, func(ctx context.Context) (browseData, error) {
 		tracks, err := p.Tracks(ctx, id)
 		if len(tracks) > maxPlaylistTracks {
 			return browseData{}, errBrowseTooLarge
@@ -1009,10 +1064,5 @@ func (g *tidalGateway) browseTracks(ctx context.Context, provider, session strin
 		}
 		return browseData{Tracks: out}, err
 	}))
-	tracks := make([]providers.Track, len(data.Tracks))
-	for i, t := range data.Tracks {
-		tracks[i] = t.Track
-		tracks[i].ThumbURL, tracks[i].Preview = t.Thumb, t.PreviewURL
-	}
-	return tracks, err
+	return page.providerTracks(), err
 }

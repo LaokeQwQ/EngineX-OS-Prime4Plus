@@ -370,6 +370,46 @@ static void test_cartridge_on_the_microphones(void) {
     tc_synth_close(&rec);
 }
 
+/* A second-generation Traktor record (#506) at twice its speed, and a coil that takes the treble from 1000 Hz on: put back as the decoder says, the deck goes as far as its
+ * record. As long as nobody says so it stays behind by a tenth: the tone is a sixth of what it was then, and its middle is not. */
+static void test_a_coil_takes_the_treble(void) {
+    enum { N = 256, ALL = 44100 * 3 };
+    static double raw[ALL * 2];
+    struct tc_synth rec;
+    assert(tc_synth_open(&rec, "traktor_mk2_a", 40.0));
+    double goes[3];
+    for (int way = 0; way < 3; way++) { /* no coil; a coil, and it is known; a coil, and nobody says so */
+        for (int i = 0; i < ALL; i++) tc_synth_sample(&rec, (10.0 + 2.0 * i / 44100.0) * 2500.0, &raw[i * 2], &raw[i * 2 + 1]);
+        tc_without_preamp(raw, ALL, 44100.0);
+        if (way) tc_through_coil(raw, ALL, 44100.0, 1000.0);
+        fresh_ring(&g_ring);
+        g_ring.active_mask = 2u;
+        g_ring.sounds = dvs_rt_sound_channels("RMZ2");
+        g_ring.pair[0] = 2u; g_ring.pair[1] = 1u; g_ring.pair[2] = g_ring.pair[3] = DVS_RT_PAIR_INVALID;
+        g_ring.mics = dvs_rt_mic_pair("RMZ2") + 1u;
+        g_ring.curve = 2u;
+        g_ring.dull = way == 1 ? 8u << 4 : 8u; /* Deck 2's bits; Deck 1's mean nothing to it */
+        g_ring.carrier[1] = 2500;
+        double went = 0.0;
+        uint32_t seen = __atomic_load_n(&g_ring.queue[1].w, __ATOMIC_RELAXED), n = 0;
+        for (int i = 0; i + N <= ALL; i += N) {
+            int32_t buf[N * 6];
+            memset(buf, 0, sizeof buf);
+            for (int k = 0; k < N; k++)
+                for (int c = 0; c < 2; c++) buf[k * 6 + c] = (int32_t)(2147483648.0 * 6.0 / 110.0 * 0.5 * raw[(i + k) * 2 + c]);
+            assert(dvs_rt_capture_tap_and_mute(&g_ring, buf, N, DVS_ALSA_FMT_S32_LE, 6u, 24u, 44100u));
+            for (const uint32_t w = __atomic_load_n(&g_ring.queue[1].w, __ATOMIC_RELAXED); seen != w; seen++)
+                if (i >= 44100) went += (double)g_ring.queue[1].v[seen & (DVS_MOTION_QUEUE - 1u)], n++;
+        }
+        goes[way] = went * 44100.0 / 2500.0 / n;
+        printf("  a Traktor MK2 from the cartridge at twice its speed, %s: the deck goes %.3f times as fast\n",
+               way == 0 ? "no coil" : way == 1 ? "a coil from 1000 Hz on" : "the same, and nobody says so", goes[way]);
+    }
+    fflush(stdout);
+    assert(fabs(goes[0] - 2.0) < 0.01 && fabs(goes[1] - 2.0) < 0.01 && goes[2] < 1.9);
+    tc_synth_close(&rec);
+}
+
 /* A loud record without a preamp was on the microphones, then one with a preamp or the deck was on AUX for a moment, or was off; now a quiet cartridge comes. The
  * curve starts anew: what it still held of the loud one was ten times as loud as this record, and the tracker took it for a movement of the hand. */
 static void test_curve_starts_anew(void) {
@@ -521,6 +561,7 @@ int main(void) {
     test_zero_leakage_jc11_and_jp21();
     test_system_one();
     test_cartridge_on_the_microphones();
+    test_a_coil_takes_the_treble();
     test_curve_starts_anew();
     test_concurrent_spsc_decode();
     printf("PASS: test_dvs_rt (board matrix, JC11/JP21 zero-leakage mute, concurrent SPSC decode)\n");

@@ -3,6 +3,7 @@ package deemixclient
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +14,18 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/testaudio"
+	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
+
+func TestPlayedSongRetriesATimeout(t *testing.T) {
+	ctx := providers.WithLinePatienceWhile(t.Context(), func() bool { return true })
+	for _, stalled := range []bool{true, false} {
+		var cut lineCut
+		if err := bodyErr(ctx, context.DeadlineExceeded, stalled); !errors.As(err, &cut) {
+			t.Errorf("stall %v gave up on the song: %v", stalled, err)
+		}
+	}
+}
 
 // TestSaveAbortsOnStalledBody verifies S24: a CDN that sends 200 OK headers and
 // then stalls mid-body must abort after mediaStallTimeout instead of hanging

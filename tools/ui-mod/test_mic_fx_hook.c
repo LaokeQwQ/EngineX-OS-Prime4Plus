@@ -1,6 +1,6 @@
 /* #493 / #511 in the hook: the Mic FX on the mixer's input buffers and the Output EQ on the master pairs.
  *   gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic_fx_hook.c -ldl -lpthread -lm -o /tmp/t && /tmp/t
- *   arm-linux-gnueabihf-gcc ... && ./t <5.4.0-sclive4 Engine>   (armhf also runs the installed site against the real Engine) */
+ *   arm-linux-gnueabihf-gcc ... && ./t <5.4.0-sclive4 Engine> <5.4.0 Engine>   (armhf also runs the installed sites against the real Engines) */
 #define ENGINE_UI_HOOK_TEST
 int hook_test_engine;
 #include "engine_ui_hook.c"
@@ -10,7 +10,11 @@ int hook_test_engine;
 #define N 225
 static float samples[0x52][N], heard[4][N];
 static int native_calls, aux_seen;
+static void *the_mixer; /* what mic_fx_process is handed; NULL: nothing is known about a second microphone */
 static float *stock_io[0x52];
+
+static int failed;
+#define CHECK(ok, what) do { int good_ = (ok); printf("%s: %s\n", good_ ? "ok" : "FAIL", what); failed += !good_; } while (0)
 
 static void native(void *mixer, void *buffers) {
     float **io = buffers;
@@ -50,7 +54,7 @@ static void run(float level1, float level2) {
     float **io = block(level1, level2), *saved[0x50];
     memcpy(saved, io, sizeof saved);
     int before = native_calls;
-    mic_fx_process(NULL, io);
+    mic_fx_process(the_mixer, io);
     assert(native_calls == before + 1 && !memcmp(saved, io, sizeof saved)); /* Engine runs once and gets its pointers back */
     for (unsigned j = 0; j < N; j++) assert(samples[0x2c][j] == level1 && samples[0x2e][j] == level2); /* the capture is only read */
 }
@@ -118,6 +122,30 @@ static void test_mic(void) {
     puts("Mic FX: Engine called once with its own pointers back, capture read-only, echo on the beat, AUX left alone, off = untouched: PASS");
 }
 
+/* #589: a Mixstream's mixer (and SC LIVE 2's) has no object for Mic 2 at +0x9c, though the buffers for it are there. Engine never
+ * reads them, so no effect may run for it: on the Mixstream Pro's processor that would be a second effect for nobody. */
+static void test_one_microphone(void) {
+    static char mixer[0x100];
+    void *object = mixer;
+    micfx_next = native;
+    cfx_render_rate = 48000;
+    aux_input_select = 0;
+    memset(mixer, 0, sizeof mixer);
+    the_mixer = mixer;
+    settings("mic_fx=reverb\nmic_fx_amount=100\n");
+    float second = 0;
+    for (int b = 0; b < 2 * 48000 / N; b++) run(0.3f, b < 48000 / N ? 0.5f : 0);
+    second = loudest(2);
+    CHECK(mfx[0].type == SC_MFX_REVERB && loudest(0) > 0.3f, "one microphone: Mic 1 has its reverb");
+    CHECK(mfx[1].type == SC_MFX_OFF && second == 0, "one microphone: no effect runs for a Mic 2 that Engine does not read");
+    memcpy(mixer + 0x9c, &object, sizeof object); /* a unit with two: SC LIVE 4 */
+    for (int b = 0; b < 48000 / N; b++) run(0, 0.5f);
+    CHECK(mfx[1].type == SC_MFX_REVERB && loudest(2) > 0.5f, "two microphones: Mic 2 has its reverb");
+    the_mixer = NULL;
+    settings("mic_fx=off\n");
+    for (int b = 0; b < 30 * 48000 / N; b++) run(0, 0);
+}
+
 static float master_in = 0.25f;
 static uint32_t fake_master(void *h, void *c, int ni, const float *const *in, int no, float *const *out, int frames) {
     (void)h; (void)c; (void)ni; (void)in;
@@ -153,9 +181,6 @@ static void test_eq(void) {
 }
 
 /* Review of the r3 hook changes: what the checks above do not see. Each prints its own result, so one run shows all of them. */
-static int failed;
-#define CHECK(ok, what) do { int good_ = (ok); printf("%s: %s\n", good_ ? "ok" : "FAIL", what); failed += !good_; } while (0)
-
 static float square_level, peak_seen;
 static unsigned square_at;
 static uint32_t square_master(void *h, void *c, int ni, const float *const *in, int no, float *const *out, int frames) {
@@ -332,7 +357,9 @@ static void test_aux_marker(void) {
 }
 
 #if defined(__arm__)
-static void test_site(const char *engine) { /* the real SC LIVE Engine's mixer site */
+struct site_case { const char *code; int aux, alone, next; };
+/* One of the two real 32-bit Engines: where its Mixer::process takes the microphones, and which units get the effect there (#589: the Mixstreams). */
+static void test_site(const char *engine, const char *profile, uint32_t site, const struct site_case *want, unsigned cases) {
     FILE *f = fopen(engine, "rb");
     assert(f && !fseek(f, 0, SEEK_END));
     long size = ftell(f);
@@ -342,35 +369,46 @@ static void test_site(const char *engine) { /* the real SC LIVE Engine's mixer s
     char *image = mmap(NULL, room, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     assert(image != MAP_FAILED && fread(image, 1, room, f) == room && !fclose(f));
     const struct engine_build *saved = build;
-    static struct engine_build sclive;
-    for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) if (!strcmp(engine_builds[i].name, "5.4.0-sclive4")) sclive = engine_builds[i];
-    build = &sclive;
-    assert(!memcmp(image + 0xd7334c, "\xf4\x42\x6d\xe1\xf8\x60\xcd\xe1", 8));
-    assert(!memcmp(image + 0xd733bc, "\xb0\x30\x96\xe5", 4) && !memcmp(image + 0xd73418, "\xb8\x30\x96\xe5", 4)); /* ldr r3,[r6,#0xb0] Mic 1, [r6,#0xb8] Mic 2 */
+    static struct engine_build copy;
+    for (unsigned i = 0; i < sizeof engine_builds / sizeof *engine_builds; i++) if (!strcmp(engine_builds[i].name, profile)) copy = engine_builds[i];
+    build = &copy;
+    assert(!memcmp(image + site, "\xf4\x42\x6d\xe1\xf8\x60\xcd\xe1", 8));
+    /* ldr r3,[r6,#0xb0] Mic 1, [r6,#0xb8] Mic 2: the same places in the function in both programs */
+    assert(!memcmp(image + site + 0x70, "\xb0\x30\x96\xe5", 4) && !memcmp(image + site + 0xcc, "\xb8\x30\x96\xe5", 4));
     char stock[8];
-    memcpy(stock, image + 0xd7334c, sizeof stock);
-    uintptr_t at = (uintptr_t)image + 0xd7334c;
+    memcpy(stock, image + site, sizeof stock);
+    uintptr_t at = (uintptr_t)image + site;
     /* aux: the AUX input feature already has the site; alone: the site is patched here */
-    const struct { const char *code; int aux, alone, next; } want[] = {{"JP20\n", 0, 1, 1}, {"JP21\n", 0, 1, 1}, {"JP21\n", 1, 0, 1}, {"JC11S\n", 0, 0, 0}, {"JP11S\n", 0, 0, 0}, {"NH08S\n", 0, 0, 0}};
-    for (unsigned i = 0; i < sizeof want / sizeof *want; i++) {
+    for (unsigned i = 0; i < cases; i++) {
         board(want[i].code);
         aux_ready = want[i].aux;
         aux_process_jump[1] = want[i].aux ? (uint32_t)(uintptr_t)sclive_aux_process : 0;
         prepare_mic_fx((uintptr_t)image, page);
-        assert(!!micfx_next == want[i].next);
+        if (!!micfx_next != want[i].next) { printf("FAIL: %s on %s: Mic FX %s\n", want[i].code, profile, micfx_next ? "installed" : "not installed"); fflush(stdout); assert(0); }
         const uint32_t jump[2] = {0xe51ff004, (uint32_t)(uintptr_t)mic_fx_process};
         assert(!memcmp((void *)at, want[i].alone ? (const void *)jump : stock, 8));
         assert(!mprotect((void *)(at - at % page), page, PROT_READ | PROT_WRITE));
         memcpy((void *)at, stock, sizeof stock);
         if (want[i].aux) assert(micfx_next == sclive_aux_process && aux_process_jump[1] == (uint32_t)(uintptr_t)mic_fx_process);
     }
-    image[0xd7334c] ^= 1; /* another Engine: never installed */
-    board("JP20\n");
+    image[site] ^= 1; /* another Engine: never installed */
+    board(want[0].code);
     aux_ready = 0;
     prepare_mic_fx((uintptr_t)image, page);
-    assert(!micfx_next && (unsigned char)image[0xd7334c] == ((unsigned char)stock[0] ^ 1));
+    assert(!micfx_next && (unsigned char)image[site] == ((unsigned char)stock[0] ^ 1));
     build = saved;
-    puts("Mic FX site: SC LIVE 2 and 4 only, in front of the AUX routing where that is on, refused on other code: PASS");
+    assert(!munmap(image, room));
+    printf("Mic FX site in %s: exactly the units that shall have it, refused on other code: PASS\n", profile);
+}
+static void test_sites(const char *sclive, const char *gen1) {
+    const struct site_case on_sclive[] = {{"JP20\n", 0, 1, 1}, {"JP21\n", 0, 1, 1}, {"JP21\n", 1, 0, 1}, {"NH08S\n", 0, 1, 1}, {"NH10\n", 0, 1, 1},
+                                          {"JC11S\n", 0, 0, 0}, {"JP11S\n", 0, 0, 0}, {"NH08\n", 0, 0, 0}, {"NH08SX\n", 0, 0, 0}};
+    test_site(sclive, "5.4.0-sclive4", 0xd7334cu, on_sclive, sizeof on_sclive / sizeof *on_sclive);
+    if (!gen1) { puts("no first-generation Engine given: the Mixstream Pro's site test skipped"); return; }
+    /* The first-generation program runs PRIME 4, PRIME 2, PRIME GO and the players too: none of them may get a byte changed. */
+    const struct site_case on_gen1[] = {{"NH08\n", 0, 1, 1}, {"JC11\n", 0, 0, 0}, {"JC16\n", 0, 0, 0}, {"JP11\n", 0, 0, 0}, {"JP07\n", 0, 0, 0},
+                                        {"JP13\n", 0, 0, 0}, {"NH08S\n", 0, 0, 0}, {"NH10\n", 0, 0, 0}, {"JP20\n", 0, 0, 0}, {"JP21\n", 0, 0, 0}, {"NH08X\n", 0, 0, 0}};
+    test_site(gen1, "5.4.0", 0xd6d9fcu, on_gen1, sizeof on_gen1 / sizeof *on_gen1);
 }
 #endif
 
@@ -378,6 +416,7 @@ int main(int argc, char **argv) {
     hook_test_engine = 1;
     test_mic();
     test_eq();
+    test_one_microphone();
     test_mic_input_return();
     test_eq_headroom();
     test_mic_rate_unsure();
@@ -385,7 +424,7 @@ int main(int argc, char **argv) {
     test_eq_runaway();
     test_aux_marker();
 #if defined(__arm__)
-    if (argc > 1) test_site(argv[1]);
+    if (argc > 1) test_sites(argv[1], argc > 2 ? argv[2] : NULL);
     else puts("no Engine given: site test skipped");
 #else
     (void)argc; (void)argv;

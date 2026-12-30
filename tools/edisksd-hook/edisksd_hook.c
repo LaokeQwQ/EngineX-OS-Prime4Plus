@@ -483,25 +483,31 @@ static int newer(const struct stat *a,const struct stat *b) {
     return a->st_mtim.tv_sec!=b->st_mtim.tv_sec?a->st_mtim.tv_sec>b->st_mtim.tv_sec:a->st_mtim.tv_nsec>b->st_mtim.tv_nsec;
 }
 static struct owned_view *find_view(const char *,const char *);
+static int kept_library(const char *root,char out[PATH_MAX]);
+#define FULL_MARK ".no-room" // beside a drive's generations: names the one made because the drive had no room (full drives, below)
 // The least recently used generation in the cache that may go: never one of the
 // stick being seeded (`identity`: its own previous generation holds the cues set
 // on the deck; prune_generations keeps two once its view is up), never one of a
-// stick whose view is up. Count whole generations only until we cover the
-// deficit. Continue comparing dates for the LRU, within the same seed budget.
+// stick whose view is up, and never the library kept for a full drive.
+// Count whole generations only until we cover the deficit. Continue comparing
+// dates for the LRU, within the same seed budget.
 static int oldest_generation(const char *cache,const char *identity,uint64_t *total,uint64_t deficit,
                              char id_out[NAME_MAX+1],char name_out[NAME_MAX+1],int64_t deadline) {
     DIR *d=opendir(cache);if(!d)return -1;
     struct stat best_st={0};struct dirent *e;*id_out=*name_out=0;
+    char root[PATH_MAX],kept[PATH_MAX];
     while((e=readdir(d))) {
         if(budget(deadline))break;
         if(e->d_name[0]=='.'||!strcmp(e->d_name,identity))continue;
         struct owned_view *live=find_view(NULL,e->d_name);if(live){free(live);continue;}
         int id=openat(dirfd(d),e->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(id<0)continue;
+        const char *keep=NULL;
+        if(!path_join(root,sizeof root,cache,e->d_name)&&!kept_library(root,kept))keep=strrchr(kept,'/')+1;
         DIR *g=fdopendir(id);if(!g){close(id);continue;}struct dirent *l;
         while((l=readdir(g))) {
             if(budget(deadline))break;
             struct stat st;char path[PATH_MAX];
-            if(!seeded_ok(l->d_name)||fstatat(id,l->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(st.st_mode))continue;
+            if(!seeded_ok(l->d_name)||(keep&&!strcmp(l->d_name,keep))||fstatat(id,l->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISDIR(st.st_mode))continue;
             if(snprintf(path,sizeof path,"%s/%s/%s",cache,e->d_name,l->d_name)>=(int)sizeof path)continue;
             if(total&&*total<deficit) {
                 int fd=openat(id,l->d_name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
@@ -538,7 +544,7 @@ static int have_room(const char *cache,const char *identity,uint64_t bytes,int64
         int fd=open(cache,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)break;
         int g=openat(fd,id,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
         if(g>=0&&budget(deadline)){close(g);close(fd);errno=ETIMEDOUT;return -1;}
-        if(g>=0){remove_tree(g,name);close(g);unlinkat(fd,id,AT_REMOVEDIR);note("reclaimed an unused HFS library of",id,0);}
+        if(g>=0){char root[PATH_MAX],gone[PATH_MAX];remove_tree(g,name);if(!path_join(root,sizeof root,cache,id)&&kept_library(root,gone))unlinkat(g,FULL_MARK,0);close(g);unlinkat(fd,id,AT_REMOVEDIR);note("reclaimed an unused HFS library of",id,0);}
         close(fd);if(g<0)break;
     }
     errno=ENOSPC;return -1;
@@ -1123,7 +1129,10 @@ static int kill_and_reap_bounded(pid_t pid,int pgrp,const char *what,const char 
     record_abandoned(pid,starttime);
     return 0;
 }
-static int run_with_remaining(char *const argv[],int64_t deadline,int64_t remaining_ms) {
+// rb-bridge's time budget and pre-mount state belong to this child only.
+// Keep its exit code local to the caller, including when the helper times out.
+static int run_with_remaining(char *const argv[],int64_t deadline,int64_t remaining_ms,int unseen,int *exit_code) {
+    if(exit_code)*exit_code=-1;
     if(budget(deadline))return -1;
     char rem_buf[32]="";
     if(remaining_ms>0)snprintf(rem_buf,sizeof rem_buf,"%lld",(long long)remaining_ms);
@@ -1132,13 +1141,19 @@ static int run_with_remaining(char *const argv[],int64_t deadline,int64_t remain
         setpgid(0,0);
         unsetenv("LD_PRELOAD");
         setenv("PATH","/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",1);
-        if(rem_buf[0])setenv("ENGINEX_HOOK_REMAINING_MS",rem_buf,1);
+        if(rem_buf[0]) {
+            if(setenv("ENGINEX_HOOK_REMAINING_MS",rem_buf,1))_exit(127);
+        } else unsetenv("ENGINEX_HOOK_REMAINING_MS");
+        if(unseen) {
+            if(setenv("ENGINEX_DRIVE_UNSEEN","1",1))_exit(127);
+        } else unsetenv("ENGINEX_DRIVE_UNSEEN");
         execv(argv[0],argv);
         _exit(127);
     }
     setpgid(pid,pid);
     for(;;){int status;pid_t r=waitpid(pid,&status,WNOHANG);
         if(r==pid){
+            if(exit_code&&WIFEXITED(status))*exit_code=WEXITSTATUS(status);
             if(WIFEXITED(status)&&!WEXITSTATUS(status))return 0;
             if(WIFEXITED(status)&&WEXITSTATUS(status)==124){errno=ETIMEDOUT;return -1;}
             errno=EIO;return -1;
@@ -1147,7 +1162,7 @@ static int run_with_remaining(char *const argv[],int64_t deadline,int64_t remain
         if(budget(deadline)){(void)kill_and_reap_bounded(pid,1,"helper process did not exit after SIGKILL, abandoning wait on",argv[0]);errno=ETIMEDOUT;return -1;}usleep(20000);
     }
 }
-static int run(char *const argv[],int64_t deadline) { return run_with_remaining(argv,deadline,0); }
+static int run(char *const argv[],int64_t deadline) { return run_with_remaining(argv,deadline,0,0,NULL); }
 #ifndef SYSTEMCTL_PATH
 #define SYSTEMCTL_PATH "/bin/systemctl"
 #endif
@@ -1727,6 +1742,61 @@ static int hfs_readonly(const char *target) {
 #define HFS_READONLY hfs_readonly
 #endif
 static int needs_view(const char *target){return HFS_READONLY(target)||fat_readonly(target);}
+// Full drives. A rekordbox drive on FAT32 or exFAT filled to its last megabytes has no room for the Engine Library that rb-bridge
+// makes, and Engine showed no song of it. It is used like a write-protected one: mounted read-only, its library a view from /data.
+// rb-bridge --room decides that before anything is written, and only for a drive without a library Engine can open (pkg/bridge/noroom.go).
+// FULL_MARK remembers that the generation is there for want of room: once the drive has some, that library moves onto it.
+static int from_unit;          // the drive being mounted is shown that way (under view_lock)
+static int unit_fd=-1;         // in the pre-mount child: where edisksd reads what it found out
+static int ran_out;            // the drive filled up while rb-bridge made its first library
+enum { ROOM_NONE=28, ROOM_MOVE=29, ROOM_OWN=30 }; // bridge.Room
+static int kept_library(const char *root,char out[PATH_MAX]) {
+    char p[PATH_MAX],name[25]="";struct stat st; // one without m.db is still being made and holds nothing of the DJ's: it does not count
+    if(path_join(p,sizeof p,root,FULL_MARK))return -1;
+    int fd=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return -1;
+    ssize_t n=read(fd,name,sizeof name-1);close(fd);name[n>0?n:0]=0;
+    return seeded_ok(name)&&!path_join(out,PATH_MAX,root,name)&&!path_join(p,sizeof p,out,"Database2/m.db")&&!lstat(p,&st)&&st.st_size>0?0:-1;
+}
+// Whether the unit keeps a library for any full drive: only then is a drive's name worked out for it, which reads from the drive.
+static int keeps_any(const char *cache) {
+    DIR *d=opendir(cache);if(!d)return 0;
+    struct dirent *e;int any=0;
+    while(!any&&(e=readdir(d))) {
+        char p[PATH_MAX];
+        any=e->d_name[0]!='.'&&snprintf(p,sizeof p,"%s/%s/" FULL_MARK,cache,e->d_name)<(int)sizeof p&&!access(p,F_OK);
+    }
+    closedir(d);return any;
+}
+static void mark_full(const char *identity,const char *name) {
+    char cache[PATH_MAX],root[PATH_MAX],p[PATH_MAX],tmp[PATH_MAX],have[PATH_MAX];
+    if(!seeded_ok(name)||lib_root(cache)||path_join(root,sizeof root,cache,identity)||path_join(p,sizeof p,root,FULL_MARK)||
+       path_join(tmp,sizeof tmp,root,FULL_MARK ".new"))return;
+    if(!kept_library(root,have)&&!strcmp(strrchr(have,'/')+1,name))return;
+    unlink(tmp);
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    int bad=fd<0||write(fd,name,strlen(name))!=(ssize_t)strlen(name)||fsync(fd);
+    if(fd>=0&&close(fd))bad=1;
+    if(bad||rename(tmp,p)){note("cannot note the library of a full drive in",root,errno);unlink(tmp);}
+}
+// What the pre-mount child tells edisksd, a line each: "!" the drive is shown from the unit; a generation's name.
+static void tell(const char *line) {
+    char b[64];int n=snprintf(b,sizeof b,"%s\n",line);
+    if(unit_fd>=0&&n>0&&write(unit_fd,b,(size_t)n)<0){} // best effort: without it the drive is shown as it is
+}
+static void hear(int fd) {
+    char b[256];ssize_t n=read(fd,b,sizeof b-1);b[n>0?n:0]=0;
+    for(char *save=NULL,*l=strtok_r(b,"\n",&save);l;l=strtok_r(NULL,"\n",&save)) {
+        if(!strcmp(l,"!"))from_unit=1;
+        else if(seeded_ok(l))snprintf(seeded_hint,sizeof seeded_hint,"%s",l);
+    }
+}
+// The mount itself read-only, or writable again; the volume stays as it is mounted.
+static int set_mount_ro(const char *target,int ro) {
+    struct statfs f;if(statfs(target,&f))return -1;
+    unsigned long fl=(unsigned long)f.f_flags,ms=MS_REMOUNT|MS_BIND|(fl&(MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_NOATIME|MS_NODIRATIME))|(ro?MS_RDONLY:0);
+    if(fl&ST_RELATIME)ms|=MS_RELATIME;
+    return mount(NULL,target,NULL,ms,NULL);
+}
 // The name a drive's library has in the cache. A FAT or exFAT volume has a 32-bit serial, and cards
 // come formatted from the factory with the same one, so the creation time of its PIONEER folder is
 // added: rekordbox makes that once. Its time within the quarter hour, because FAT keeps local time
@@ -2204,6 +2274,11 @@ static void hfs_restore_ro(struct libmnt_context *ctx,const struct hfs_ctx_backu
 // Its path goes to carry_from, its signature to carry_sig.
 static char carry_from[PATH_MAX];
 static uint64_t carry_sig;
+// The drive had no room and has some now (full_drive): it has no library, or one with nothing in it, and the generation takes its place.
+static int carry_empty;
+#ifndef FULL_SLACK
+#define FULL_SLACK (UINT64_C(8)<<20) // pkg/bridge firstReserve
+#endif
 // Whether generation gen, named for signature sig, holds something else now. Its files are hashed
 // only when their inode, size or time differ from when they were last found unchanged (a line per
 // generation under RUN_ROOT): about once per boot, as Engine writes to a generation only while the
@@ -2594,10 +2669,32 @@ static int after_mount_at(const char *mount_path,const char *label_target,const 
             if(fat&&err==ETIMEDOUT&&whole&&!slow_view_marker(mount_path,marker)){int fd=open(marker,O_WRONLY|O_CREAT|O_NOFOLLOW|O_CLOEXEC,0600);if(fd>=0)close(fd);}
             return 0;
         }
+        if(from_unit){mark_full(identity,seeded_as);tell(seeded_as);}
     }
     release_post(); // the visible tree is final; a bridge or guardian run below must not hold edisksd's monitor
     int done=0;
-    if(pioneer&&mode!=MOUNT_POST){const char *rb=RB_BRIDGE_PATH();int64_t left=deadline-now_ms();char *const a[]={(char *)rb,"--mount-path",(char *)mount_path,NULL};int bridge_rc=run_with_remaining(a,deadline,left>0?left:1);if(!bridge_rc)done=CONVERTED;else{int is_sd=(label_target&&strstr(label_target,"mmcblk"))||(src&&strstr(src,"mmcblk"));if(errno==ETIMEDOUT){done=TIMED_OUT;set_preparing_error(label_target,src,is_sd?"SD card conversion timed out":"USB conversion timed out");note("bridge timed out on",label_target,errno);if(mode!=MOUNT_PRE)start_import(label_target);}else{set_preparing_error(label_target,src,is_sd?"SD card conversion failed":"USB conversion failed");note("bridge failed on",label_target,errno);}}}
+    if(pioneer&&mode!=MOUNT_POST) {
+        int64_t left=deadline-now_ms();
+        char *const a[]={(char *)RB_BRIDGE_PATH(),"--mount-path",(char *)mount_path,NULL};
+        // Only a private or staged drive is unseen by Engine. Never undo an
+        // interrupted conversion or put away a library Engine may have open.
+        int exit_code;
+        if(!run_with_remaining(a,deadline,left>0?left:1,mode==MOUNT_PRE,&exit_code))done=CONVERTED;
+        else {
+            int err=errno;
+            int is_sd=(label_target&&strstr(label_target,"mmcblk"))||(src&&strstr(src,"mmcblk"));
+            if(mode==MOUNT_PRE)ran_out=err!=ETIMEDOUT&&exit_code==ROOM_NONE&&!hfs_ro;
+            if(err==ETIMEDOUT) {
+                done=TIMED_OUT;
+                set_preparing_error(label_target,src,is_sd?"SD card conversion timed out":"USB conversion timed out");
+                note("bridge timed out on",label_target,err);
+                if(mode!=MOUNT_PRE)start_import(label_target);
+            } else {
+                set_preparing_error(label_target,src,is_sd?"SD card conversion failed":"USB conversion failed");
+                note("bridge failed on",label_target,err);
+            }
+        }
+    }
     if(heal) {
 		char timeout[32];
 		int64_t left=deadline-now_ms();
@@ -2827,11 +2924,27 @@ static void restore_carry_previous_at(const char *mount_path,const char *label_t
 // Set around the pre-mount of a drive the DJ uses read-only (#466, #477): only a rekordbox drive has
 // something done before it is shown, nothing is healed on it, and an Engine DJ drive stays read-only.
 static int media_ro;
+static int full_drive(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window);
+static int convert_pre_vis(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window,int pioneer);
 static int run_pre_vis_at(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window) {
     // A library carry-over cut short is undone before a conversion could start a new library.
     if(hfs_rw_approved!=HFS_RW_NONE)restore_carry_previous_at(mount_path,label_target);
     int pioneer=has_export(mount_path);
     if(media_ro?!converts(mount_path):!pioneer&&!has_engine_db(mount_path))return 0;
+    int may=pioneer&&!media_ro&&unit_fd>=0; // from the unit only when edisksd hears of it
+    if(!may||!full_drive(mount_path,label_target,src,deadline,whole_window)) {
+        ran_out=0;
+        int code=convert_pre_vis(mount_path,label_target,src,deadline,whole_window,pioneer);
+        struct statfs f;
+        if(!may||!ran_out||statfs(mount_path,&f)||!is_fat(&f))return code;
+        note("the drive filled up while its library was made, it is shown from the unit:",label_target,0);
+    }
+    if(set_mount_ro(mount_path,1)){note("cannot show a full drive from the unit",label_target,errno);return 2;}
+    from_unit=1;tell("!");
+    if(seeded_ok(seeded_hint))tell(seeded_hint);
+    return convert_pre_vis(mount_path,label_target,src,deadline,whole_window,pioneer);
+}
+static int convert_pre_vis(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window,int pioneer) {
     char marker[PATH_MAX],cache_library[PATH_MAX];
     const char *import_state=mount_path;
     if(needs_view(mount_path)&&!library_cache_for_source(mount_path,src,cache_library))import_state=cache_library;
@@ -2863,14 +2976,14 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
     int up[2]={-1,-1};if(pipe2(up,O_CLOEXEC|O_NONBLOCK))up[0]=up[1]=-1;
     pid_t pid=fork();if(pid<0){close(up[0]);close(up[1]);return 0;}
     if(!pid) {
-        private_ns=1;seeded_as[0]=0;
+        private_ns=1;seeded_as[0]=0;unit_fd=up[1];
         if(private_mount(ctx,real,target))_exit(0);
         ahead_start(); // the conversion and the heal look into the same folders
         // A stick without a rekordbox export costs one look at its root directory:
         // no statvfs (a FAT32 free-space scan) and no library walk, both of which
         // the visible mount would repeat on a cold cache inside the same budget.
         int code=run_pre_vis_at(target,target,mnt_context_get_source(ctx),deadline,whole_window);
-        if(*seeded_as&&write(up[1],seeded_as,strlen(seeded_as))<0){} // best effort: without it the visible mount seeds again
+        if(*seeded_as)tell(seeded_as); // best effort: without it the visible mount seeds again
         umount2(target,UMOUNT_NOFOLLOW); // the namespace ending would also drop it
         _exit(code);
     }
@@ -2880,11 +2993,11 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
         int status;pid_t r=waitpid(pid,&status,WNOHANG);
         if(r==pid) {
             result=WIFEXITED(status)?WEXITSTATUS(status):0;
-            ssize_t n=read(up[0],seeded_hint,sizeof seeded_hint-1);seeded_hint[n>0?n:0]=0;
+            hear(up[0]);
             break;
         }
         if(r<0&&errno!=EINTR){result=0;break;}
-        if(now_ms()>=kill_at){(void)kill_and_reap_bounded(pid,0,"pre-mount worker did not exit after SIGKILL, abandoning wait on",target);drop_orphans();if(access(PREPARE_STATE_PATH,F_OK)==0){const char *tgt=mnt_context_get_target(ctx),*src=mnt_context_get_source(ctx);int is_sd=(tgt&&strstr(tgt,"mmcblk"))||(src&&strstr(src,"mmcblk"));set_preparing_error(tgt,src,is_sd?"SD card conversion timed out":"USB conversion timed out");}result=4;break;}
+        if(now_ms()>=kill_at){hear(up[0]);if(!from_unit)seeded_hint[0]=0;(void)kill_and_reap_bounded(pid,0,"pre-mount worker did not exit after SIGKILL, abandoning wait on",target);drop_orphans();if(access(PREPARE_STATE_PATH,F_OK)==0){const char *tgt=mnt_context_get_target(ctx),*src=mnt_context_get_source(ctx);int is_sd=(tgt&&strstr(tgt,"mmcblk"))||(src&&strstr(src,"mmcblk"));set_preparing_error(tgt,src,is_sd?"SD card conversion timed out":"USB conversion timed out");}result=4;break;}
         usleep(20000);
     }
     close(up[0]);return result;
@@ -2893,6 +3006,7 @@ static int premount(struct libmnt_context *ctx,int (*real)(struct libmnt_context
 #ifndef CARRY_SLACK
 #define CARRY_SLACK (UINT64_C(16)<<20)
 #endif
+static uint64_t carry_slack(void){return carry_empty?FULL_SLACK:CARRY_SLACK;}
 #define CARRY_STAGE ".enginex-carry-"
 #define CARRY_PREVIOUS ".enginex-carry-previous"
 // A stage left by an attempt killed at its deadline (or by a power cut) goes first.
@@ -2938,7 +3052,7 @@ static int carry_artwork(int lib,const char *from,int64_t deadline) {
         if(e->d_name[0]=='.')continue;
         if(fstatat(src,e->d_name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode)||same_size(dst,e->d_name,st.st_size))continue;
         struct statvfs v;
-        if(fstatvfs(dst,&v)||(uint64_t)v.f_bavail*(uint64_t)v.f_frsize<(uint64_t)st.st_size+CARRY_SLACK){errno=ENOSPC;rc=-1;break;}
+        if(fstatvfs(dst,&v)||(uint64_t)v.f_bavail*(uint64_t)v.f_frsize<(uint64_t)st.st_size+carry_slack()){errno=ENOSPC;rc=-1;break;}
         int in=openat(src,e->d_name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
         int out=in<0?-1:openat(dst,".enginex-carry.tmp",O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
         rc=out<0?-1:mirror_copy(in,out,deadline);
@@ -2972,11 +3086,19 @@ static void settle_generation(const char *from) {
 // them once the copy is in place (Engine DJ Desktop keeps the audio in there, review D). Covers the
 // stick lacks are copied, then its Database2 goes aside, the copy is renamed in, and the old one
 // goes: the copy holds all of it, as it started as a copy of it and only Engine wrote to it since.
+// After a rename: the folder's own entry, too. FAT writes a renamed folder's entry with its place on the drive left out until the
+// folder itself is written, and a sync of the parent does not do that: after a power cut "Engine Library" could not be opened.
+static int carry_renamed(int dir){return carry_empty?syncfs(dir):fsync(dir);}
+static int carry_copy(int src,int dst,int64_t deadline) {
+    if(!carry_empty)return copy_tree(src,dst,deadline,0,NULL)||fsync(dst)?-1:0;
+    sync_once=1;int rc=copy_tree(src,dst,deadline,0,NULL);sync_once=0; // one sync: a sync per cover takes longer than the mount has
+    return rc||syncfs(dst)?-1:0;
+}
 static int carry_database(int root,const char *mount_path,const char *label_target,const char *from,int64_t deadline) {
     char stage[PATH_MAX]="",native[PATH_MAX],gdb[PATH_MAX];const char *why="cannot read the stick's library";
     uint64_t stick=0,bytes=0;int lib=-1,src=-1,dst=-1,meta=-1,rc=-1,settle=0;struct statvfs v;
     if(path_join(native,sizeof native,mount_path,"Engine Library")||library_signature(native,&stick,deadline))goto done;
-    if(stick!=carry_sig) {
+    if(!carry_empty&&stick!=carry_sig) {
         note("stick's library changed since the deck copied it, library on /data left there for",label_target,0);
         rc=0;settle=1;goto done;
     }
@@ -2985,11 +3107,11 @@ static int carry_database(int root,const char *mount_path,const char *label_targ
        copy_tree(src,-1,deadline,0,&bytes))goto done;
     drop_stages(root);
     if(fstatvfs(root,&v)){why="cannot read the stick's free space";goto done;}
-    if((uint64_t)v.f_bavail*(uint64_t)v.f_frsize<bytes+CARRY_SLACK){errno=ENOSPC;why="no room on the stick";goto done;}
+    if((uint64_t)v.f_bavail*(uint64_t)v.f_frsize<bytes+carry_slack()){errno=ENOSPC;why="no room on the stick";goto done;}
     why="cannot copy the library onto the stick";
     if(path_join(stage,sizeof stage,mount_path,CARRY_STAGE "XXXXXX")||!mkdtemp(stage)){stage[0]=0;goto done;}
     if((dst=open(stage,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||mkdirat(dst,"Database2",0700)||
-       (meta=openat(dst,"Database2",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||copy_tree(src,meta,deadline,0,NULL)||fsync(dst))goto done;
+       (meta=openat(dst,"Database2",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||carry_copy(src,meta,deadline)||fsync(dst))goto done;
     char *const check[]={(char *)GUARDIAN_PATH,"--check-copy",stage,NULL};
     why="copy refused by engine-guardian --check-copy";
     if(run(check,deadline))goto done;
@@ -3001,14 +3123,15 @@ static int carry_database(int root,const char *mount_path,const char *label_targ
         note("covers left out of the library carry-over to",label_target,errno);
     }
     why="cannot rename the copy to Database2";
-    if(renameat2(lib,"Database2",lib,CARRY_PREVIOUS,RENAME_NOREPLACE))goto done;
+    if(renameat2(lib,"Database2",lib,CARRY_PREVIOUS,RENAME_NOREPLACE)&&!(carry_empty&&errno==ENOENT))goto done;
+    if(carry_empty)syncfs(lib);
     if(renameat2(dst,"Database2",lib,"Database2",RENAME_NOREPLACE)) {
         int saved=errno;
         if(renameat2(lib,CARRY_PREVIOUS,lib,"Database2",RENAME_NOREPLACE))note("cannot put the stick's own Database2 back from " CARRY_PREVIOUS " on",label_target,errno);
         errno=saved;goto done;
     }
     why="cannot sync the stick's Engine Library";
-    if(fsync(lib))goto done;
+    if(carry_renamed(lib))goto done;
     remove_tree(lib,CARRY_PREVIOUS);fsync(lib);
     rc=0;settle=1;note("library Engine kept on /data while the stick was read-only carried over to",label_target,0);
  done: {
@@ -3037,7 +3160,7 @@ static int carry_library(const char *mount_path,const char *label_target,const c
     if(root<0){note("library carry-over: cannot open",label_target,errno);return -1;}
     restore_carry_previous(root,label_target);
     if(!fstatat(root,"Engine Library",&st,AT_SYMLINK_NOFOLLOW)) {
-        if(carry_sig){rc=carry_database(root,mount_path,label_target,from,deadline);int saved=errno;close(root);errno=saved;return rc;}
+        if(carry_sig||carry_empty){rc=carry_database(root,mount_path,label_target,from,deadline);int saved=errno;close(root);errno=saved;return rc;}
         close(root);note("stick has an Engine Library of its own, library on /data left there for",label_target,0);return 0;
     }
     if(errno!=ENOENT){why="cannot look for Engine Library";goto done;}
@@ -3049,15 +3172,15 @@ static int carry_library(const char *mount_path,const char *label_target,const c
     if((src=open(from,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||copy_tree(src,-1,deadline,0,&bytes))goto done;
     struct statvfs v;
     if(fstatvfs(root,&v)){why="cannot read the stick's free space";goto done;}
-    if((uint64_t)v.f_bavail*(uint64_t)v.f_frsize<bytes+CARRY_SLACK){errno=ENOSPC;why="no room on the stick";goto done;}
+    if((uint64_t)v.f_bavail*(uint64_t)v.f_frsize<bytes+carry_slack()){errno=ENOSPC;why="no room on the stick";goto done;}
     why="cannot copy the library onto the stick";
     if(path_join(stage,sizeof stage,mount_path,CARRY_STAGE "XXXXXX")||!mkdtemp(stage)){stage[0]=0;goto done;}
-    if((dst=open(stage,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||copy_tree(src,dst,deadline,0,NULL)||fsync(dst))goto done;
+    if((dst=open(stage,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0||carry_copy(src,dst,deadline))goto done;
     char *const check[]={(char *)GUARDIAN_PATH,"--check-copy",stage,NULL};
     why="copy refused by engine-guardian --check-copy";
     if(run(check,deadline))goto done;
     why="cannot rename the copy to Engine Library";
-    if(renameat2(root,strrchr(stage,'/')+1,root,"Engine Library",RENAME_NOREPLACE)||fsync(root))goto done;
+    if(renameat2(root,strrchr(stage,'/')+1,root,"Engine Library",RENAME_NOREPLACE)||carry_renamed(root))goto done;
     stage[0]=0;rc=0;note("library Engine built on /data carried over to",label_target,0);
  done: {
         int saved=errno;
@@ -3067,6 +3190,60 @@ static int carry_library(const char *mount_path,const char *label_target,const c
         if(src>=0)close(src);
         close(root);errno=saved;return rc;
     }
+}
+// Whether the drive has that little free that it is worth asking rb-bridge: always more than what it takes for a first library.
+static int low_on_room(const char *mount_path) {
+    struct statvfs v;if(statvfs(mount_path,&v))return 0;
+    uint64_t bytes=2*FULL_SLACK+16*(uint64_t)v.f_bsize;
+    const char *files[]={"PIONEER/rekordbox/export.pdb",".PIONEER/rekordbox/export.pdb","PIONEER/rekordbox/exportLibrary.db",".PIONEER/rekordbox/exportLibrary.db",
+                         "PIONEER/rekordbox/exportOneLibrary.db",".PIONEER/rekordbox/exportOneLibrary.db"};
+    for(unsigned i=0;i<sizeof files/sizeof *files;i++) {
+        char p[PATH_MAX];struct stat st;
+        if(!path_join(p,sizeof p,mount_path,files[i])&&!lstat(p,&st))bytes+=4*(uint64_t)st.st_size;
+    }
+    return (uint64_t)v.f_bavail*(uint64_t)v.f_frsize<bytes;
+}
+// Whether the writable rekordbox drive at mount_path, in the pre-mount's own namespace, is shown from the unit this time.
+static int full_drive(const char *mount_path,const char *label_target,const char *src,int64_t deadline,int whole_window) {
+    struct statfs f;struct stat st;char identity[80],cache[PATH_MAX],root[PATH_MAX],gen[PATH_MAX]="",p[PATH_MAX],marker[PATH_MAX];
+    if(statfs(mount_path,&f)||!is_fat(&f)||(f.f_flags&ST_RDONLY))return 0;
+    int kept=!lib_root(cache)&&keeps_any(cache)&&!view_identity(mount_path,src,identity)&&!path_join(root,sizeof root,cache,identity)&&!kept_library(root,gen);
+    if(!kept) {
+        // Every other insert ends here: rb-bridge's library is on the drive and Engine has opened it (hm.db), or there is room for one.
+        const char *lib[]={".rb-bridge-snapshot","m.db","hm.db"};unsigned n=0;
+        while(n<3&&snprintf(p,sizeof p,"%s/Engine Library/Database2/%s",mount_path,lib[n])<(int)sizeof p&&!lstat(p,&st)&&st.st_size>0)n++;
+        if(n==3||!low_on_room(mount_path))return 0;
+    } else restore_carry_previous_at(mount_path,label_target);
+    char *const ask[]={(char *)RB_BRIDGE_PATH(),"--room",(char *)mount_path,kept?"--kept":NULL,gen,NULL};
+    int answer;
+    run_with_remaining(ask,deadline,0,0,&answer);
+    if(answer==ROOM_MOVE&&(carry_marker(gen,marker)||access(marker,F_OK))) {
+        carry_sig=0;carry_empty=1;
+        int rc=carry_library(mount_path,label_target,gen,deadline),err=errno;carry_empty=0;
+        if(!rc){settle_generation(gen);if(!path_join(p,sizeof p,root,FULL_MARK))unlink(p);return 0;}
+        if(err==ETIMEDOUT&&whole_window&&!carry_marker(gen,marker)){int fd=open(marker,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);if(fd>=0)close(fd);}
+    }
+    if(answer==ROOM_OWN&&!path_join(p,sizeof p,mount_path,"Engine Library")) {
+        // It got a library elsewhere, which is never overwritten. The cues of the one on the unit go into rekordbox's files instead:
+        // laid over the drive's own here, where nobody else sees it, that library is written back like any other.
+        int64_t left=deadline-now_ms();
+        char *const cues[]={(char *)RB_BRIDGE_PATH(),"--mount-path",(char *)mount_path,"--cues-from-unit",NULL};
+        if(bind_checked(gen,p,MS_BIND)){note("cannot open the library kept for",label_target,errno);return 0;}
+        // The kept library is bound over the native one only in this private mount.
+        int rc=run_with_remaining(cues,now_ms()+left/2,left>2?left/2:1,1,NULL),err=errno;
+        if(umount2(p,UMOUNT_NOFOLLOW)&&umount2(p,UMOUNT_NOFOLLOW|MNT_DETACH))note("cannot close the library kept for",label_target,errno);
+        if(rc)note("the cues of the library kept on the unit wait for the next insert of",label_target,err);
+        else {
+            note("the drive has a library made elsewhere, the cues of the one kept on the unit are in rekordbox's files:",label_target,0);
+            settle_generation(gen);if(!path_join(p,sizeof p,root,FULL_MARK))unlink(p);
+        }
+        return 0;
+    }
+    if(answer!=ROOM_NONE&&answer!=ROOM_MOVE)return 0;
+    if(kept)snprintf(seeded_hint,sizeof seeded_hint,"%s",strrchr(gen,'/')+1);
+    note(answer==ROOM_MOVE?"the unit's library is not on the drive yet, which is shown with it, read-only:":
+         "no room for a library on the drive, it is shown read-only with its library on the unit:",label_target,0);
+    return 1;
 }
 // carry_library in a private rw mount before any other: 0 when the stick may be mounted rw, -1
 // when it stays read-only with its library in /data. Out of time, the library is remembered as too
@@ -3927,7 +4104,7 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
     else pending_target[0]=0;
     pthread_mutex_lock(&view_lock);
     reap_abandoned();
-    seeded_hint[0]=0;carry_from[0]=0;
+    seeded_hint[0]=0;carry_from[0]=0;from_unit=0;
     in_hook=1;
     struct hfs_ctx_backup hfs_bk={0};
     int whole_window=now_ms()-start<LOCK_WAIT_SLACK_MS;
@@ -4025,9 +4202,24 @@ static int hooked_mount(struct libmnt_context *ctx,int (*real)(struct libmnt_con
         rc=real(ctx);saved=errno;
     }
     hfs_rw_approved=HFS_RW_NONE;
-    if(!rc&&mnt_context_get_status(ctx)==1){clear_eject(EJECTED,mnt_context_get_target(ctx));clear_eject(EJECTING,mnt_context_get_target(ctx));after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);if(pre==4)start_import(mnt_context_get_target(ctx));errno=saved;}
+    if(!rc&&mnt_context_get_status(ctx)==1){
+        const char *t=mnt_context_get_target(ctx);
+        clear_eject(EJECTED,t);clear_eject(EJECTING,t);
+        if(from_unit&&set_mount_ro(t,1)){note("cannot show a full drive from the unit",t,errno);from_unit=0;}
+        after_mount(ctx,pre?MOUNT_POST:MOUNT_FULL,deadline);
+        if(from_unit) {
+            struct owned_view *v=load_view(t);
+            if(v)free(v);
+            else { // the unit has no room either: the drive as it is, as before
+                if(set_mount_ro(t,0))note("cannot make a full drive writable again",t,errno);
+                from_unit=0;after_mount(ctx,MOUNT_FULL,deadline);
+            }
+        }
+        if(pre==4)start_import(t);
+        errno=saved;
+    }
     release_post();clear_preparing();in_hook=0;
-    seeded_hint[0]=0;
+    seeded_hint[0]=0;from_unit=0;
     reap_abandoned();
     pthread_mutex_unlock(&view_lock);
     if(*pending_target)pending_mount_add(pending_target,-1);
@@ -4274,10 +4466,10 @@ static int wait_fd(int fd,short events,int64_t deadline) {
         if(r<0&&errno!=EINTR)return -1;
     }
 }
-static int writeback_via_gateway(const char *target,int64_t deadline) {
+static int ask_gateway(const char *request,const char *what,const char *target,int64_t deadline) {
     const char *name=volume(target);int port=WRITEBACK_GATEWAY_PORT;
     if(!name||port<=0||port>65535)return 0;
-    char req[3*NAME_MAX+256];size_t len=(size_t)snprintf(req,sizeof req,"POST /v1/enginex/rekordbox/writeback?final=1&drive=");
+    char req[3*NAME_MAX+256];size_t len=(size_t)snprintf(req,sizeof req,"POST /v1/enginex/%s?final=1&drive=",request);
     for(const unsigned char *c=(const unsigned char *)name;*c;c++) {
         if(len+4>=sizeof req)return 0;
         if((*c>='A'&&*c<='Z')||(*c>='a'&&*c<='z')||(*c>='0'&&*c<='9')||*c=='-'||*c=='.'||*c=='_'||*c=='~')req[len++]=(char)*c;
@@ -4304,7 +4496,7 @@ static int writeback_via_gateway(const char *target,int64_t deadline) {
     taken=1;
     char resp[2048];size_t got=0;
     while(got<sizeof resp-1) {
-        if(wait_fd(fd,POLLIN,deadline)){note("cue write-back did not finish on",target,ETIMEDOUT);goto out;}
+        if(wait_fd(fd,POLLIN,deadline)){fprintf(stderr,"edisksd-hook: %s did not finish on %s: %s\n",what,target,strerror(ETIMEDOUT));goto out;}
         ssize_t r=recv(fd,resp+got,sizeof resp-1-got,0);
         if(r>0){got+=(size_t)r;continue;}
         if(r<0&&(errno==EAGAIN||errno==EINTR))continue;
@@ -4315,9 +4507,9 @@ static int writeback_via_gateway(const char *target,int64_t deadline) {
     if(sscanf(resp,"HTTP/1.%*d %d",&code)!=1)code=0;
     char *body=strstr(resp,"\r\n\r\n");body=body?body+4:resp+got;
     body[strcspn(body,"\r\n")]=0;
-    if(code==200)fprintf(stderr,"edisksd-hook: cue write-back on %s: %s\n",target,body);
-    else if(code==400)fprintf(stderr,"edisksd-hook: cue write-back failed on %s: %s\n",target,body);
-    else taken=0; // not stream-sync's pass (an earlier build, or another server): rb-bridge runs it
+    if(code==200)fprintf(stderr,"edisksd-hook: %s on %s: %s\n",what,target,body);
+    else if(code==400)fprintf(stderr,"edisksd-hook: %s failed on %s: %s\n",what,target,body);
+    else taken=0; // not stream-sync's answer (an earlier build, or another server)
 out:
     close(fd);return taken;
 }
@@ -4331,10 +4523,70 @@ static void writeback_cues_on_eject(const char *target) {
     if(path_join(state,sizeof state,target,"Engine Library/Database2/.rb-bridge-snapshot")||safe_path(state,0))return;
     if(!has_export(target)||cues_in_sync(target))return;
     int64_t deadline=now_ms()+WRITEBACK_TIMEOUT_MS;
-    if(writeback_via_gateway(target,deadline))return;
+    if(ask_gateway("rekordbox/writeback","cue write-back",target,deadline))return; // otherwise rb-bridge runs it
     const char *rb=RB_BRIDGE_PATH();
     char *const a[]={(char *)rb,"--mount-path",(char *)target,"--writeback-cues","--on-eject",NULL};
     if(run(a,deadline))note("cue write-back failed on",target,errno);
+}
+// Edits that wait for Engine to let go of the library (a genre typed on the unit, a cue's name from the Web Console:
+// pkg/enginedb/pending.go) go into it before the drive leaves: what reads it next may be Engine DJ on a computer. Only a drive that has
+// some takes this time, and the write-back to rekordbox behind it takes them along. Those edits are all made through stream-sync, so
+// it is there to be asked; what it cannot write goes in at the next insertion, as on a drive that is pulled.
+#ifndef SAVE_EDITS_MS
+#define SAVE_EDITS_MS 4000 // a little more than pkg/webui's saveQueuedTime
+#endif
+static void save_waiting_edits(const char *target) {
+    char queue[PATH_MAX];struct stat st;struct statvfs v;
+    if(path_join(queue,sizeof queue,target,"Engine Library/Database2/enginex-pending.json")||safe_path(queue,0))return;
+    if(lstat(queue,&st)||!S_ISREG(st.st_mode)||statvfs(target,&v)||(v.f_flag&ST_RDONLY))return;
+    if(!ask_gateway("library/save-queued","waiting edits",target,now_ms()+SAVE_EDITS_MS))note("waiting edits stay for the next insertion of",target,0);
+}
+// A drive that was compared at its insertion is noted as it is now, after the last write of Engine and ours: the next insertion then
+// does not compare its indexes again (pkg/dbhealer/indexes.go: NoteEjected writes the same words). A drive that is pulled gets no note.
+// Written here and not by a program: starting one takes a unit about as long as Engine may need to open the library again (cues_in_sync).
+// The unmount that follows brings it to the drive.
+#define NOTE_SIZE 512
+#define NOTE_IN_USE "EngineX in use 1\n"
+#define NOTE_EJECTED "EngineX verified 1\nm.db %u %lld %lld\n"
+static void note_ejected_library(const char *target) {
+    char record[PATH_MAX],dir[PATH_MAX],db[PATH_MAX],said[NOTE_SIZE];unsigned char hdr[100];struct stat st;
+    if(path_join(record,sizeof record,target,".enginex-backup/verified")||safe_path(record,0))return;
+    int fd=open(record,O_RDWR|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(fd<0)return;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_size!=NOTE_SIZE||pread(fd,said,sizeof said,0)!=(ssize_t)sizeof said||
+       memcmp(said,NOTE_IN_USE,sizeof NOTE_IN_USE-1))goto out; // no insertion compared it
+    if(path_join(dir,sizeof dir,target,"Engine Library/Database2")||path_join(db,sizeof db,dir,"m.db")||safe_path(db,0)||
+       !sidecar_idle(dir,"m.db-journal"))goto out;
+    int lib=open(db,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if(lib<0)goto out;
+    int whole=!fstat(lib,&st)&&S_ISREG(st.st_mode)&&pread(lib,hdr,sizeof hdr,0)==(ssize_t)sizeof hdr&&!memcmp(hdr,"SQLite format 3",16);
+    close(lib);
+    if(!whole)goto out;
+    memset(said,0,sizeof said);
+    snprintf(said,sizeof said,NOTE_EJECTED,(unsigned)hfs_be32(hdr+24),(long long)st.st_size,(long long)st.st_mtime);
+    if(pwrite(fd,said,sizeof said,0)!=(ssize_t)sizeof said)note("could not note the ejected library on",target,errno);
+out:
+    close(fd);
+}
+// What is written to a drive between Engine's release and the unmount, in this order.
+static void last_writes(const char *target) {
+    save_waiting_edits(target);
+    writeback_cues_on_eject(target);
+    note_ejected_library(target);
+}
+// The Eject was refused: the drive stays and Engine goes on writing into it, so what was noted for the Eject does not hold.
+static void library_in_use_again(const char *target) {
+    char record[PATH_MAX],said[NOTE_SIZE];struct stat st;
+    if(path_join(record,sizeof record,target,".enginex-backup/verified")||safe_path(record,0))return;
+    int fd=open(record,O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0)return;
+    const char verified[]="EngineX verified 1\n";
+    if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_size==NOTE_SIZE&&
+       pread(fd,said,sizeof said,0)==(ssize_t)sizeof said&&!memcmp(said,verified,sizeof verified-1)) {
+        char mark[NOTE_SIZE]=NOTE_IN_USE;
+        if(pwrite(fd,mark,sizeof mark,0)==(ssize_t)sizeof mark)(void)fsync(fd);
+    }
+    close(fd);
 }
 // edisksd's removal path can leave its directory after a surprise disconnect.
 // Remove only an empty, root-owned direct child, after our mounts are gone.
@@ -4463,7 +4715,7 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
         int gone=hfs_gen2_source_pulled(&gen2_rec)||!hfs_gen2_pid_alive((pid_t)gen2_rec.pid,gen2_rec.pid_starttime);
         if(gone)*pulled=1;
         if(eager&&!target_err&&!gone) {
-            writeback_cues_on_eject(target);
+            last_writes(target);
         }
         in_hook=1;
         int rc=hfs_gen2_unmount(ctx,&gen2_rec,real);
@@ -4474,7 +4726,7 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
     if(!v) {
         if(HFS_RW_MOUNTED(target)) {
             if(HFS_DEV_PRESENT(target,mnt_context_get_source(ctx))) {
-                if(eager)writeback_cues_on_eject(target);
+                if(eager)last_writes(target);
                 int fd=open(target,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
                 if(fd>=0){syncfs(fd);close(fd);}
                 int (*set_lazy)(struct libmnt_context *,int)=REAL_MNT_CONTEXT_ENABLE_LAZY();
@@ -4488,7 +4740,7 @@ static int unmount_dispatch_inner(struct libmnt_context *ctx,int (*real)(struct 
                 note("device gone, keeping lazy unmount for rw HFS+ volume",target,0);
             }
         } else if(eager) {
-            writeback_cues_on_eject(target);
+            last_writes(target);
             int err=flush_fat_eject(target);
             if(err) {
                 note("cannot flush FAT volume before eject",target,err);
@@ -4605,7 +4857,7 @@ static int unmount_dispatch(struct libmnt_context *ctx,int (*real)(struct libmnt
     char target[PATH_MAX]="";if(volume(given))snprintf(target,sizeof target,"%s",given); // libmount takes its own string away (see unmount_dispatch_inner)
     int rc=unmount_dispatch_inner(ctx,real,&pulled),saved=errno;
     if(!rc&&pulled&&mnt_context_get_status(ctx)==1)remove_pulled_mount_dir(mnt_context_get_target(ctx));
-    if(eager&&!pulled&&target[0]&&(rc||mnt_context_get_status(ctx)!=1)){in_hook=1;unmount_refused(target);in_hook=0;}
+    if(eager&&!pulled&&target[0]&&(rc||mnt_context_get_status(ctx)!=1)){in_hook=1;library_in_use_again(target);unmount_refused(target);in_hook=0;}
     reap_abandoned();
     errno=saved;return rc;
 }

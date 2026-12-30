@@ -946,12 +946,20 @@ func trackUpdateDiff(cur trackStateRow, r TrackRow, oldRating int) (cols []strin
 	if cur.rating.Valid {
 		curRating = cur.rating.Int64
 	}
-	// Still the export's: as it is written now, or as it was until 5.4.0.5 r9. Any other is the DJ's.
-	if oldRating < 0 || curRating == int64(EngineRating(oldRating)) || curRating == int64(oldRating) {
+	// Still the export's (as it is written now, or as it was until 5.4.0.5 r9), or rekordbox gave the song another number since the last
+	// import: rekordbox's. Else the row's is the DJ's and stays, until write-back puts it into the export.
+	if oldRating < 0 || t.Rating != oldRating || curRating == int64(EngineRating(oldRating)) || curRating == int64(oldRating) {
 		setInt("rating", cur.rating, int64(EngineRating(t.Rating)))
 	}
 	setInt("pdbImportKey", cur.pdbImportKey, int64(t.ID))
 	return cols, args
+}
+
+// bothStarred reports a row whose stars the DJ changed on the unit while rekordbox gave the song others too. 1 to 5 in a row is what an
+// earlier version wrote (BareStars), never the DJ's.
+func bothStarred(rating int64, before, now int) bool {
+	return before >= 0 && now != before && (rating < 1 || rating > 5) &&
+		rating != int64(EngineRating(before)) && rating != int64(EngineRating(now))
 }
 
 // TrackUpdatePlan inspects one Track row read-only without starting a write transaction and reports
@@ -1043,6 +1051,9 @@ func (b *Batch) UpdateTrack(ctx context.Context, id int64, r TrackRow, oldRating
 	cols, args := trackUpdateDiff(cur, r, oldRating)
 	if len(cols) == 0 {
 		return false, nil
+	}
+	if bothStarred(cur.rating.Int64, oldRating, r.Track.Rating) {
+		log.Printf("rb-bridge: %s: the stars were changed on the unit and in rekordbox; rekordbox's %d are shown", r.Rel, r.Track.Rating)
 	}
 	args = append(args, id)
 	res, err := b.tx.ExecContext(ctx, `UPDATE Track SET `+strings.Join(cols, ",")+` WHERE id=?`, args...)

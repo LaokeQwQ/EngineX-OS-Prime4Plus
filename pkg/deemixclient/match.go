@@ -7,23 +7,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 var ErrNoMatch = errors.New("deemix: no unambiguous recording within 2 seconds")
-var brackets = regexp.MustCompile(`\([^)]*\)|\[[^]]*\]|（[^）]*）|【[^】]*】`)
-var versions = regexp.MustCompile(`(?i)\b(club|radio|extended|original|remix|mix|edit|live|acoustic|instrumental|dub|remaster|remastered|sped|slowed)\b`)
+var brackets = lazyre.New(`\([^)]*\)|\[[^]]*\]|（[^）]*）|【[^】]*】`)
+var versions = lazyre.New(`(?i)\b(club|radio|extended|original|remix|mix|edit|live|acoustic|instrumental|dub|remaster|remastered|sped|slowed)\b`)
 
 // "Original Mix" is how many stores name the default studio version of a track.
-var originalMix = regexp.MustCompile(`(?i)\boriginal\s+(mix|version)\b|[(\[（【]\s*original\s*[)\]）】]`)
-var remasterTag = regexp.MustCompile(`(?i)\bremaster(ed)?\b`)
-var alternateRecording = regexp.MustCompile(`(?i)\b(live|acoustic|instrumental|dub|remix|sped|slowed)\b`)
+var originalMix = lazyre.New(`(?i)\boriginal\s+(mix|version)\b|[(\[（【]\s*original\s*[)\]）】]`)
+var remasterTag = lazyre.New(`(?i)\bremaster(ed)?\b`)
+var alternateRecording = lazyre.New(`(?i)\b(live|acoustic|instrumental|dub|remix|sped|slowed)\b`)
 
 func words(s string) string {
 	var b strings.Builder

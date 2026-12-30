@@ -18,3 +18,8 @@ func Sleep(d time.Duration) {
 	ts := unix.NsecToTimespec(int64(d))
 	_ = unix.Nanosleep(&ts, nil)
 }
+
+// Ordinary gives a program that this one has started the ordinary priority. A child begins with its parent's, the lowest one.
+func Ordinary(pid int) error {
+	return unix.SchedSetAttr(pid, &unix.SchedAttr{Size: unix.SizeofSchedAttr, Policy: unix.SCHED_NORMAL}, 0)
+}

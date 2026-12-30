@@ -474,11 +474,22 @@ func TestReadOnlyDrivesFromTheKernelsList(t *testing.T) {
 45 22 8:50 / /media/TWICE rw - vfat /dev/sdd2 rw
 46 22 0:55 / /media/Ünïcode-ガラス ro - fuseblk /dev/sde1 rw
 47 22 8:65 / /media/back\134slash ro shared:9 master:2 - vfat /dev/sdf1 ro
+49 22 8:81 / /media/FULL ro,nosuid shared:9 - vfat /dev/sdg1 rw,utf8
+50 49 0:61 / /media/FULL ro,nosuid shared:10 - tmpfs enginex-hfs-view ro,mode=755
+51 50 179:9 /enginex/hfs-libraries/y /media/FULL/Engine\040Library rw,nosuid shared:8 - ext4 /dev/mmcblk1p9 rw
+52 22 8:97 / /media/FULL\0402 ro - exfat /dev/sdh1 rw,utf8
+53 22 8:97 / /media/FULL\0402 ro - exfat /dev/sdh1 rw,utf8
+54 22 8:98 / /media/WAS\040FULL ro - exfat /dev/sdi1 rw
+55 22 8:99 / /media/WAS\040FULL rw - exfat /dev/sdi1 rw
 48 22 8:66 / /media/cut ro - vfat
 short line`
-	want := []string{"/media/LOCKED", "/media/MY USB 2", "/media/Ünïcode-ガラス", `/media/back\slash`}
-	if got := readOnlyDrives(mounts); !slices.Equal(got, want) {
+	want := []string{"/media/LOCKED", "/media/MY USB 2", "/media/Ünïcode-ガラス", `/media/back\slash`, "/media/FULL", "/media/FULL 2"}
+	got, full := readOnlyDrives(mounts)
+	if !slices.Equal(got, want) {
 		t.Errorf("read-only: %q, want %q", got, want)
+	}
+	if want := []string{"/media/FULL", "/media/FULL 2"}; !slices.Equal(full, want) {
+		t.Errorf("full: %q, want %q", full, want)
 	}
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
@@ -487,7 +498,7 @@ short line`
 		req := httptest.NewRequest("GET", "/v1/enginex/media/read-only", nil)
 		req.RemoteAddr = "127.0.0.1:50000" // the deck's own page
 		h.ServeHTTP(rec, req)
-		if body := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || !strings.HasPrefix(body, `{"drives":[`) {
+		if body := strings.TrimSpace(rec.Body.String()); rec.Code != 200 || !strings.HasPrefix(body, `{"drives":[`) || !strings.Contains(body, `"full":[`) {
 			t.Errorf("answer %d %s", rec.Code, body)
 		}
 	}

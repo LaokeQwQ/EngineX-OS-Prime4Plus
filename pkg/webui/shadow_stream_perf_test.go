@@ -167,6 +167,8 @@ func TestShadowStreamedRowLibrariesSkipStaleAndNonLibraryDirs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The fixture's row has no peaks: the copy gets none either, not the guess a service puts there.
+	wantLinkNative, wantLinkEXPF = nativeWithoutGuessedPeaks(wantLinkNative), expfWithoutGuessedPeaks(wantLinkEXPF)
 	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not analysed", http.StatusNotFound)
 	}))

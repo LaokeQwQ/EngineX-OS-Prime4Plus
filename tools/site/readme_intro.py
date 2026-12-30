@@ -157,7 +157,7 @@ class Intro:
         go = {"kofi": self.url("#support"), "wechat": self.url("#support/wechat")}
         card = lambda w: (f'<a href="{go.get(w["id"]) or w["href"]}"><img src="./docs/assets/support/{d}/{w["id"]}.png" width="250" '
                           f'alt="{html.escape(self.plain(w["t"]) + ": " + self.plain(w["d"]))}"></a>')
-        return "\n".join(['<a id="sponsor"></a>', "", '<div align="center">', "", f"## {t(g['title'])}", "", t(g["text"]), "", "\n".join(card(w) for w in g["ways"]), "",
+        return "\n".join(['<a id="sponsor"></a>', "", '<div align="center">', "", f"## {t(g['title'])}", "", t(g["text"]), "", t(g["star"]), "", "\n".join(card(w) for w in g["ways"]), "",
                           f"<sub>{t(g['ways'][2]['t'])}: {t(g['ways'][2]['d'])} · {t(g['fine'])}</sub>", "", "</div>"])
 
     def licence(self):

@@ -318,6 +318,34 @@ static void *gap_new_thread(void *arg) { /* Engine has begun its sound anew */
     gap_round(0, 20000, 0, 0, -EPIPE);
     return NULL;
 }
+/* The clock at the end of a late block: the same steps take a third longer at 1.2 GHz than at 1.6. */
+static void test_how_fast_it_ran(void) {
+    static struct sc_gap g;
+    struct sc_gap_times t;
+    uint32_t told = 0;
+    uint64_t now = 1000000000u;
+    const struct { uint32_t took_us, quick, speed; } blocks[] = {{2000, 375, 100}, {11900, 500, 75}, {11900, 375, 100}, {11900, 0, 0}, {11900, 750, 50}};
+    int due = 0;
+    for (unsigned i = 0; i < sizeof blocks / sizeof *blocks; i++) {
+        sc_gap_write(&g, now, now, 0);
+        sc_gap_begin(&g, now, (struct sc_gap_load){0});
+        now += blocks[i].took_us * 1000u;
+        due += sc_gap_due(&g, now, 11610) != 0;
+        sc_gap_done(&g, now, (struct sc_gap_load){0}, 11610, 3, blocks[i].quick);
+        sc_gap_write(&g, now, now, 1);
+        assert(sc_gap_read(&g, &told, &t) && t.speed == blocks[i].speed && t.core == 3 && t.lasts == 11610);
+    }
+    assert(due == 4);                                          /* a block with time to spare is not worth it, */
+    for (int i = 0; i < 1024; i++) {
+        sc_gap_begin(&g, now, (struct sc_gap_load){0});
+        due += sc_gap_due(&g, now + 2000000u, 11610) != 0;
+        now += 11610000u;
+    }
+    assert(due == 8);                                          /* but every 256th */
+    const uint32_t quick = sound_gap_quick();
+    assert(quick >= 50 && quick < 20000);                      /* 600 steps: 0.1 to 0.4 us here, 0.4 to 0.8 on a unit */
+}
+
 static void test_what_was_late(void) {
     struct sc_gap_times t;
     uint32_t turn = 0;
@@ -334,11 +362,11 @@ static void test_what_was_late(void) {
     gap_round(0, 0, 1000, 1000, 256);
     gap_round(0, 0, 1000, 1000, 256);
     assert(!sc_gap_read(&sound_gap, &turn, &t));               /* no gap */
-    gap_round(0, 30000, 1000, 0, -EPIPE);                      /* the block waited for somebody */
+    gap_round(0, 30000, 1100, 0, -EPIPE);                      /* the block waited for somebody; 100 us more than asked for below: getrusage cuts to whole us, twice */
     assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 31000 && t.work >= 1000 && t.work < 15000 && t.card >= 1000 && t.lasts == 10000);
     assert(!sc_gap_read(&sound_gap, &turn, &t));               /* told once */
     gap_round(0, 0, 0, 0, 256);
-    gap_round(0, 0, 30000, 0, -EPIPE);                         /* too much to do */
+    gap_round(0, 0, 30100, 0, -EPIPE);                         /* too much to do */
     assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 30000 && t.work >= 30000);
     gap_round(0, 0, 0, 0, 256);
     gap_round(25000, 0, 0, 0, -EPIPE);                         /* it was not let on, or Engine waited */
@@ -382,12 +410,29 @@ static void test_what_was_late(void) {
     assert(sc_gap_read(&sound_gap, &turn, &t) && t.sound >= 20000);
     gap_round(0, 0, 0, 0, 256);                                /* and back */
     /* and what the log says of it */
-    char said[] = "/tmp/test-s13-said-XXXXXX", state[64], text[1024] = "";
+    char said[] = "/tmp/test-s13-said-XXXXXX", state[64], text[16384] = "";
     const int file = mkstemp(said), err = dup(2);
     const char *old_path = alsa_xrun_path;
     assert(file >= 0 && err >= 0);
     snprintf(state, sizeof state, "%s.state", said);
     alsa_xrun_path = state;
+    char clocks[128], name[220];                               /* a unit's own files about its clock */
+    snprintf(clocks, sizeof clocks, "%s.cpu", said);
+    assert(!mkdir(clocks, 0700));
+    for (int core = 0; core < 256; core++) {
+        const char *const files[3] = {"scaling_min_freq", "scaling_max_freq", "scaling_governor"}, *const values[3] = {"1200000\n", "1608000\n", "ondemand\n"};
+        snprintf(name, sizeof name, "%s/cpu%d", clocks, core);
+        assert(!mkdir(name, 0700));
+        strcat(name, "/cpufreq");
+        assert(!mkdir(name, 0700));
+        for (int i = 0; i < 3; i++) {
+            snprintf(name, sizeof name, "%s/cpu%d/cpufreq/%s", clocks, core, files[i]);
+            FILE *f = fopen(name, "w");
+            assert(f && fputs(values[i], f) >= 0 && !fclose(f));
+        }
+    }
+    const char *old_clocks = cpu_clock_dir;
+    cpu_clock_dir = clocks;
     gap_round(0, 0, 0, 0, 256);
     gap_round(0, 30000, 1000, 0, -EPIPE);
     fflush(stderr);
@@ -398,6 +443,19 @@ static void test_what_was_late(void) {
     assert(pread(file, text, sizeof text - 1, 0) > 0);
     assert(strstr(text, "engine-ui-hook: audio xruns=") && strstr(text, "engine-ui-hook: that gap: the card took ") && strstr(text, " ms of work, pushed aside ") && strstr(text, "a block lasts 10.0 ms; core ") &&
            strstr(text, "the last input came ") && strstr(text, " ms after the one before\n"));
+    assert(strstr(text, " % of its speed; its clock: 1200 to 1608 MHz, ondemand; the last input came "));
+    cpu_clock_dir = "/nowhere";                                /* a system without them: the line is as it was */
+    char none[96] = "x";
+    cpu_clock_says(0, none, sizeof none);
+    assert(!*none);
+    cpu_clock_dir = old_clocks;
+    for (int core = 0; core < 256; core++) {
+        const char *const files[3] = {"cpufreq/scaling_min_freq", "cpufreq/scaling_max_freq", "cpufreq/scaling_governor"};
+        for (int i = 0; i < 3; i++) { snprintf(name, sizeof name, "%s/cpu%d/%s", clocks, core, files[i]); unlink(name); }
+        snprintf(name, sizeof name, "%s/cpu%d/cpufreq", clocks, core); rmdir(name);
+        snprintf(name, sizeof name, "%s/cpu%d", clocks, core); rmdir(name);
+    }
+    assert(!rmdir(clocks));
     /* a card that fails at every block does not fill the log: two hundred of them are told, then only how many there were */
     fflush(stderr);
     dup2(file, 2);
@@ -434,6 +492,7 @@ int main(void) {
     test_master_sanitizes_before_gain_and_limiter();
     test_alsa_ebadfd_recovery();
     test_alsa_xrun_counter_and_publish();
+    test_how_fast_it_ran();
     test_what_was_late();
     puts("test_s13_audio_guards: all passed");
     return 0;

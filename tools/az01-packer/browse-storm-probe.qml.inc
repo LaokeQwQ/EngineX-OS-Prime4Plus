@@ -258,6 +258,16 @@
             })
             add("bank", 1, function () { fire("/Client/Librarian/PlaylistBank/" + d[0] + d[1]) })
         }],
+        // #601: the Playlist Bank buttons on the screen, with a finger: a tap, a hold, the same with SHIFT, and a finger that slides off. Only with
+        // the buttons on (playlist_buttons=1); off, the weight is nothing and a seed draws what it drew before.
+        banktap: [hasPack && typeof root !== "undefined" && root.scPlaylistButtons ? 14 : 0, function () { return [pick(["A", "B", "C"]), rand(), rand() < 0.25 ? 1 : 0] }, function (d) {
+            const at = function () { return centre(named("EngineX_PlaylistButton" + d[0])) }
+            const held = d[1] < 0.55 ? 60 : d[1] < 0.8 ? 700 : 0
+            if (d[2]) add("shift", 40, function () { setState("/GUI/Scripted/EngineXShift", true) })
+            if (held) tapAt(at, held)
+            else swipeAt(function () { const q = at(); return q ? [q[0], q[1], q[0] + (d[1] < 0.9 ? 0 : 260), q[1] + (d[1] < 0.9 ? 130 : 0)] : null }, 4, d[1] < 0.95 ? 14 : 180)
+            if (d[2]) add("shift off", 20, function () { setState("/GUI/Scripted/EngineXShift", false) })
+        }],
         // Settings that rebuild the lists or read them again. Every start has its own mix of them (stormMore).
         option: [hasPack ? 1.5 : 0, function () { return [irand(options.length), rand() < 0.6 ? 1 : 0] }, function (d) { add("option", 150, function () { if (typeof root.scCall === "function") root.scCall(options[d[0]] + "=" + d[1]) }) }],
         lang: [hasPack ? 0.4 : 0, function () { return [pick(languages)] }, function (d) { add("lang", 300, function () { setLang(d[0]) }) }]

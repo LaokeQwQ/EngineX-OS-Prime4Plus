@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Loris Linic
+// Copyright (C) 2026 LoxlC
 
 package main
 

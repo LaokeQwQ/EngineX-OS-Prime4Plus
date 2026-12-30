@@ -190,6 +190,9 @@ def c_tests(tree):
     return tests
 
 
+GO_CMDS = ("go:vet", "mods:packages")  # commands that build Go programs: one at a time, as the rest of them
+
+
 def catalog(tree):
     """Every unit of work in a tree: {id, kind, needs, est, alone, group} plus what its kind needs to run."""
     tree = Path(tree)
@@ -203,6 +206,8 @@ def catalog(tree):
     unit_times = times.get("unit", {})
     add("go:fmt", "cmd", unit_times.get("go:fmt", 3), ["go"], command='test -z "$(gofmt -l . | tee /dev/stderr)"')
     add("go:vet", "cmd", unit_times.get("go:vet", 60), ["go"], command="go vet ./...")
+    if (tree / "tools/mods/build_official_mods.py").is_file():  # a change to code that the Mods' helper programs share makes their published packages stale
+        add("mods:packages", "cmd", unit_times.get("mods:packages", 60), ["go"], command="python3 tools/mods/build_official_mods.py --check")
 
     packages = collections.defaultdict(list)
     for f in files:
@@ -398,7 +403,7 @@ class Runner:
         unit = self.units[item["id"]]
         if unit["kind"] == "gobin":
             return not self.binary(self.trees[item.get("tree", "head")], unit).exists()
-        return unit["kind"] == "gotest" or unit["id"] == "go:vet"
+        return unit["kind"] == "gotest" or unit["id"] in GO_CMDS
 
     @contextlib.contextmanager
     def one_build(self, item):
@@ -465,7 +470,7 @@ class Runner:
         command = ["bash", "-c", unit["command"]]
         if unit["alone"] and os.nice(0) > 0 and os.geteuid() == 0:
             command = ["nice", "-n", str(-os.nice(0))] + command   # it measures time: not behind everybody else
-        with self.one_build(item) if unit["id"] == "go:vet" else contextlib.nullcontext():
+        with self.one_build(item) if unit["id"] in GO_CMDS else contextlib.nullcontext():
             rc = self.call(command, tree, env, log)
         if rc:
             result["failed"].append(["(exit %d)" % rc, self.tail(log)])
@@ -483,11 +488,27 @@ class Runner:
 
     def build(self, item, pkgs, out, tree, env, log, race=True):
         """Test programs of some packages. out is a directory (all of them) or the one program's name."""
-        t = time.time()
+        t, rc = time.time(), 0
+        homes = {p: self.module(tree, p) for p in pkgs}
+        builds = [(tree, str(out), ["./" + p for p in pkgs if homes[p] == tree])]
+        for p in pkgs:   # by itself: a module's first package has the module's name, and here a program has its directory's
+            if homes[p] != tree:
+                name = os.path.basename((tree / p).resolve()) + ".test"
+                builds.append((homes[p], f"{out}{name}" if str(out).endswith("/") else str(out), ["./" + os.path.relpath(tree / p, homes[p])]))
         with self.one_build(item):
-            rc = self.call(["go", "test", *(RACE if race else []), "-p", str(HOST_JOBS), "-c", "-o", str(out)] + ["./" + p for p in pkgs],
-                           tree, dict(env, GOMAXPROCS=str(HOST_JOBS)), log)
+            for home, to, names in builds:
+                if names:
+                    rc = self.call(["go", "test", *(RACE if race else []), "-p", str(HOST_JOBS), "-c", "-o", to] + names,
+                                   home, dict(env, GOMAXPROCS=str(HOST_JOBS)), log) or rc
         return rc, round(time.time() - t, 1)
+
+    @staticmethod
+    def module(tree, pkg):
+        """The directory of the module that a package belongs to: a Mod of a community author can bring a go.mod of its own, and the tree's module does not contain it."""
+        here = tree / pkg
+        while here != tree and not (here / "go.mod").is_file():
+            here = here.parent
+        return here
 
     def go_run(self, pkg, binary, select, tree, env, log):
         # Two threads each: races need at least two, and three units run next to each other.
@@ -592,7 +613,10 @@ class Runner:
             elif test and action in ("fail", "run"):   # "run" with no end: the program stopped inside this test
                 failed_pkgs.add(pkg)
                 text = "".join(output[pkg, test])
-                result["failed"].append([f"{pkg} {test}", text[-2500:]])
+                if len(text) > 2500:   # the test's own words may stand far above what the program logged after them
+                    own = "".join(o for o in output[pkg, test] if re.match(r"\s*\w+_test\.go:\d+: ", o))
+                    text = own[:1200] + "[...]\n" + text[-1300:]
+                result["failed"].append([f"{pkg} {test}", text])
         for (pkg, test), action in state.items():
             if not test and action == "fail" and pkg not in failed_pkgs:
                 result["failed"].append([f"{pkg} (package)", ("".join(output[pkg, ""]) or "\n".join(broken))[-2500:]])
@@ -1005,7 +1029,7 @@ class Drive:
 
     def builds(self, item, host):
         u = self.units[item["id"]]
-        return u["kind"] == "gotest" or u["id"] == "go:vet" or bool(
+        return u["kind"] == "gotest" or u["id"] in GO_CMDS or bool(
             u["group"] and (item["tree"], u["group"]) not in host.built)
 
     def score(self, item, host, ready):
@@ -1155,6 +1179,9 @@ def local_run(options):
     runner = Runner({"head": tree}, work)
     caps = set(capabilities(tree))
     units = [u for u in choose(list(runner.units.values()), options)]
+    if options.only and not units:  # "0 units ... nothing new failed" read like a pass
+        print(f"nothing is called {options.only}; --list shows the names (go:pkg/webui, py, c:az04-hook)", file=sys.stderr)
+        return 2
     cannot = [u for u in units if not set(u["needs"]) <= caps]
     units = [u for u in units if set(u["needs"]) <= caps]
     if options.part:

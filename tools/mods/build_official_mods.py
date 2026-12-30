@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
-DATE = "2026-12-26"
+DATE = "2026-12-30"
 LEGACY_COMMENT_DATE = "2026-11-08"
 
 
@@ -177,6 +177,31 @@ MODS = [
                          "Needs a MaestroDMX controller on the local network. Enable it, then set it up under Control Center → MaestroDMX: light tags in track comments (such as [licht:warmup]) request shows, named hot cues can select cues, and the panel has favorites, brightness, smoke, strobe and blackout. It sends OSC only to the controller address you set, and OSC is off by default. The panel is in English. The author tested earlier versions on an SC6000."),
          initialComments=[],
          ),
+    dict(id="track-tags", version="1.0.1", category="ui", issueNumber=603, community=True,
+         standalone_go="track-tags", helper_source="src", license="GPL-3.0-or-later",
+         compatibility="EngineX OS 5.4.0.5 r2 and later", supportedBoards=[
+             "jp07", "jp08", "jp11", "jp13", "jp14", "jc11", "jc16", "nh08",
+             "jp20", "jp21", "jc11s", "jp11s", "nh08s", "nh10", "jp24"],
+         author="xBlain", tags=["Tags", "Colours", "Track List", "Comments", "Control Center"],
+         models="All except SYSTEM ONE · tried: SC5000, PRIME GO, SC LIVE 4, PRIME 4, PRIME 4 G2, Mixstream Pro, PRIME 2, SC6000",
+         name=tri("Track Tags 曲目标签", "Track Tags 曲目標籤", "Track Tags"),
+         summary=tri("按曲目备注里的标签给曲目列表上色，直接在碟机上打标签、按标签搜索、记下合拍的两首歌。",
+                     "依曲目備註裡的標籤為曲目清單上色，直接在播放器上加標籤、依標籤搜尋、記下合拍的兩首歌。",
+                     "Colours your track list from tags in each song's comment, lets you tag songs and search by tag on the deck, and saves pairs of songs that mix well."),
+         description=tri(
+             "社区 Mod（#603，作者 xBlain，GPL-3.0-or-later 协议）：按曲目备注中的标签（如 `#peak`、`[deep]`）或流派，在曲目列表每一行左侧显示色条与淡色底，或显示图标。点控制中心里的 Track Tags 磁贴设置标签、分组与颜色；长按曲目打开曲目信息，点 `Tags` 给这首歌打标签；搜索时点 `Tags` 按标签查找；两首合拍的歌可存为一对，第一首播放时第二首带白色标记。设置可以跟着每个 U 盘走。备注通过 EngineX 自己的曲目信息保存写入，一次一首；U 盘在使用时先排队，弹出并重新插入后写进曲库。曲库很大（数千首）时，滚动列表会比不装时稍有卡顿。需要 EngineX OS 5.4.0.5 r2 或更新。启用或停用后需重启 Engine。「CPU 与内存负载显示」从 5.4.0.5 r8 起可以同时启用；「Open Decks Manager」和 Automix DJ 在 5.4.0.6 之前请勿同时启用。界面为英文。rekordbox 相关选项是测试功能。不支持 SYSTEM ONE。作者在 SC LIVE 4 真机使用；我们试过 SC5000、PRIME GO、SC LIVE 4、PRIME 4、PRIME 4 G2、Mixstream Pro、PRIME 2 与 SC6000。",
+             "社群 Mod（#603，作者 xBlain，GPL-3.0-or-later 授權）：依曲目備註中的標籤（如 `#peak`、`[deep]`）或曲風，在曲目清單每一行左側顯示色條與淡色底，或顯示圖示。點控制中心裡的 Track Tags 磁貼設定標籤、群組與顏色；長按曲目開啟曲目資訊，點 `Tags` 為這首歌加標籤；搜尋時點 `Tags` 依標籤尋找；兩首合拍的歌可存為一對，第一首播放時第二首帶白色標記。設定可以跟著每個隨身碟走。備註透過 EngineX 自己的曲目資訊儲存寫入，一次一首；隨身碟使用中時先排隊，退出並重新插入後寫進曲庫。曲庫很大（數千首）時，捲動清單會比不裝時稍有停頓。需要 EngineX OS 5.4.0.5 r2 或更新。啟用或停用後需重新啟動 Engine。「CPU 與記憶體負載顯示」從 5.4.0.5 r8 起可以同時啟用；「Open Decks Manager」和 Automix DJ 在 5.4.0.6 之前請勿同時啟用。介面為英文。rekordbox 相關選項是測試功能。不支援 SYSTEM ONE。作者在 SC LIVE 4 真機使用；我們試過 SC5000、PRIME GO、SC LIVE 4、PRIME 4、PRIME 4 G2、Mixstream Pro、PRIME 2 與 SC6000。",
+             "Community Mod by xBlain (#603, GPL-3.0-or-later): tags in a song's comment (such as `#peak` or `[deep]`) or its genre colour each row in the track list with a stripe and a light tint, or show icons. The Track Tags tile in Control Center sets up tags, groups and colours; tap and hold a song and tap `Tags` to tag it; tap `Tags` in the search to find songs by tag; save two songs that mix well as a pair, and while the first plays the second carries a white mark. The settings can travel on each USB stick. Comments are saved through EngineX's own Track Info save, one song at a time; while the stick is in use they wait on it and are written into its library after it has been ejected and put back in. With a library of several thousand songs the list scrolls a little less smoothly than without it. Needs EngineX OS 5.4.0.5 r2 or later. Restart Engine after switching it on or off. `CPU & RAM Load` can be on beside it from EngineX OS 5.4.0.5 r8; before EngineX OS 5.4.0.6, do not use it together with `Open Decks Manager` or Automix DJ. The panel is in English. The rekordbox options are BETA. Not for SYSTEM ONE. The author uses it on an SC LIVE 4; we tried SC5000, PRIME GO, SC LIVE 4, PRIME 4, PRIME 4 G2, Mixstream Pro, PRIME 2 and SC6000."),
+         hardwareValidation=tri("作者在 SC LIVE 4 上测试；我们试过 SC5000、PRIME GO、SC LIVE 4、PRIME 4、PRIME 4 G2、Mixstream Pro、PRIME 2 与 SC6000。",
+                                "作者在 SC LIVE 4 上測試；我們試過 SC5000、PRIME GO、SC LIVE 4、PRIME 4、PRIME 4 G2、Mixstream Pro、PRIME 2 與 SC6000。",
+                                "Tested by the author on an SC LIVE 4; we tried SC5000, PRIME GO, SC LIVE 4, PRIME 4, PRIME 4 G2, Mixstream Pro, PRIME 2 and SC6000."),
+         registry_override=dict(
+             models="All except SYSTEM ONE · tried: SC5000, PRIME GO, SC LIVE 4, PRIME 4, PRIME 4 G2, Mixstream Pro, PRIME 2, SC6000",
+             hardwareValidation=tri("作者在 SC LIVE 4 上测试；我们试过 SC5000、PRIME GO、SC LIVE 4、PRIME 4、PRIME 4 G2、Mixstream Pro、PRIME 2 与 SC6000。",
+                                    "作者在 SC LIVE 4 上測試；我們試過 SC5000、PRIME GO、SC LIVE 4、PRIME 4、PRIME 4 G2、Mixstream Pro、PRIME 2 與 SC6000。",
+                                    "Tested by the author on an SC LIVE 4; we tried SC5000, PRIME GO, SC LIVE 4, PRIME 4, PRIME 4 G2, Mixstream Pro, PRIME 2 and SC6000.")),
+         sourceUrl="https://github.com/xblain/track-tags",
+         initialComments=[comment("xblain", "See at a glance which song fits next.", 603, "", "2026-12-27")]),
 ]
 
 # Community archives kept exactly as their author made them, with the checksum the author posted.
@@ -211,22 +236,22 @@ THEME = dict(
     downloadUrl="mods/packages/xdj-az-ui-theme-3.1.3.tar.gz", size=156243,
     sha256="dec6105c2a92d257e8074dc85d680e12f1266283783e27c2de00833aff0d4a37")
 AUTOMIX = dict(
-    id="automix-go", version="3.3.2", category="audio", issueNumber=517,
-    author="Loris Linic", official=False, license="GPL-3.0-or-later", runtimeStatus="background-helper",
+    id="automix-go", version="3.3.6", category="audio",
+    author="LoxlC", official=False, license="GPL-3.0-or-later", runtimeStatus="background-helper",
     helperArch=["armv7"], requiresPython=False,
     tags=["Automix", "PRIME GO", "Beat mix", "Crossfade", "Hot cues"],
     name=tri("Automix DJ（PRIME GO）", "Automix DJ（PRIME GO）", "Automix DJ (PRIME GO)"),
     summary=tri("在 PRIME GO 上自动接歌：同步节拍或直接淡入淡出，自动选择接歌点。",
                 "在 PRIME GO 上自動接歌：同步節拍或直接淡入淡出，自動選擇接歌點。",
                 "Mixes from song to song by itself on a PRIME GO: beat-synced or as a plain crossfade, at a place it finds for itself."),
-    description=tri("社区 Mod，作者 Loris Linic（#517），仅限 PRIME GO（JP11）。启用后点时间旁的大写字母 A 打开面板（白色：关；绿色：开；红色：有问题）：ON / OFF、MIX NOW、Beat mix（同步，用均衡器过渡）或 Crossfade（不同步）、长度、热切点与下一首（按列表顺序、最合调性或最接近的 BPM）。3.3.2 新增：Beat mix 用均衡器把下一首逐段带入，并在过渡中间交换低音；两首歌速度相差太大时改为普通淡入淡出。热切点含义变了：In（7）是低音进入处，Out（8）是低音结束处；为 3.0.2 设置的切点需要移到这两处。请把`均衡器类型`设为`隔离 (ISO)`（机器默认是 `标准`，此时用 MIX NOW 过渡后仍能听到一点旧歌的低音），并关闭`推子回音`。开启前请将两路推子推满，横推子与滤波旋钮置中，一轨播放播放列表中的曲目，另一轨载入下一首。碰到它正在移动的推子或 EQ 旋钮，它会自行关闭，控制权交还给你。过渡途中按 OFF，旧歌会立即停止。它会关闭 Engine 的`连续播放`，之后一直保持关闭，直到你自己打开。“CPU 与内存负载显示”和“Open Decks Manager”也会改动时钟，三者请只启用一个。启用或停用本 Mod 后需重启 Engine。面板为英文。小助手程序只读曲库，且只在所有碟轨停止 45 秒后运行。作者已在 PRIME GO 真机测试；我们在 PRIME GO 的软件沙箱中测试过。",
-                    "社群 Mod，作者 Loris Linic（#517），僅限 PRIME GO（JP11）。啟用後點時間旁的大寫字母 A 開啟面板（白色：關；綠色：開；紅色：有問題）：ON / OFF、MIX NOW、Beat mix（同步，用等化器過渡）或 Crossfade（不同步）、長度、熱提示點與下一首（依清單順序、最合調性或最接近的 BPM）。3.3.2 新增：Beat mix 用等化器把下一首逐段帶入，並在過渡中間交換低音；兩首歌速度相差太大時改為一般淡入淡出。熱提示點的含義改了：In（7）是低音進入處，Out（8）是低音結束處；為 3.0.2 設定的提示點需要移到這兩處。請把`等化器類型`設為`隔離 (ISO)`（機器預設是 `標準`，此時用 MIX NOW 過渡後仍能聽到一點舊歌的低音），並關閉`推桿回音`。開啟前請將兩路推桿推滿，橫推桿與濾波旋鈕置中，一軌播放播放清單中的曲目，另一軌載入下一首。碰到它正在移動的推桿或 EQ 旋鈕，它會自行關閉，控制權交還給你。過渡途中按 OFF，舊歌會立即停止。它會關閉 Engine 的`連續播放`，之後一直保持關閉，直到你自己打開。「CPU 與記憶體負載顯示」和「Open Decks Manager」也會改動時鐘，三者請只啟用一個。啟用或停用本 Mod 後需重新啟動 Engine。面板為英文。小助手程式唯讀曲庫，且只在所有碟軌停止 45 秒後執行。作者已在 PRIME GO 實機測試；我們在 PRIME GO 的軟體沙箱中測試過。",
-                    "Community Mod by Loris Linic (#517), for the PRIME GO (JP11) only. While it is on, tap the A next to the clock for its panel (white: off, green: on, red: something is wrong): ON / OFF, MIX NOW, Beat mix (in sync, mixed with the EQ) or Crossfade (without sync), the length, hot cues, and the next song (list order, best key or closest BPM). New in 3.3.2: a Beat mix brings the next song in with the EQ and swaps the bass in the middle, and two songs whose tempos are too far apart get a plain crossfade. Hot cues have a new meaning: In (7) is where the bass comes in, Out (8) where it stops; move the cues you set for 3.0.2 there. Set `EQ Type` to `Isolate` (the unit starts on `Normal`, where some of the old bass stays audible after `MIX NOW`) and switch `Fader Echo` off. Before you switch it on: both channel faders up, crossfader and filter knobs in the centre, one deck playing a song of a playlist and the other loaded with the next one. Touch a fader or EQ knob that it is moving and it switches itself off: the controls are yours again. OFF in the middle of a mix stops the old song at once. It switches Engine's `Continue` off, and that stays off until you switch it on again. `CPU & RAM Load` and `Open Decks Manager` change the clock, too: use only one of the three. Restart Engine after switching the Mod on or off. The panel is in English. A small helper reads the library, never writes to it, and only runs when no deck has played for 45 seconds. The author tested it on a PRIME GO, we in the software sandbox of the PRIME GO."),
+    description=tri("社区 Mod，作者 LoxlC，仅限 PRIME GO（JP11）。启用后点时间旁的大写字母 A 打开面板（白色：关；绿色：开；红色：有问题）：ON / OFF、MIX NOW、Beat mix（同步，用均衡器过渡）或 Crossfade（不同步）、长度、热切点与下一首（按列表顺序、最合调性或最接近的 BPM）。Beat mix 用均衡器把下一首逐段带入，并在过渡中间交换低音；两首歌速度相差太大时改为普通淡入淡出。3.3.6 新增：面板里的 `Mixer` 一行会显示 Engine 的两项设置是否合适，不合适时点一下即可设好；速度正好是一半或两倍的两首歌（65 与 130 BPM）改为普通淡入淡出，各自保持原速。过渡途中按 OFF，旧歌在两小节内淡出，新歌立即是全音量。热切点：In（7）是这首歌的低音接管处，Out（8）是低音结束处；为 3.0.2 设置的切点需要移到这两处。这两项设置是：`均衡器类型`设为`隔离 (ISO)`（机器默认是 `标准`，此时用 MIX NOW 过渡后仍能听到一点旧歌的低音），以及关闭`推子回音`；只有你点了才会改，之后也不会自动改回。开启前请将两路推子推满，横推子与滤波旋钮置中，一轨播放播放列表中的曲目，另一轨载入下一首。碰到它正在移动的推子或 EQ 旋钮，它会自行关闭，控制权交还给你。它会关闭 Engine 的`连续播放`，之后一直保持关闭，直到你自己打开。“CPU 与内存负载显示”和“Open Decks Manager”也会改动时钟，三者请只启用一个。启用或停用本 Mod 后需重启 Engine。面板为英文。小助手程序只读曲库，且只在所有碟轨停止 45 秒后运行。作者已在 PRIME GO 真机测试；我们在 PRIME GO 的软件沙箱中测试过。",
+                    "社群 Mod，作者 LoxlC，僅限 PRIME GO（JP11）。啟用後點時間旁的大寫字母 A 開啟面板（白色：關；綠色：開；紅色：有問題）：ON / OFF、MIX NOW、Beat mix（同步，用等化器過渡）或 Crossfade（不同步）、長度、熱提示點與下一首（依清單順序、最合調性或最接近的 BPM）。Beat mix 用等化器把下一首逐段帶入，並在過渡中間交換低音；兩首歌速度相差太大時改為一般淡入淡出。3.3.6 新增：面板裡的 `Mixer` 一列會顯示 Engine 的兩項設定是否合適，不合適時點一下即可設好；速度正好是一半或兩倍的兩首歌（65 與 130 BPM）改為一般淡入淡出，各自保持原速。過渡途中按 OFF，舊歌在兩小節內淡出，新歌立即是全音量。熱提示點：In（7）是這首歌的低音接管處，Out（8）是低音結束處；為 3.0.2 設定的提示點需要移到這兩處。這兩項設定是：`等化器類型`設為`隔離 (ISO)`（機器預設是 `標準`，此時用 MIX NOW 過渡後仍能聽到一點舊歌的低音），以及關閉`推桿回音`；只有你點了才會改，之後也不會自動改回。開啟前請將兩路推桿推滿，橫推桿與濾波旋鈕置中，一軌播放播放清單中的曲目，另一軌載入下一首。碰到它正在移動的推桿或 EQ 旋鈕，它會自行關閉，控制權交還給你。它會關閉 Engine 的`連續播放`，之後一直保持關閉，直到你自己打開。「CPU 與記憶體負載顯示」和「Open Decks Manager」也會改動時鐘，三者請只啟用一個。啟用或停用本 Mod 後需重新啟動 Engine。面板為英文。小助手程式唯讀曲庫，且只在所有碟軌停止 45 秒後執行。作者已在 PRIME GO 實機測試；我們在 PRIME GO 的軟體沙箱中測試過。",
+                    "Community Mod by LoxlC, for the PRIME GO (JP11) only. While it is on, tap the A next to the clock for its panel (white: off, green: on, red: something is wrong): ON / OFF, MIX NOW, Beat mix (in sync, mixed with the EQ) or Crossfade (without sync), the length, hot cues, and the next song (list order, best key or closest BPM). A Beat mix brings the next song in with the EQ and swaps the bass in the middle, and two songs whose tempos are too far apart get a plain crossfade. New in 3.3.6: the row `Mixer` in the panel shows whether two of Engine's own settings are right, and one tap sets them; and two songs in half or double time (65 and 130 BPM) get a plain crossfade, each at its own tempo. OFF in the middle of a mix fades the old song out over two bars, and the new one is at full volume at once. Hot cues: In (7) is where the bass of the song takes over, Out (8) where it stops; move the cues you set for 3.0.2 there. The two settings are `EQ Type` on `Isolate` (the unit starts on `Normal`, where some of the old bass stays audible after `MIX NOW`) and `Fader Echo` off; they change only when you tap, and are not set back. Before you switch it on: both channel faders up, crossfader and filter knobs in the centre, one deck playing a song of a playlist and the other loaded with the next one. Touch a fader or EQ knob that it is moving and it switches itself off: the controls are yours again. It switches Engine's `Continue` off, and that stays off until you switch it on again. `CPU & RAM Load` and `Open Decks Manager` change the clock, too: use only one of the three. Restart Engine after switching the Mod on or off. The panel is in English. A small helper reads the library, never writes to it, and only runs when no deck has played for 45 seconds. The author tested it on a PRIME GO, we in the software sandbox of the PRIME GO."),
     models="PRIME GO (JP11)", supportedBoards=["JP11"], compatibility="EngineX OS 5.4.0.4 and later",
     hardwareValidation=tri("作者在 PRIME GO 上测试", "作者在 PRIME GO 上測試", "Tested by its author on a PRIME GO"),
     sourceUrl="https://github.com/Cd1s/EngineX-OS/tree/main/docs/mods/src/automix-go",
-    downloadUrl="mods/packages/automix-go-3.3.2.tar.gz", size=872418,
-    sha256="5f11ce7c8dc9e3dc017d6060886d2670083518b13efab1d2f2c6a84d4b63807e")
+    downloadUrl="mods/packages/automix-go-3.3.6.tar.gz", size=875533,
+    sha256="a082e711d57643aa3ffbe1c28c4218b3692f37c6f546e7b260dc14a4661c3beb")
 UPSTREAM = [PRACTICE, THEME, AUTOMIX]
 
 
@@ -284,14 +309,28 @@ def pinned_archive(path, files):
     return blob
 
 
+def build_go_helper(cwd, package, target, env, *, tags=None, ldflags="-s -w -buildid="):
+    """Build against the dependency graph used for the published Mod archives."""
+    cmd = ["go", "build", "-mod=readonly"]
+    if cwd == ROOT:
+        # helpers.mod/sum are upstream 211e2174's go.mod/sum. The PRIME 4+ firmware
+        # requires newer Go and audio libraries, which would change the archived bytes.
+        cmd.append(f"-modfile={ROOT / 'tools/mods/helpers.mod'}")
+    elif not (cwd / "go.mod").is_file():
+        raise ValueError(f"missing standalone helper module in {cwd}")
+    if tags:
+        cmd.append(f"-tags={tags}")
+    cmd.extend(["-trimpath", "-buildvcs=false", f"-ldflags={ldflags}", "-o", str(target), package])
+    subprocess.run(cmd, cwd=cwd, check=True,
+                   env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", GOWORK="off",
+                            GOTOOLCHAIN=GO_TOOLCHAIN, **env))
+
+
 def build_helpers(out):
     """One static helper per architecture; -trimpath keeps builds reproducible for a given Go."""
-    import os
     for arch, env in HELPERS.items():
         target = out / f"enginex-mod-helper-{arch}"
-        subprocess.run(["go", "build", "-tags=officialhelper", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
-                        "-o", str(target), "./docs/mods/src/helper"], cwd=ROOT, check=True,
-                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", GOTOOLCHAIN=GO_TOOLCHAIN, **env))
+        build_go_helper(ROOT, "./docs/mods/src/helper", target, env, tags="officialhelper")
     return {arch: (out / f"enginex-mod-helper-{arch}").read_bytes() for arch in HELPERS}
 
 
@@ -303,9 +342,7 @@ def build_standalone_go(out, mod):
     package_dir = "." if source_dir != "." else f"./docs/mods/src/{mid}"
     for arch, env in HELPERS.items():
         target = out / f"{binary_name}-{arch}"
-        subprocess.run(["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w -buildid=",
-                        "-o", str(target), package_dir], cwd=build_cwd, check=True,
-                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", GOTOOLCHAIN=GO_TOOLCHAIN, **env))
+        build_go_helper(build_cwd, package_dir, target, env)
     return {arch: (out / f"{binary_name}-{arch}").read_bytes() for arch in HELPERS}
 
 

@@ -301,3 +301,59 @@ func squeeze(s string) string {
 	}
 	return strings.Join(out, "\n")
 }
+
+// Two Mods that change the same screen each start and stop something of their own with it (#603: Track Tags dropped Automix DJ's
+// loading of its settings and Open Decks Manager's hands on the Control Center). Both run; neither a "return" nor an error in one ends the other.
+func TestCarryRunsBothStartHandlers(t *testing.T) {
+	theirs := change(t, oldPage,
+		"    property int gap: 8\n", "    property int gap: 8\n    function boot() {}\n    Component.onCompleted: boot()\n    Component.onDestruction: {\n        if (!line) return\n        line.visible = false\n    }\n")
+	ours := change(t, oldPage,
+		"    height: 40\n", "    height: 40\n    function load() {}\n    function drop() {}\n    Component.onCompleted: { if (!page.gap) return; load() }\n    Component.onDestruction: function() { drop() }\n")
+	said := func(step string) string {
+		return "catch (e) { console.warn(\"EngineX Mods: a " + step + " step failed: \" + e + (e && e.fileName ? \" (\" + e.fileName + \":\" + e.lineNumber + \")\" : \"\")) }"
+	}
+	got, r := carry(t, oldPage, theirs, ours)
+	if len(r.Left) != 0 {
+		t.Fatalf("left out: %q\n%s", r.Left, got)
+	}
+	for _, want := range []string{
+		"Component.onCompleted: {\ntry { (() => {\n{ if (!page.gap) return; load() }\n})(); } " + said("start") + "\ntry { (() => {\nboot()\n})(); } " + said("start") + "\n}",
+		"Component.onDestruction: {\ntry { (function() { drop() })(); } " + said("stop") + "\ntry { (() => {\n{\n        if (!line) return\n        line.visible = false\n    }\n})(); } " + said("stop") + "\n}",
+		"function boot() {}", "function load() {}", "function drop() {}",
+	} {
+		if strings.Count(got, want) != 1 {
+			t.Errorf("%q stands %d times:\n%s", want, strings.Count(got, want), got)
+		}
+	}
+	for _, key := range []string{"Component.onCompleted", "Component.onDestruction"} {
+		if n := strings.Count(got, key); n != 1 {
+			t.Errorf("%s stands %d times:\n%s", key, n, got)
+		}
+	}
+	// A third Mod on top of the two keeps all of them.
+	third := change(t, oldPage, "    property int gap: 8\n", "    property int gap: 8\n    Component.onCompleted: arrowed()\n    function arrowed() {}\n")
+	all, r := carry(t, oldPage, third, got)
+	if len(r.Left) != 0 {
+		t.Fatalf("left out: %q\n%s", r.Left, all)
+	}
+	for _, want := range []string{"load()", "boot()", "arrowed()", "drop()", "line.visible = false"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("%q is missing:\n%s", want, all)
+		}
+	}
+	// What the official page had before both changed it is not run twice.
+	old := change(t, oldPage, "    height: 40\n", "    height: 40\n    Component.onCompleted: show(1)\n")
+	got, r = carry(t, old, change(t, old, "show(1)", "show(2)"), change(t, old, "show(1)", "show(3)"))
+	if len(r.Left) != 1 || strings.Contains(got, "show(3)") || !strings.Contains(got, "show(2)") {
+		t.Errorf("%q\n%s", r.Left, got)
+	}
+}
+
+func TestCarryLifecycleNullThrowHasSafeDiagnosticGuard(t *testing.T) {
+	theirs := change(t, oldPage, "    height: 40\n", "    height: 40\n    Component.onCompleted: { ran = true }\n")
+	ours := change(t, oldPage, "    height: 40\n", "    height: 40\n    Component.onCompleted: { throw null }\n")
+	got, _ := carry(t, oldPage, theirs, ours)
+	if !strings.Contains(got, "e && e.fileName ?") {
+		t.Fatalf("null lifecycle throws still use unsafe diagnostic formatting:\n%s", got)
+	}
+}

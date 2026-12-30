@@ -2,31 +2,9 @@
 
 package bgxfrontend
 
-import (
-	"encoding/binary"
-	"os"
-)
+import "golang.org/x/sys/cpu"
 
-var hasNEON = detectARMv7NEON()
-
-// detectARMv7NEON reads Linux /proc/self/auxv AT_HWCAP (type 16) and checks HWCAP_NEON (bit 12).
-func detectARMv7NEON() bool {
-	data, err := os.ReadFile("/proc/self/auxv")
-	if err != nil {
-		return false
-	}
-	for i := 0; i+8 <= len(data); i += 8 {
-		tag := binary.LittleEndian.Uint32(data[i : i+4])
-		val := binary.LittleEndian.Uint32(data[i+4 : i+8])
-		if tag == 0 {
-			break
-		}
-		if tag == 16 { // AT_HWCAP
-			return (val & (1 << 12)) != 0 // HWCAP_NEON
-		}
-	}
-	return false
-}
+var hasNEON = cpu.ARM.HasNEON
 
 //go:noescape
 func dotF32NEON(a, b *float32, n int) float32

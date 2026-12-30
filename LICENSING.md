@@ -18,4 +18,5 @@ The following components keep their own licences and are not relicensed by the p
 - `third_party/installer/` keeps the licences of xz, purego, and Go-derived code. See its `LICENSE`, `GO-LICENSE`, and `README.md` files.
 - `third_party/xwax/` is GPL-3.0 from Mixxx/xwax (see `third_party/xwax/ATTRIBUTION.md`). It is compiled only into the standalone `enginex-dvsd` process (`tools/dvs/`) and is never linked into `libengine-ui-hook.so` or any `LICENSE-EXCEPTION` path.
 - Mods under `docs/mods/` keep the licence stated in each Mod's own README or package metadata.
+- `tools/ui-mod/unicode_like.h` holds a table of capital and small letters from the Unicode Character Database (Unicode License v3, its notice stands in the file) and a comparison adapted from SQLite, which is in the public domain. It is compiled into the UI hook.
 - Any other vendored or third-party file that carries its own `LICENSE`, `COPYING`, SPDX identifier, or equivalent notice keeps those terms.

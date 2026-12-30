@@ -292,6 +292,30 @@ class RemoteHintSourceTest(unittest.TestCase):
             self.assertIn(want, layer)
         self.assertIn("scHintBox.px.both", layer)
 
+    def test_the_word_on_a_song_that_still_comes_in(self):
+        """A deck that has got to where its song is not here yet, or whose song broke off, says so on its own waveform (pkg/webui/play_along.go)."""
+        out = bp.hint_layer(self.SLIP)
+        layer = out[out.index("property string scComingUri"):out.index("property bool scHintHost")]
+        for want in ('root.scTr("/Engine/Deck" + slipWaveform.deckIndex + "/Track/TrackUri")', "uri: slipWaveform.scComingUri", "root.scComing[uri.slice(24)]",
+                     "slipWaveform.scHintHost && Math.min(width, height) >= 40", "rotation: -slipWaveform.rotation", "wrapMode: Text.WordWrap"):
+            self.assertIn(want, layer)
+        self.assertNotIn("slipWaveform.rotation === 0", layer)  # SYSTEM ONE's waveforms stand
+        self.assertEqual(len("streaming://TIDAL/Track/"), 24)
+        self.assertNotIn("@", layer)
+        # Nothing is made while no song is in trouble, and the answer of the service sets and clears it.
+        self.assertIn("active: typeof root !== \"undefined\" && !!root && !!root.scComing", out)
+        self.assertIn("(scComing || v.coming)) scComing = v.coming && Object.keys(v.coming).length ? v.coming : null", bp.SERVICES_MAIN)
+        # A silent deck says it within two seconds, and stops saying it as fast; the screen asks that often only while a song may come in.
+        self.assertIn("root.scAskSoon = 4", layer)
+        self.assertIn("scSongsCome = !!v.coming", bp.SERVICES_MAIN)
+        self.assertIn("interval: root.scSongsCome || root.scAskSoon > 0 ? 1500 : (", bp.SERVICES_MAIN)
+        self.assertIn("if (root.scAskSoon > 0) root.scAskSoon--", bp.SERVICES_MAIN)  # an unchanged answer is not applied: the count ends by itself
+        known = {line.split("\t")[0]: line for line in SOURCE.with_name("i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        texts = re.findall(r'"([A-Z][^"]+ [^"]+)"', layer[layer.index("text: ["):])
+        self.assertEqual(len(texts), 2)
+        for text in texts:
+            self.assertEqual(known[text].count("\t"), 3, text)
+
     ROTATEABLE = ("import QtQuick 2.0\n\nRectangle {\n    id: rotateableSlipWaveform\n"
                   "    SlipWaveform {\n        id: slipWaveform\n\n        width: 10\n    }\n}\n")
 

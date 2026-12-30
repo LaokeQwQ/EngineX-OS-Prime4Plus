@@ -18,11 +18,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 	qrcode "github.com/skip2/go-qrcode"
 )
@@ -64,7 +64,7 @@ type loginFlow struct {
 // QR login works with nothing set. An owner's own ID (spotifyClientPath) wins.
 var DefaultSpotifyClientID = providers.SpotifyBuiltinClientID
 
-var spotifyClientIDRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
+var spotifyClientIDRe = lazyre.New(`^[0-9a-f]{32}$`)
 
 // deezerOwner is the linked profile and, if given, the login cookie.
 type deezerOwner struct{ UserID, ARL string }

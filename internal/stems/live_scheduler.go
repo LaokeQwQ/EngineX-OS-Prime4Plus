@@ -86,10 +86,21 @@ type liveTrack struct {
 	// No per-segment queue or goroutines: priorities are evaluated lazily.
 	offset                           int64
 	play, ahead, count, done, cursor int
+	at                               int64      // the last place the deck was heard of
+	loop                             FrameRange // the loop that is set, or the stretch the deck has come back in; empty while it only goes on
+	set                              loopState  // whether the deck has told that loop, or only its jumps
 	rendered                         []uint64
 	due                              time.Time
 	busy                             bool
 }
+type loopState uint8
+
+const (
+	loopSeen loopState = iota // found out from the deck's jumps
+	loopOpen                  // IN is pressed, OUT is still to come
+	loopSet
+)
+
 type liveDeck struct {
 	generation uint64
 	opening    context.CancelFunc
@@ -360,21 +371,26 @@ func (s *LiveScheduler) OnTrackLoadContext(ctx context.Context, deck int, req Tr
 		return fail(errors.New("cannot allocate live shared memory"))
 	}
 	d.track = &liveTrack{reader: r, rate: rate, channels: ch, total: total, core: int64(frames), pad: int64(rate * o.PadSeconds), ring: ring}
-	s.reset(d, req.StartFrame, 3, time.Time{})
+	s.reset(d, req.StartFrame, req.StartFrame, 3, time.Time{})
 	s.writeDeckIndex(deck)
 	return nil
 }
 
-func (s *LiveScheduler) reset(d *liveDeck, frame int64, ahead int, due time.Time) {
+// reset begins anew around frame, with a piece that begins at from.
+func (s *LiveScheduler) reset(d *liveDeck, from, frame int64, ahead int, due time.Time) {
 	t := d.track
 	t.ring.invalidate(d.generation)
 	if s.inflight == t || s.inflight != nil && s.priority == PriorityBackground {
 		s.cancel()
 	}
 	t.due = due
-	t.offset = frame % t.core
-	t.play = t.index(frame)
-	t.ahead = min(ahead, len(t.ring.slots)-1)
+	t.offset = from % t.core
+	t.play, t.at = t.index(frame), frame
+	room := len(t.ring.slots) - 1
+	if room > 2 {
+		room-- // one piece stays for the place the deck has just come from
+	}
+	t.ahead = min(ahead, room)
 	t.count = t.index(t.total-1) + 1
 	t.cursor, t.done = 0, 0
 	words := (t.count + 63) / 64
@@ -385,6 +401,82 @@ func (s *LiveScheduler) reset(d *liveDeck, frame int64, ahead int, due time.Time
 		clear(t.rendered)
 	}
 	s.signal()
+}
+
+// wanted lists the pieces that stay in memory, the most needed first and no more than there is room for: the one that plays and the next one; in a
+// loop the two it begins with, however long it is, for the deck comes back to them at every pass, and all of its pieces as long as they fit; then
+// those further ahead. The first of them are also made when they are not there. The one behind comes last and only stays: a beat jump and a cue
+// just passed go back to it.
+func (t *liveTrack) wanted() (pieces []int, made int) {
+	room := len(t.ring.slots)
+	pieces = make([]int, 0, room)
+	add := func(i int) {
+		if i >= 0 && i < t.count && len(pieces) < room && !slices.Contains(pieces, i) {
+			pieces = append(pieces, i)
+		}
+	}
+	play, first, last := t.play, t.index(t.loop.StartFrame), t.index(max(0, t.loop.EndFrame-1))
+	loop := t.loop.EndFrame > 0 && first <= play && play <= last+1
+	if loop && t.set == loopSet {
+		play = min(play, last) // it turns at its end, wherever we hear of the deck
+	}
+	add(play)
+	add(play + 1)
+	if loop {
+		add(first)
+		add(first + 1)
+		if last+1-first < room { // with the one behind its end, where the deck goes on when it leaves the loop
+			for i := first + 2; i <= last+1; i++ {
+				add(i)
+			}
+		}
+	}
+	for i := play + 2; i <= play+t.ahead; i++ {
+		add(i)
+	}
+	made = len(pieces)
+	add(play - 1)
+	return pieces, made
+}
+
+// moved notes where the deck is. A step back is the start of a loop nobody has told us of; half a second past the end the deck has left it.
+func (t *liveTrack) moved(frame int64, back bool) {
+	switch {
+	case t.set == loopSet:
+	case t.set == loopOpen:
+		t.loop.EndFrame = max(frame, t.loop.StartFrame) + 1
+	case back && t.at-frame <= int64(len(t.ring.slots))*t.core:
+		// An unreported ROLL or slip loop is safe to infer while its span fits
+		// in the resident pieces. Longer jumps are ordinary seeks.
+		t.loop = FrameRange{frame, max(t.at, frame) + 1}
+	case back:
+		t.loop = FrameRange{}
+	case frame < t.loop.StartFrame || frame > t.loop.EndFrame+int64(t.rate)/2:
+		t.loop = FrameRange{}
+	}
+	t.at = frame
+}
+
+// OnLoop notes the loop that is set on a deck, in the song's frames, as soon as it is set: its first pieces are still there then. At the end of a
+// longer one they were gone, and the whole song played until they were made again (#606). Without an end IN is pressed and OUT still to come, the
+// zero FrameRange takes the loop away. EndFrame -1 means IN at frame zero. False: that deck has no song here yet.
+func (s *LiveScheduler) OnLoop(deck int, loop FrameRange) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.allowed() || deck < 1 || deck > liveDeckCount || s.decks[deck-1].track == nil {
+		return false
+	}
+	t := s.decks[deck-1].track
+	switch {
+	case loop.EndFrame > loop.StartFrame && loop.StartFrame >= 0:
+		t.set, t.loop = loopSet, FrameRange{loop.StartFrame, min(loop.EndFrame, t.total)}
+	case loop.StartFrame > 0 || loop.StartFrame == 0 && loop.EndFrame == -1:
+		t.set, t.loop = loopOpen, FrameRange{loop.StartFrame, max(t.at, loop.StartFrame) + 1}
+	default:
+		t.set, t.loop = loopSeen, FrameRange{}
+	}
+	s.signal()
+	return true
 }
 
 func (t *liveTrack) index(frame int64) int {
@@ -428,17 +520,28 @@ func (s *LiveScheduler) seek(deck int, frame int64, debounce bool) error {
 	if t == nil || frame < 0 || frame >= t.total {
 		return errors.New("invalid live seek")
 	}
-	// Invalidate at the first touch, not at the end of the debounce: the
-	// audio hook must not keep using the previous generation while sliding.
 	var due time.Time
 	now := time.Now()
-	if !debounce || !t.due.After(now) {
-		d.generation++
-	}
 	if debounce {
 		due = now.Add(s.opts.DebounceWindow)
 	}
-	s.reset(d, frame, 2, due)
+	// The piece of that place is in memory: a loop begins again, a beat jump, a cue close by, a hand on the platter. Pieces lie by the
+	// song's own frames, so all of them still count. Thrown away, the whole song played at every pass of a loop until its first piece was
+	// made again, with the parts the DJ had taken out (#606).
+	t.moved(frame, frame < t.at)
+	if i := t.index(frame); t.ring.contains(i) {
+		t.play, t.due = i, due
+		s.signal()
+		return nil
+	}
+	// Invalidate at the first touch, not at the end of the debounce: the
+	// audio hook must not keep using the previous generation while sliding.
+	if !debounce || !t.due.After(now) || atomic.LoadUint32(&t.ring.header.Active) != 0 {
+		d.generation++
+	}
+	// We hear of a jump up to a tenth of a second after it, one time later than the next. The pieces begin a bit before that place: the next press
+	// of the same cue, and the next pass of a loop nobody has told us of, find theirs.
+	s.reset(d, max(0, frame-int64(t.rate)/4), frame, 2, due)
 	s.writeDeckIndex(deck)
 	return nil
 }
@@ -452,6 +555,7 @@ func (s *LiveScheduler) OnPlayheadAdvance(deck int, frame int64) {
 	if t == nil || frame < 0 || frame >= t.total || time.Now().Before(t.due) {
 		return
 	}
+	t.moved(frame, false)
 	i := t.index(frame)
 	if t.play != i {
 		t.play = i
@@ -525,13 +629,14 @@ func (t *liveTrack) pick(priority int) int {
 			return t.play
 		}
 	case PriorityLookahead:
-		for i := t.play + 1; i < t.count && i <= t.play+t.ahead; i++ {
+		pieces, made := t.wanted()
+		for _, i := range pieces[1:made] {
 			if !t.ring.contains(i) {
 				return i
 			}
 		}
 	case PriorityBackground:
-		if t.done == t.count || t.ring.victim(t.play, t.ahead) < 0 {
+		if pieces, _ := t.wanted(); t.done == t.count || t.ring.victim(t.play, pieces) < 0 {
 			return -1
 		}
 		for t.cursor < t.count && (t.rendered[t.cursor/64]&(1<<(t.cursor%64))) != 0 {
@@ -633,7 +738,8 @@ func (s *LiveScheduler) run() {
 		case err != nil:
 			s.clear(d, "live audio slice failed")
 		default:
-			if slot := t.ring.victim(t.play, t.ahead); slot >= 0 {
+			pieces, _ := t.wanted()
+			if slot := t.ring.victim(t.play, pieces); slot >= 0 {
 				t.ring.publish(slot, index, res)
 				mask := uint64(1) << (index % 64)
 				if t.rendered[index/64]&mask == 0 {

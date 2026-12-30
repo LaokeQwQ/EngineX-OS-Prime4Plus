@@ -247,6 +247,7 @@ static void cfx_space_process(struct cfx_processor *p, const float *const *in, f
             s->coef_valid = 0u;
             cfx_sp_coefs(s);
         }
+        send *= cfx_first_ms(p->tick, p->rate);
         float wl = cfx_clampf(cfx_san(xl), -cfx_sp_in_limit, cfx_sp_in_limit) * send;
         float wr = cfx_clampf(cfx_san(xr), -cfx_sp_in_limit, cfx_sp_in_limit) * send;
         float wv[2];

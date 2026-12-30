@@ -174,7 +174,7 @@ func TestPreferLoudness(t *testing.T) {
 		{"an unstamped reading (trusted) beats a stale stamped one", legacy, stale, now, true},
 		{"same reading: no change", cur, cur, now, false},
 	} {
-		if got := PreferLoudness(c.a, c.b, c.fi); got != c.want {
+		if got := PreferLoudness(c.a, c.b, c.fi, false); got != c.want {
 			t.Errorf("%s: %v", c.name, got)
 		}
 	}
@@ -188,7 +188,7 @@ func TestPreferLoudness(t *testing.T) {
 	}
 	for i, a := range tied {
 		for j, b := range tied {
-			ab, ba := PreferLoudness(a, b, now), PreferLoudness(b, a, now)
+			ab, ba := PreferLoudness(a, b, now, false), PreferLoudness(b, a, now, false)
 			if i == j && (ab || ba) {
 				t.Errorf("%d against itself wins", i)
 			}

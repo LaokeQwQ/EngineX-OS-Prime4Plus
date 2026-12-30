@@ -239,10 +239,12 @@ static void test_rekordbox_wave_elsewhere(void) {
         if (k == 2) rbw_put_file(SC_RBW_COPY, rbw_copy_reply, rbw_copy_size / 2);
         rbw_new_builder(blocks, 1, "LIBRARY/Contents/a.mp3");
         rbw_job_file(rbw_copy);
-        rbw_expect(rbw_answers, 0);
+        rbw_expect(&(struct rbw_answer){404, (const unsigned char *)"{}", 2, 0}, 1);
         waveform_job_run(rbw_job);
         if (k == 1) assert(!pthread_join(late, NULL));
-        assert(rbw_marked == (k < 2 ? blocks : 0) && rbw_stock_runs == 1 && !rbw_asked);
+        // Turned round: a copy with no picture beside it at all asks stream-sync once, before Engine calculates one.
+        assert(rbw_marked == (k < 2 ? blocks : 0) && rbw_stock_runs == 1 && rbw_asked == (k == 3));
+        assert(k != 3 || (strstr(rbw_request, "POST /v1/enginex/shadow/copy-wave ") && strstr(rbw_request, "/a.mp3\"}")));
         char gone[PATH_MAX];
         snprintf(gone, sizeof gone, "%s" SC_RBW_COPY, rbw_copy);
         assert(unlink(gone) == 0 || k == 3);
@@ -438,22 +440,54 @@ static void test_wave_share(void) {
     char beside[PATH_MAX + 8];
     snprintf(beside, sizeof beside, "%s%s", copy, SC_RBW_COPY);
     wf_run_orig = rbw_stock_run, wf_activate = rbw_wave_signal;
-    for (int k = 0; k < 6; k++) { // whole; peaks not known; the RGB style's blocks; another length; cut short; more missing than there is
+    // Whole; the copy's row has no peaks; the file has none and the copy's row neither; none in the file, the row's are kept; two
+    // blocks to an entry; taken up to here. Not taken: three blocks to an entry, the RGB style's blocks, another length, cut short, more
+    // missing than there is.
+    static const float theirs[3] = {0.25f, 0.5f, 0.125f};
+    for (int k = 0; k < 10; k++) {
         static unsigned char mine[60 + 6 * 6300];
-        const int32_t h[6] = {k == 2 ? 140 : RBW_FRAMES, k == 3 ? 6200 : 6300, 1, k == 3 ? 6200 : 6300, 0, k == 5 ? 6301 : 13};
-        memcpy(mine, "EXWAVE1", 8), memcpy(mine + 8, h, sizeof h);
-        for (int i = 0; i < 6300; i++)
+        const int step = k == 4 ? 2 : k == 5 ? 3 : 1, blocks = k == 7 ? 6200 : 6300, known = k != 1 && k != 2;
+        const int32_t h[6] = {k == 6 ? 140 : RBW_FRAMES, blocks, step, (blocks + step - 1) / step, 0, k == 9 ? 6301 : 13};
+        memset(mine, 0, 60), memcpy(mine, "EXWAVE1", 8), memcpy(mine + 8, h, sizeof h);
+        if (k != 2 && k != 3) memcpy(mine + 48, theirs, sizeof theirs);
+        for (int i = 0; i < h[3]; i++)
             for (int c = 0; c < 6; c++) mine[60 + 6 * i + c] = i == 77 ? 255 : (unsigned char)((i + 40 * c) % 200);
-        f = fopen(beside, "wb"), fwrite(mine, 1, 60 + 6 * (size_t)h[3] - (k == 4), f), fclose(f);
-        rbw_new_builder(6300, k != 1, "PLAIN/Music/a.mp3"), rbw_job_file(copy);
+        f = fopen(beside, "wb"), fwrite(mine, 1, 60 + 6 * (size_t)h[3] - (k == 8), f), fclose(f);
+        rbw_new_builder(6300, known, "PLAIN/Music/a.mp3"), rbw_job_file(copy);
         waveform_job_run(rbw_job);
-        assert(rbw_stock_runs == 1 && rbw_marked == (k ? 0 : 6300) && rbw_signalled == (k ? 0 : 6300));
-        for (int i = 0; !k && i < 6300; i++) {
+        const int taken = k != 2 && k < 5;
+        assert(rbw_stock_runs == 1 && rbw_marked == (taken ? 6300 : 0) && rbw_signalled == rbw_marked);
+        if (!taken) {
+            assert(rbw_builder[WF_B_PEAKS_KNOWN] == (uchar)known); // as it was: Engine calculates as the official one does
+            continue;
+        }
+        // The peaks the source drew with are the copy's now, whatever its row said, and the builder knows them: at the end it
+        // leaves the blocks alone.
+        float peaks[3];
+        memcpy(peaks, rbw_builder + WF_B_PEAKS, sizeof peaks);
+        assert(rbw_builder[WF_B_PEAKS_KNOWN] == 1 && !memcmp(peaks, k == 3 ? (const float[3]){0.7f, 0.4f, 0.2f} : theirs, sizeof peaks));
+        for (int i = 0; i < 6300; i++) {
             assert(sc_ws_untouched(rbw_blocks[i]) == (i >= 6300 - 13)); // all ones: a block nobody has done, as at the end of the source's
             if (i >= 6300 - 13) continue;
-            for (int c = 0; c < 6; c++) assert(i == 77 ? rbw_blocks[i][c] >= 0xfffe : rbw_blocks[i][c] == 257 * ((i + 40 * c) % 200));
+            const int e = i / step;
+            for (int c = 0; c < 6; c++) assert(e == 77 ? rbw_blocks[i][c] >= 0xfffe : rbw_blocks[i][c] == 257 * ((e + 40 * c) % 200));
         }
-        assert(k || (rbw_blocks[6300][0] == 0xffff && rbw_blocks[6300][5] == 0xffff)); // none beyond
+        assert(rbw_blocks[6300][0] == 0xffff && rbw_blocks[6300][5] == 0xffff); // none beyond
+    }
+    // The source draws in another style: its blocks do not fit this builder, rekordbox's picture beside them does.
+    {
+        static unsigned char mine[60 + 6 * 300], theirs_rbx[64 + 3 * 9000];
+        const int32_t h[6] = {140, 300, 1, 300, 0, 0};
+        memcpy(mine, "EXWAVE1", 8), memcpy(mine + 8, h, sizeof h);
+        f = fopen(beside, "wb"), fwrite(mine, 1, sizeof mine, f), fclose(f);
+        const size_t size = rbw_wave_reply(theirs_rbx, 9000, 0);
+        char more[sizeof beside];
+        snprintf(more, sizeof more, "%s" SC_RBW_COPY_MORE SC_RBW_COPY, copy);
+        f = fopen(more, "wb"), fwrite(theirs_rbx, 1, size, f), fclose(f);
+        rbw_new_builder(6300, 0, "PLAIN/Music/a.mp3"), rbw_job_file(copy);
+        waveform_job_run(rbw_job);
+        assert(rbw_marked == 6300 && rbw_stock_runs == 1 && abs((int)rbw_blocks[100][1] - (int)(128 / 255.f * 0.3f * 65535)) < 140);
+        unlink(more);
     }
     unlink(beside);
     wf_run_orig = wsh_run;

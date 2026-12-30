@@ -106,6 +106,7 @@ func TestPeerServersOverLinkBrowsePlayAndZeroCredentials(t *testing.T) {
 	davUser := "davuser"
 	davAudio := testMP3(120)
 	var authedGets atomic.Int32
+	var denied atomic.Bool
 	davSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(davUser+":"+davSecret))
 		if r.Header.Get("Authorization") != wantAuth {
@@ -131,6 +132,11 @@ func TestPeerServersOverLinkBrowsePlayAndZeroCredentials(t *testing.T) {
 			io.WriteString(w, body)
 		case http.MethodGet:
 			authedGets.Add(1)
+			if denied.Load() {
+				w.Header()["Content-Type"] = nil
+				_, _ = io.WriteString(w, "Access denied")
+				return
+			}
 			w.Header().Set("Content-Type", "audio/mpeg")
 			w.Write(davAudio)
 		default:
@@ -222,6 +228,14 @@ func TestPeerServersOverLinkBrowsePlayAndZeroCredentials(t *testing.T) {
 		t.Fatalf("unexpected album %q", rowAlbum(davTrack))
 	}
 	davTrackID := rowID(davTrack)
+	t.Run("a message instead of the song", func(t *testing.T) {
+		denied.Store(true)
+		defer denied.Store(false)
+		track := refOf(rigB.s.tidal, davTrackID).track
+		k, _ := kindOfPeerProvider(track.Provider)
+		_, server, id, _ := splitPeerServerScopedID(track.ID)
+		tidalGet(t, rigA.gw.URL, "/peer/servers/"+k.scope+"/"+server+"/track?id="+url.QueryEscape(id), http.StatusBadGateway, nil)
+	})
 	if code, got := rigB.stream(t, davTrackID); code != 200 || !bytes.Equal(got, davAudio) {
 		t.Fatalf("stream linked WebDAV: HTTP %d len=%d want=%d", code, len(got), len(davAudio))
 	}

@@ -17,15 +17,15 @@ Python 3 标准库实现容器解析；文件系统操作需要 `debugfs`、`e2f
 整套发布镜像用 `build-release.sh` 生成（在编译机上、仓库根目录执行）：它把五个工具编成一个 ARMv7 静态 `enginex-suite.xz`（rb-bridge、stream-sync、engine-guardian、stems-processor、enginex-deemixd），把 UI 包打成 `ui-packs.tar.xz`，与 `rootfs-overlay` 和 `fsck.hfsplus` 组成 overlay。每组底包只打一次，然后按 `<型号前缀>-<版本>-EngineX-OS-<品牌型号>-Update.img` 复制成各型号的文件名（Engine 在 U 盘上按 `<前缀>-<数字和点>-…Update.img` 找包）。最后逐个 `info` 校验，并生成 `SHA256SUMS.txt`。
 
 ```bash
-sh tools/az01-packer/build-release.sh 5.4.0.5 <firmware-lab>/fw-5.4.0 \
-  /path/to/one_key.pub /path/to/fsck.hfsplus <firmware-lab>/release-5.4.0.5
+sh tools/az01-packer/build-release.sh 5.4.0.6 <firmware-lab>/fw-5.4.0 \
+  /path/to/one_key.pub /path/to/fsck.hfsplus <firmware-lab>/release-5.4.0.6
 ```
 
 公开发布的最后两步：`build-installer.sh <版本> <输出目录>` 把 4 个安装器加进 `SHA256SUMS.txt`，然后 `ENGINEX_RELEASE_KEY=<发布私钥文件> sh tools/az01-packer/sign-release.sh <输出目录>` 用 Ed25519 发布密钥签名，写出 `SHA256SUMS.txt.sig`（#239，5.3.0.5 起碟机和安装器都要求签名有效；必须在 `build-installer.sh` 之后，因为它会重写清单）。仓库里没有内置发布公钥时 `build-release.sh`（第 3 个参数 `none`）直接停止。
 
 镜像首次启动（以及每次换版本）时，`enginex-prepare` 会把 `ui-packs.tar.xz` 解到 `/data/enginex/ui/{packs,icons}`，清除 safe-mode 和启动计数，并写入 `.pack-version` 和 `/data/enginex/version.txt`。`engine.service` 排在它之后启动。版本号和 UI 包归档（`.pack-id` 记录其 sha256）都没变时不会覆盖手工部署的 UI 包；同版本号重打包的镜像会重新安装。
 
-`patch-rootfs --set-version 5.4.0.5` 写入 `/etc/enginex/version.txt`（碟机「检查更新」读取它，与 Release tag 比较）。`/etc` 刷新 epoch 由版本号和 overlay 中 `/etc` 文件内容的哈希组成：升级后首次启动会删除 `/data/system/etc/overlay` 上层里这些文件的旧副本（如现场部署过的 guard、hook、drop-in），避免旧文件遮住新镜像。overlay 带有 `usr/local/bin/enginex-debloat` 时，打包会对镜像离线执行它（`--root`），网口千兆、IRQ 亲和、禁用自动擦除和遥测屏蔽在出厂镜像里就生效。
+`patch-rootfs --set-version 5.4.0.6` 写入 `/etc/enginex/version.txt`（碟机「检查更新」读取它，与 Release tag 比较）。`/etc` 刷新 epoch 由版本号和 overlay 中 `/etc` 文件内容的哈希组成：升级后首次启动会删除 `/data/system/etc/overlay` 上层里这些文件的旧副本（如现场部署过的 guard、hook、drop-in），避免旧文件遮住新镜像。overlay 带有 `usr/local/bin/enginex-debloat` 时，打包会对镜像离线执行它（`--root`），网口千兆、IRQ 亲和、禁用自动擦除和遥测屏蔽在出厂镜像里就生效。
 
 辅助研究入口：`inspect_fit.py <4.3.4.img> [--extract-rootfs <外部新文件>]` 仅解析、校验和提取旧 FIT；`probe_performance.py <Database2/m.db>` 用只读 SQLite URI 解析随包 Demo 的 PerformanceData，输出字段/未知尾部与 blob 哈希，不修改数据库。
 
@@ -77,3 +77,16 @@ python3 tools/az01-packer/az01_packer.py repack \
 ```bash
 python3 -m unittest discover -s tools/az01-packer -v 2>&1 | cut -c1-200 | head -40
 ```
+
+## Every button of a panel, start after start (`restart-keys-probe.qml`)
+
+`fx-led-sandbox.sh` with `FXLED_STARTS` keeps one unit alive through several starts of Engine, made as on a deck: `engine-ui-guard pre`, `launch` and `stop` with `watch` beside it (`unit-life.sh.inc`), a restart by the service, one after a changed setting (Engine quits by itself) or a power cut. `restart-keys-probe.qml` takes the list of controls from the board's own button file (`restart_keys_panel.py`), presses each, and writes down what changed on all four decks, where the knob and BACK lead, and whether BACK leaves what a press opened; the panel trace has the lights. `restart_keys_report.py` compares the starts of one unit.
+
+```sh
+FXLED_BOARD=JP07 FXLED_STARTS='first:quick,lib,role=off setting:quick,role=13 restart:quick,role=13 kill:quick,role=13' \
+    FXLED_PACKS=<build_packs output> FXLED_SUITE=<armhf enginex-suite> FXLED_SECONDS=900 \
+    enginex-run sandbox -- bash tools/az01-packer/fx-led-sandbox.sh <new-dir> tools/az01-packer/restart-keys-probe.qml
+python3 tools/az01-packer/restart_keys_report.py <new-dir>/run
+```
+
+A start is `first|restart|setting|kill:<plan>`. In the plan: `quick` presses each button once; `held`, `twice`, `shift` add those; `lib` repeats the browse controls with the library open; `layer` presses each again after LAYER; `only=<regex>` picks controls; `role=<off|auto|13|24|12|34|1|2|3|4>` is Show Linked Player and Deck Role for this start; `number=<n>` gives the unit that player number. JP14 needs `FXLED_ENGINE_ARGS=-skipFirmwareUpdate`. The report's `--against <arm>` lists the controls that do less in any start than in the first start of that arm (a player without the linked layout), `--dead` those that did nothing, `--lights` every blink caught differently.

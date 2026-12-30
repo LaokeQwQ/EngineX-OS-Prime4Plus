@@ -418,6 +418,92 @@ func TestVerifyRemountPublishedFailsClosedOnStatAndSnapshotErrors(t *testing.T) 
 	}
 }
 
+func TestRBBridgeCuesFromUnitRollsBackHotJournal(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	mount := filepath.Join(base, "stick")
+	t.Setenv(rbstate.StageEnv, filepath.Join(base, "stage"))
+	t.Setenv("ENGINEX_RB_ONDEMAND", "0")
+	testfixture.Export(t, mount)
+	bridgetest.Import(t, mount)
+	if _, err := bridge.WriteBackCues(ctx, mount, bridge.WriteBackOptions{SkipPreparingCheck: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The mounted directory stands for the private view of the unit's saved library.
+	file := filepath.Join(mount, "Engine Library", "Database2", "m.db")
+	journal := file + "-journal"
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	read := func(p string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	const label = "Kept cue"
+	ms := 1200.0
+	if err := enginedb.SetQuickCue(ctx, db, 1, 1, label, "#00ff00", &ms); err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE Track SET lastEditTime=COALESCE(lastEditTime,0)+2 WHERE id=1`)
+	// Capture actual spilled SQLite pages and their rollback journal, then
+	// close the writer as a power cut would have done.
+	clean := read(file)
+	for _, q := range []string{`PRAGMA journal_mode=DELETE`, `PRAGMA cache_size=1`, `PRAGMA cache_spill=1`, `BEGIN IMMEDIATE`,
+		`UPDATE Track SET comment='unfinished ' || hex(randomblob(4000))`} {
+		exec(q)
+	}
+	during, hot := read(file), read(journal)
+	if len(hot) <= 512 || hot[0] == 0 || bytes.Equal(during, clean) {
+		t.Fatal("fixture did not spill SQLite pages with a hot journal")
+	}
+	exec(`ROLLBACK`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for p, b := range map[string][]byte{file: during, journal: hot} {
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"--mount-path", mount, "--cues-from-unit"}
+	var out bytes.Buffer
+	t.Setenv("ENGINEX_DRIVE_UNSEEN", "")
+	if err := RBBridge(args, &out); err == nil || !bytes.Equal(read(journal), hot) {
+		t.Fatalf("handover without private-mount authority changed the hot journal: %v", err)
+	}
+	t.Setenv("ENGINEX_DRIVE_UNSEEN", "1")
+	if err := RBBridge(args, &out); err != nil {
+		t.Fatalf("private handover with a %d-byte hot journal: %v", len(hot), err)
+	}
+	if st, err := os.Stat(journal); err == nil && st.Size() != 0 || err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("private handover did not clear the journal: %v", err)
+	}
+	analysis, err := rekordbox.ParseAnalysis(read(filepath.Join(mount, "PIONEER/USBANLZ/P001/ANLZ0000.EXT")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cue := range analysis.Cues {
+		if cue.HotCue == 2 && cue.TimeMS == 1200 && cue.Name == label {
+			return
+		}
+	}
+	t.Fatalf("the earlier committed cue did not reach the export: %+v", analysis.Cues)
+}
+
 func TestRBBridgeWriteBackDryRunFlag(t *testing.T) {
 	root := t.TempDir()
 	testfixture.Export(t, root)

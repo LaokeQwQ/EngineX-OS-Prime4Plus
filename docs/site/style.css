@@ -306,6 +306,8 @@ details.qa .a{padding:0 4px 16px;color:var(--dim)}
 /* ---- support: three ways, lit like the pads of a unit ---- */
 .sign{display:block;flex:none;width:1.25em;height:1.25em;fill:currentColor}
 .btn.gold{gap:10px;min-height:42px;padding:0 18px;color:var(--on-gold);background:linear-gradient(180deg,var(--gold-hi),var(--gold));border-color:#c98f26}
+.btn.star{gap:9px}
+.more.star{display:inline-flex;align-items:center;gap:7px}
 .btn.gold:hover{background:linear-gradient(180deg,#f6c868,#eab03c);text-decoration:none}
 .btn.gold:hover .sign,.give-tab:hover .sign,.give-fab:hover .sign,.pay:hover .pay-go .sign{animation:beat .7s ease-in-out}
 @keyframes beat{30%{transform:scale(1.18)}55%{transform:scale(.96)}75%{transform:scale(1.08)}}
@@ -314,6 +316,9 @@ details.qa .a{padding:0 4px 16px;color:var(--dim)}
 [lang^=zh] .home .give h2{letter-spacing:-.01em}
 .home .give-t p{margin-top:14px;font-size:17px;line-height:1.6;color:#b6c1cf}
 .home .give-t .give-f{margin-top:18px;font-size:13.5px;color:#8391a3}
+.home .give-t .give-s{margin:22px 0 12px;font-size:15px}
+.give-t .btn.star{min-height:40px;padding:0 16px;color:#e8edf4;background:none;border-color:#3a4656}
+.give-t .btn.star:hover{background:#1c2530;border-color:#6b7a8d}
 .pads{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
 .pay{--pay:#ee8727;position:relative;display:flex;flex-direction:column;align-items:center;gap:14px;padding:18px 16px 16px;border:1px solid #262d39;border-radius:16px;color:#f1f5f9;text-align:center;background:linear-gradient(180deg,#171b23,#11151b);box-shadow:inset 0 -3px 0 var(--pay),0 18px 38px -24px var(--pay);transition:border-color .18s,box-shadow .18s,transform .18s}
 .pay.wechat{--pay:#07c160}
@@ -383,6 +388,11 @@ html.held .top{padding-right:calc(24px + var(--bar,0px))}
 .gb-wait i:nth-child(5){background:#36a89d;animation-delay:-.44s}
 .gb-wait span{flex-basis:100%;text-align:center}
 .gb-form.here .gb-wait{display:none}
+.gb-check{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;padding:26px;text-align:center;background:#fafafa}
+.gb-check[hidden],.gb-foot a[hidden]{display:none}
+.gb-check>svg{width:52px;height:52px;color:#ee8727}
+.gb-check p{max-width:330px;margin:0;text-wrap:balance;font-size:15px;line-height:1.65;color:#475569}
+.gb-check .btn{min-width:180px}
 @keyframes gb-meter{from{transform:scaleY(.22)}to{transform:scaleY(1)}}
 .gb-code{display:flex;flex-direction:column;align-items:center;gap:18px;padding:26px 4px 0;text-align:center}
 .gb-q{display:block;width:min(288px,100%);padding:14px;border-radius:18px;background:#fff;box-shadow:0 0 0 1px var(--line),0 18px 40px -26px #000}

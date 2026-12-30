@@ -35,7 +35,9 @@ func (c *cdjLine) feed(b []byte, port int) {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	d.LastSeen = c.now
+	if d.LastSeen = c.now; !d.StatusAt.IsZero() {
+		d.StatusAt = c.now
+	}
 	c.s.shadow.observeAt(d, c.now)
 	prolinkMu.Lock()
 	defer prolinkMu.Unlock()

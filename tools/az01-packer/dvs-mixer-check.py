@@ -41,21 +41,21 @@ def main():
     on, off = changes
     usual = level(master, on - RATE)
     during = level(master, (on + off) // 2)
-    after = level(master, off + 5 * RATE)
+    after = level(master, off + 7 * RATE)
     want(usual > 300, "Deck 1 is heard before (level %.0f)" % usual)
-    want(abs(20 * math.log10(during / usual) + 6.02) < .3, "the master is 6 dB quieter while DVS has CH3 (%.2f dB)" % (20 * math.log10(max(during, 1) / usual)))
-    want(abs(20 * math.log10(max(after, 1) / usual)) < .1, "and as loud as before five seconds after (%.2f dB)" % (20 * math.log10(max(after, 1) / usual)))
-    # #506: whoever has turned MASTER up meanwhile must not get 6 dB at once.
+    want(abs(20 * math.log10(during / usual) + 10) < .3, "the master is 10 dB quieter while DVS has CH3 (%.2f dB)" % (20 * math.log10(max(during, 1) / usual)))
+    want(abs(20 * math.log10(max(after, 1) / usual)) < .1, "and as loud as before seven seconds after (%.2f dB)" % (20 * math.log10(max(after, 1) / usual)))
+    # #506: whoever has turned MASTER up meanwhile must not get 10 dB at once.
     back = next((k for k in range(off, off + RATE, PERIOD) if level(master, k) < usual * .05), off)
-    back = next((k for k in range(back, off + RATE, PERIOD) if level(master, k) > usual * .45), off) + PERIOD
-    rise = [20 * math.log10(max(level(master, k), 1) / usual) for k in range(back, back + 5 * RATE, PERIOD)]
-    want(-6.2 < rise[0] < -5.7, "it returns as quiet as it was (%.2f dB, %.0f ms after the change)" % (rise[0], (back - off) / RATE * 1000))
-    seconds = [rise[int(k * RATE / PERIOD)] for k in range(5)]
-    want(all(b > a for a, b in zip(seconds, seconds[1:4])) and 3.5 < next((k for k, v in enumerate(rise) if v > -.05), 0) * PERIOD / RATE < 4.5,
-         "and comes up in four seconds (each second: %s dB)" % ", ".join("%.2f" % v for v in seconds))
+    back = next((k for k in range(back, off + RATE, PERIOD) if level(master, k) > usual * .28), off) + PERIOD
+    rise = [20 * math.log10(max(level(master, k), 1) / usual) for k in range(back, back + 7 * RATE, PERIOD)]
+    want(-10.3 < rise[0] < -9.5, "it returns as quiet as it was (%.2f dB, %.0f ms after the change)" % (rise[0], (back - off) / RATE * 1000))
+    seconds = [rise[int(k * RATE / PERIOD)] for k in range(7)]
+    want(all(0 < b - a < 1.94 for a, b in zip(seconds, seconds[1:6])) and 5.5 < next((k for k, v in enumerate(rise) if v > -.05), 0) * PERIOD / RATE < 6.5,
+         "and comes up in six seconds, none of them steeper than until r10 (each second: %s dB)" % ", ".join("%.2f" % v for v in seconds))
     step = max(b - a for a, b in zip(rise, rise[1:]))
     want(step < .1, "without a step (at most %.3f dB in 12 ms)" % step)
-    others = [level(booth, k) / max(level(master, k), 1) for k in range(back, back + 4 * RATE, RATE // 4)]
+    others = [level(booth, k) / max(level(master, k), 1) for k in range(back, back + 6 * RATE, RATE // 4)]
     want(all(abs(v - 1) < .01 for v in others), "the booth with it")
     want(abs(level(booth, (on + off) // 2) - during) < 2, "the booth plays the master meanwhile")
     peak = max(max(master[on - RATE : off + RATE]), -min(master[on - RATE : off + RATE]))

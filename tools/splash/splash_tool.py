@@ -297,11 +297,12 @@ def _digit_two():
     return polys
 
 
-def _arc(cx, cy, rx, ry, t, a0, a1, steps=12):
-    """Convex quads along an elliptical stroke of thickness t, angles in degrees (y down)."""
+def _arc(cx, cy, rx, ry, t, a0, a1, steps=12, lap=0.15):
+    """Convex quads along an elliptical stroke of thickness t, angles in degrees (y down). lap: the part of a quad that lies on the one before it; under
+    a pixel of it leaves specks at the joints."""
     polys, a0, a1 = [], math.radians(a0), math.radians(a1)
     for i in range(steps):
-        t0 = a0 + (a1 - a0) * max(0.0, i - 0.15) / steps
+        t0 = a0 + (a1 - a0) * max(0.0, i - lap) / steps
         t1 = a0 + (a1 - a0) * (i + 1) / steps
         polys.append([(cx + rx * math.cos(t0), cy - ry * math.sin(t0)),
                       (cx + rx * math.cos(t1), cy - ry * math.sin(t1)),
@@ -317,31 +318,36 @@ def _digit_three():
             + [[(8.0, 748.0), (16.0, 748.0), (16.0, 754.0), (8.0, 754.0)]])
 
 
+def _digit_six():
+    """Sans-serif '6' for DIGIT_W=30, rows 727-775, ~6 px stroke: a round bowl and a stem that bends into it."""
+    return (_arc(15.0, 760.0, 15.0, 15.0, 6.0, 0, 370, steps=24, lap=0.5)
+            + _arc(30.0, 760.0, 30.0, 33.0, 6.0, 184, 104, lap=0.5))
+
+
+def _digit_eight():
+    """Sans-serif '8': the smaller bowl on top of the larger one."""
+    return (_arc(15.0, 738.5, 13.0, 11.5, 6.0, 0, 370, steps=24, lap=0.5)
+            + _arc(15.0, 760.5, 15.0, 14.5, 6.0, 0, 370, steps=24, lap=0.5))
+
+
+def _digit_nine():
+    """The '6' upside down."""
+    return [[(DIGIT_W - x, DIGIT_TOP + DIGIT_BOT - y) for x, y in quad] for quad in _digit_six()]
+
+
 DRAWN_GLYPHS = {
-    "1": [[(17, 727), (23, 727), (23, 775), (17, 775)],
-          [(17, 727), (21, 731), (7, 741), (5, 736)]],
     "2": _digit_two(),
     "3": _digit_three(),
+    "6": _digit_six(),
+    "8": _digit_eight(),
+    "9": _digit_nine(),
     "4": [[(18, 727), (24, 727), (24, 775), (18, 775)],             # stem
           [(0, 759), (30, 759), (30, 765), (0, 765)],               # bar
           [(18, 727), (24, 727), (6.5, 759), (0, 759)]],            # diagonal
-    "6": [[(2, 727), (27, 727), (27, 733), (2, 733)],
-          [(0, 729), (6, 729), (6, 773), (0, 773)],
-          [(4, 748), (28, 748), (28, 754), (4, 754)],
-          [(24, 750), (30, 750), (30, 773), (24, 773)],
-          [(2, 769), (28, 769), (28, 775), (2, 775)]],
+    "1": [[(17, 727), (23, 727), (23, 775), (17, 775)],
+          [(17, 727), (21, 731), (7, 741), (5, 736)]],
     "7": [[(0, 727), (30, 727), (30, 733), (0, 733)],
           [(23, 733), (30, 733), (14, 775), (7, 775)]],
-    "8": [[(2, 727), (28, 727), (28, 733), (2, 733)],
-          [(0, 729), (6, 729), (6, 773), (0, 773)],
-          [(24, 729), (30, 729), (30, 773), (24, 773)],
-          [(4, 748), (26, 748), (26, 754), (4, 754)],
-          [(2, 769), (28, 769), (28, 775), (2, 775)]],
-    "9": [[(2, 727), (28, 727), (28, 733), (2, 733)],
-          [(0, 729), (6, 729), (6, 752), (0, 752)],
-          [(2, 748), (26, 748), (26, 754), (2, 754)],
-          [(24, 729), (30, 729), (30, 773), (24, 773)],
-          [(2, 769), (28, 769), (28, 775), (2, 775)]],
 }
 
 

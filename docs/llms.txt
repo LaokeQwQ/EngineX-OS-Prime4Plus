@@ -1,6 +1,6 @@
 # EngineX OS
 
-> EngineX OS 5.4.0.5 is a free, open-source system for 16 standalone units from Denon DJ, Numark and Rane. It adds to the official Engine OS 5.4.0 and leaves your music and library as they are.
+> EngineX OS 5.4.0.6 is a free, open-source system for 16 standalone units from Denon DJ, Numark and Rane. It adds to the official Engine OS 5.4.0 and leaves your music and library as they are.
 
 Timecode turntables, Stems, streaming and rekordbox sticks, on the DJ unit you already own.
 
@@ -27,7 +27,7 @@ Timecode turntables, Stems, streaming and rekordbox sticks, on the DJ unit you a
 - More effects under your hands: 17 Color FX for the filter knob, from `Dub Echo` and `Space` to `Mobius Saw`: one for everything, or a different one on each button. Works on: Every all-in-one; which effect on which model is in the table below.
 - A screen set up your way: Waveforms in Denon, RGB or 3-Band colours, a screen from 75 to 110 percent, and five views of your own that are still there after a restart. Works on: All 16 models.
 - The Web Console, on your phone: The unit has a page of its own, which a phone or computer in the same network opens with the access code. It has five areas, Music, Library, Deck, Live and Mods, and the first screen says how things stand in each. There you send songs over Wi-Fi, manage Stems, look up a setting by its name and download the logs. Works on: All 16 models.
-- Careful with your drives, quick on stage: Open a borrowed stick read-only: it plays as usual and nothing is written to it. The unit asks when you plug one in. Works on: All 16 models.
+- Careful with your drives, quick on stage: Open a borrowed stick read-only: it plays as usual and nothing is written to it. To be asked for every stick, choose `Profile → Library → Read-only media → Ask when inserted`. Works on: All 16 models.
 
 ## Which model can do what
 
@@ -41,7 +41,7 @@ All 16 have Stems on the pads, streaming, rekordbox sticks, Pro DJ Link, read-on
 | **SYSTEM ONE** | **2** | 2 | – | ● | Official | ● | – | Official | Official |
 | **SC LIVE 2** | – | 2 | – | ● | ● | ● | ● | ● | ● |
 | **PRIME 2, PRIME GO, PRIME GO+** | – | 2 | – | ● | ● | ● | ● | ● | – |
-| **Mixstream Pro, Mixstream Pro+, Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | – |
+| **Mixstream Pro, Mixstream Pro+, Mixstream Pro Go** | – | 2 | – | ● | ● | ● | – | ● | ● |
 | **SC5000, SC5000M, SC6000, SC6000M** | – | 2+2 | 2 or 4 decks | – | ● | – | – | – | – |
 
 DVS: turntables go on CH3 and CH4 of PRIME 4, PRIME 4+ and PRIME 4 G2; on SC LIVE 4 and SYSTEM ONE the first one goes on AUX (Deck 1), the second one on MIC 1 and MIC 2 (Deck 2). 2+2: the player's own two decks plus two of a linked player. On LINE: a linked player or CDJ is shown on a channel set to LINE. Official: a function of the official system, left alone by EngineX. On models without DVS no turntable signal reaches the software, so the setting is not there.

@@ -37,6 +37,7 @@ var dropTypes = map[string]bool{".mp3": true, ".flac": true, ".wav": true, ".aif
 
 type dropDrive struct {
 	Name  string `json:"name"`
+	Mount string `json:"mount"`
 	Kind  string `json:"kind"` // internal (eMMC), hd (internal SATA), sd, usb, or drive when unknown
 	Free  int64  `json:"free"`
 	Total int64  `json:"total"`
@@ -133,7 +134,11 @@ func (s *Server) dropDrives() []dropDrive {
 			}
 		}
 		seenNames[e.Name()] = true
-		out = append(out, dropDrive{Name: e.Name(), Kind: kind, Free: free, Total: total, Path: p})
+		mount := "internal"
+		if kind != "internal" {
+			mount = driveMount(p)
+		}
+		out = append(out, dropDrive{Name: e.Name(), Mount: mount, Kind: kind, Free: free, Total: total, Path: p})
 	}
 	if !seenInternal && dataInfo != nil {
 		if free, total, ro, err := freeSpace(dataDir); err == nil && !ro && total > 0 {
@@ -142,7 +147,7 @@ func (s *Server) dropDrives() []dropDrive {
 				name = "internal"
 			}
 			if !seenNames[name] {
-				out = append(out, dropDrive{Name: name, Kind: "internal", Free: free, Total: total, Path: dataDir})
+				out = append(out, dropDrive{Name: name, Mount: "internal", Kind: "internal", Free: free, Total: total, Path: dataDir})
 			}
 		}
 	}
@@ -219,11 +224,11 @@ var dropRunning sync.Map
 // sweepDropParts removes the parts of uploads that a power cut or a pulled drive has ended: hidden files that nobody else removes, as
 // large as the song was so far. Ten minutes old at least, for a program that is just being replaced. A drive is looked through once in ten
 // minutes at most: a phone sends many songs one after the other.
-func (s *Server) sweepDropParts(drive string, now time.Time) {
-	if last, ok := s.dropSwept.Load(drive); ok && now.Sub(last.(time.Time)) < 10*time.Minute {
+func (s *Server) sweepDropParts(drive, key string, now time.Time) {
+	if last, ok := s.dropSwept.Load(key); ok && now.Sub(last.(time.Time)) < 10*time.Minute {
 		return
 	}
-	s.dropSwept.Store(drive, now)
+	s.dropSwept.Store(key, now)
 	folders, _ := os.ReadDir(filepath.Join(drive, dropDir))
 	for _, folder := range folders {
 		if !folder.IsDir() {
@@ -236,7 +241,7 @@ func (s *Server) sweepDropParts(drive string, now time.Time) {
 				continue
 			}
 			path := filepath.Join(dir, f.Name())
-			if _, mine := dropRunning.Load(path); mine {
+			if _, mine := dropRunning.Load(filepath.Join(key, dropDir, folder.Name(), f.Name())); mine {
 				continue
 			}
 			if st, err := f.Info(); err == nil && now.Sub(st.ModTime()) > 10*time.Minute {
@@ -253,13 +258,15 @@ var (
 
 // saveDrop streams src into dir/name, or "name (2).ext" and so on when the
 // name is taken. Nothing is left behind on failure.
-func saveDrop(_ string, dir, name string, src io.Reader) (string, error) {
+func saveDrop(drive, dir, name string, src io.Reader) (string, error) {
 	tmp, err := os.CreateTemp(dir, dropPart)
 	if err != nil {
 		return "", dropStorageError(err)
 	}
-	dropRunning.Store(tmp.Name(), true)
-	defer dropRunning.Delete(tmp.Name())
+	// The directory may be reached through a different fd on the next upload.
+	key := filepath.Join(drive, dropDir, filepath.Base(dir), filepath.Base(tmp.Name()))
+	dropRunning.Store(key, true)
+	defer dropRunning.Delete(key)
 	defer os.Remove(tmp.Name())
 	volume, release, err := retainDropVolume(tmp)
 	if err != nil {
@@ -333,6 +340,12 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
+	mount := queryMount(q)
+	if mount != nil && (d == nil || *mount == "" || *mount != d.Mount) {
+		w.Header().Set("Connection", "close")
+		refuseChangedDrive(w)
+		return
+	}
 	if d == nil {
 		w.Header().Set("Connection", "close")
 		fail(w, 400, errors.New("unknown or read-only drive"))
@@ -358,13 +371,8 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("multipart upload required"))
 		return
 	}
-	dir, err := dropFolder(d.Path, playlist)
-	if err != nil {
-		w.Header().Set("Connection", "close")
-		fail(w, 500, err)
-		return
-	}
-	s.sweepDropParts(d.Path, time.Now())
+	root := d.Path
+	var dir string
 	res := dropResult{Saved: []string{}}
 	status := 200
 	for {
@@ -384,6 +392,34 @@ func (s *Server) drop(w http.ResponseWriter, r *http.Request) {
 		if !plainNameWithin(name, 255) || !dropTypes[strings.ToLower(filepath.Ext(name))] {
 			part.Close()
 			status, res.Error = 400, "not an audio file: "+name
+			break
+		}
+		if dir == "" {
+			// Do not pin the drive while a client has not supplied a file part.
+			if mount != nil {
+				f, err := os.Open(root)
+				if err != nil {
+					refuseChangedDrive(w)
+					return
+				}
+				defer f.Close()
+				root = dropRoot(f)
+				if s.mountOf(d.Path) != *mount || !sameDropMount(f, *mount) {
+					refuseChangedDrive(w)
+					return
+				}
+			}
+			var err error
+			dir, err = dropFolder(root, playlist)
+			if err != nil {
+				w.Header().Set("Connection", "close")
+				fail(w, 500, err)
+				return
+			}
+			s.sweepDropParts(root, d.Path, time.Now())
+		}
+		if mount != nil && s.mountOf(d.Path) != *mount {
+			status, res.Error = http.StatusConflict, errDriveChanged.Error()
 			break
 		}
 		final, err := saveDrop(d.Path, dir, name, part)

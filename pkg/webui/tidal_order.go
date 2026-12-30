@@ -2,12 +2,13 @@ package webui
 
 import (
 	"net/http"
-	"regexp"
 	"strings"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // tidalOrdered are the lists TIDAL hands out in an order of one's choice: its playlists, whoever made them, and the liked tracks.
-var tidalOrdered = regexp.MustCompile(`^/v1/(?:playlists/[^/]+/(?:items|tracks)|users/\d+/favorites/tracks)$`)
+var tidalOrdered = lazyre.New(`^/v1/(?:playlists/[^/]+/(?:items|tracks)|users/\d+/favorites/tracks)$`)
 
 // tidalOrders is what TIDAL calls the choices of the sort menu it knows. Tempo, key and rating are not among them: such a list
 // stays in the playlist's own order.

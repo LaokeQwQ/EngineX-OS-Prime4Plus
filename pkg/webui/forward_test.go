@@ -1,8 +1,12 @@
 package webui
 
 import (
+	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -68,5 +72,37 @@ func TestRemoteConsoleForwardHasNoGateway(t *testing.T) {
 		if status, body := get(main.URL, "/v1/enginex/ui", map[string]string{h: "x"}); status != http.StatusForbidden || strings.Contains(body, code) {
 			t.Fatalf("gateway request carrying %s: %d %q, want 403", h, status, body)
 		}
+	}
+}
+
+// The page of the Mod Splash Manager is on port 8081. The remote console listener had that port too and is up first, so the Mod's
+// server ended with "address already in use" and the Mod could not be switched on. No Mod of the list may name the port of this listener.
+func TestRemoteConsolePortIsNoModsPort(t *testing.T) {
+	_, port, err := net.SplitHostPort(ForwardAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := 0
+	err = filepath.WalkDir("../../docs/mods", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		switch filepath.Ext(path) {
+		case ".go", ".sh", ".py", ".json", ".md", ".js", ".qml", ".html":
+		default:
+			return nil
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files++
+		if strings.Contains(string(b), ":"+port) {
+			t.Errorf("%s names port %s, the port of the remote console listener", path, port)
+		}
+		return nil
+	})
+	if err != nil || files < 50 {
+		t.Fatalf("looked at %d files of the Mods: %v", files, err)
 	}
 }

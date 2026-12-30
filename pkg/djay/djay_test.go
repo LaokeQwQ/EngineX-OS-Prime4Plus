@@ -601,3 +601,65 @@ func TestDjayMixedExplicitAndUnlabeledLoopUnitColumns(t *testing.T) {
 		t.Fatalf("mixed loop columns misread: got %+v, want [12000/8000, 12000/30500]", loops)
 	}
 }
+
+func TestDjayWindowsAndDesktopMediaPaths(t *testing.T) {
+	root := t.TempDir()
+	mount := filepath.Join(root, "STICK")
+	outside := filepath.Join(root, "outside.mp3")
+	createDummyAudio(t, outside)
+	for _, rel := range []string{"a.mp3", "b.mp3", "c.mp3", "d.mp3", "e.mp3"} {
+		createDummyAudio(t, filepath.Join(mount, "Music", rel))
+	}
+	// A filename with a literal backslash on macOS/Linux wins over treating the backslash as a directory separator.
+	createDummyAudio(t, filepath.Join(mount, "Music", `AC\DC.mp3`))
+	createDummyAudio(t, filepath.Join(mount, "Music", "AC", "DC.mp3"))
+
+	u := url.URL{Scheme: "file", Path: filepath.ToSlash(filepath.Join(mount, "djay_music_library.db"))}
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE tracks (id INTEGER PRIMARY KEY, title TEXT, path TEXT)`,
+		`INSERT INTO tracks VALUES (1, 'FileURIWin', 'file:///D:/Music/a.mp3')`,
+		`INSERT INTO tracks VALUES (2, 'WinAbs', 'D:\Music\b.mp3')`,
+		`INSERT INTO tracks VALUES (3, 'WinRel', 'Music\c.mp3')`,
+		`INSERT INTO tracks VALUES (4, 'LinuxMedia', '/media/dj/STICK/Music/d.mp3')`,
+		`INSERT INTO tracks VALUES (5, 'LinuxRunMedia', '/run/media/dj/STICK/Music/e.mp3')`,
+		`INSERT INTO tracks VALUES (6, 'MacBackslash', '/Volumes/STICK/Music/AC\DC.mp3')`,
+		`INSERT INTO tracks VALUES (7, 'EscapeWin', 'D:\..\outside.mp3')`,
+		`INSERT INTO tracks VALUES (8, 'EscapeFileURI', 'file:///D:/../outside.mp3')`,
+		`INSERT INTO tracks VALUES (9, 'EscapeMedia', '/media/dj/STICK/../../outside.mp3')`,
+		`INSERT INTO tracks VALUES (10, 'EscapeRelWin', '..\outside.mp3')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+
+	libs, err := Discover(mount)
+	if err != nil || len(libs) != 1 {
+		t.Fatalf("Discover: %v %+v", err, libs)
+	}
+	got := map[string]string{}
+	for _, tr := range libs[0].Tracks {
+		got[tr.Title] = tr.RelativePath
+	}
+	want := map[string]string{
+		"FileURIWin":    "Music/a.mp3",
+		"WinAbs":        "Music/b.mp3",
+		"WinRel":        "Music/c.mp3",
+		"LinuxMedia":    "Music/d.mp3",
+		"LinuxRunMedia": "Music/e.mp3",
+		"MacBackslash":  `Music/AC\DC.mp3`,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("discovered tracks = %v, want %v", got, want)
+	}
+	for title, rel := range want {
+		if got[title] != rel {
+			t.Errorf("%s: RelativePath = %q, want %q", title, got[title], rel)
+		}
+	}
+}

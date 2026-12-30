@@ -188,6 +188,63 @@ static void mirrored(unsigned rate) {
     dvs_decoder_free_all_luts();
 }
 
+/* The input pair can change while its old control record spins back. The
+ * newly selected record must be listened to immediately, as on a fresh deck. */
+static void reset_packet(struct tc_synth *s, unsigned rate, double *cyc, double speed, int16_t pcm[BLOCK * 2]) {
+    for (int i = 0; i < BLOCK; i++) {
+        double l, r;
+        *cyc += speed * s->def->resolution / rate;
+        tc_synth_sample(s, *cyc, &l, &r);
+        pcm[2 * i] = (int16_t)lrint(14000.0 * l);
+        pcm[2 * i + 1] = (int16_t)lrint(14000.0 * r);
+    }
+}
+
+static void reset_after_spin(unsigned rate) {
+    struct tc_synth old, next;
+    if (!tc_synth_open(&old, "serato_2a", 60.0)) { failed++; return; }
+    if (!tc_synth_open(&next, "pioneer_a", 60.0)) { tc_synth_close(&old); failed++; return; }
+    struct dvs_decoder *dec = dvs_decoder_create(rate, DVS_MODE_AUTO, NULL, false, NULL);
+    struct dvs_decoder *fresh = dvs_decoder_create(rate, DVS_MODE_AUTO, NULL, false, NULL);
+    int16_t pcm[BLOCK * 2];
+    dvs_state_t st = {0}, control = {0};
+    double cyc = 25.0 * old.def->resolution;
+    int first = -1, fresh_first = -1;
+    checks++;
+    if (!dec || !fresh) { failed++; goto done; }
+    for (unsigned b = 0; b < 3u * rate / BLOCK; b++) {
+        reset_packet(&old, rate, &cyc, 1.0, pcm);
+        dvs_decoder_process(dec, pcm, BLOCK, &st);
+    }
+    if (!st.locked || strcmp(st.profile, old.def->name)) { failed++; printf("FAIL reset: initial record not recognised\n"); goto done; }
+    for (unsigned b = 0; b < rate / 5u / BLOCK; b++) {
+        reset_packet(&old, rate, &cyc, -8.0, pcm);
+        dvs_decoder_process(dec, pcm, BLOCK, &st);
+    }
+    dvs_decoder_reset(dec); /* the daemon calls this when a deck switches its capture pair */
+    cyc = 15.0 * next.def->resolution;
+    for (unsigned b = 0; b < 2u * rate / BLOCK; b++) {
+        reset_packet(&next, rate, &cyc, 1.0, pcm);
+        dvs_decoder_process(dec, pcm, BLOCK, &st);
+        dvs_decoder_process(fresh, pcm, BLOCK, &control);
+        if (first < 0 && st.locked && !strcmp(st.profile, next.def->name)) first = (int)b;
+        if (fresh_first < 0 && control.locked && !strcmp(control.profile, next.def->name)) fresh_first = (int)b;
+    }
+    {
+        const int ok = first >= 0 && fresh_first >= 0 && first <= fresh_first + 2;
+        failed += !ok;
+        if (!ok || verbose)
+            printf("%s reset after spin %u Hz: first lock after %d frames, fresh %d frames\n",
+                   ok ? "ok  " : "FAIL", rate, first * BLOCK, fresh_first * BLOCK);
+    }
+done:
+    dvs_decoder_destroy(dec);
+    dvs_decoder_destroy(fresh);
+    tc_synth_close(&old);
+    tc_synth_close(&next);
+    dvs_decoder_free_all_luts();
+}
+
 int main(int argc, char **argv) {
     const char *want[2] = {"", ""};
     for (int i = 1, n = 0; i < argc; i++) {
@@ -227,6 +284,10 @@ int main(int argc, char **argv) {
         change("traktor_mk2_cd", "pioneer_cd", 48000u);
         mirrored(44100u);
         mirrored(48000u);
+    }
+    if (!want[0][0] || !strcmp(want[0], "reset")) {
+        reset_after_spin(44100u);
+        reset_after_spin(48000u);
     }
     printf("%s: %d of %d recognised, slowest lock %.2f s after the record runs\n", failed ? "FAIL" : "OK", checks - failed, checks, slowest);
     return failed || !checks;

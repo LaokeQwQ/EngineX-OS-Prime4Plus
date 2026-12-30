@@ -52,6 +52,9 @@
 #define DVS_CURVE_SURE_MS 50.0          /* and one that was placed for so long is none */
 #define DVS_CURVE_SLIPS_MS 3000.0       /* and one that loses its place again and again in this time, */
 #define DVS_CURVE_SLIPS 12.0            /* so often, may have a cable that is turned round and in the other socket as well */
+#define DVS_DULL_LOOK_MS 100u           /* so long is listened to how much treble a second-generation Traktor record has lost: */
+#define DVS_DULL_NONE 0.07              /* the power of its middle against that of its tone, with all of it (0.056 to 0.083 on a real one) */
+#define DVS_DULL_QUIET 6000             /* louder than a cartridge can be on a microphone input (18 mV): a preamp stands between, and no coil loses anything */
 #define DVS_CURVE_AFTER_MS 500.0        /* a record that turns and is not recognised for this long is listened to another way: one plug turned round, without the curve, both */
 
 typedef struct {
@@ -92,6 +95,15 @@ typedef struct {
     uint64_t ask_at;
 } mk2_ear_t;
 
+/* How much treble a second-generation Traktor record has lost. */
+typedef struct {
+    unsigned int rate, n, turns;            /* so many samples in this block, and the steps between them changed their sign so often */
+    unsigned int all, waves;                /* and since the tone has had that pitch in every block */
+    float high, low;                        /* the band of the middle, 250 to 900 Hz, at this rate */
+    float x[2], step[2], h[2][2], l[2][3];  /* by channel */
+    double middle, tone, times;             /* the power of the middle and of the steps; the first against the second is so many times what it is with all the treble */
+} treble_t;
+
 struct dvs_decoder {
     unsigned int sample_rate;
     dvs_mode_t mode;
@@ -119,10 +131,8 @@ struct dvs_decoder {
     struct dvs_motion_coef even;     /* is that right? The record's tone turns evenly without it, or with it: */
     struct dvs_motion turns[2];
     double rough[2];                 /* so unevenly in the samples that were looked at */
-    float peak_was[2][2][2];         /* second-generation Traktor: the last two samples of each channel, */
-    float zero_was[2];               /* what the uneven one was at the last peak of the steady one, */
-    double level[2];                 /* and how much there is in the uneven one */
     unsigned int looked;
+    treble_t treble;                 /* and does a coil take treble from it? */
     float *room;            /* for so many frames of it, and behind them for the same number of 16-bit ones */
     size_t room_frames;
 
@@ -157,6 +167,9 @@ struct dvs_decoder {
     unsigned int resync_samples; /* after a gap: take the position as it comes */
     double expected_pos_ms;
     double last_pos_ms;         /* the last position that was right */
+    bool lifted;                /* the needle was up, and the known record has not been read since: this may be another one */
+    bool spins;                 /* a hand spun the record when it was heard last: it may be out of hearing with the needle in the groove */
+    double read_ms;             /* its place is read for this long */
     bool spun;                  /* spun by hand so fast that it was out of hearing, and how far is only known nearly: until its place has been read well */
     unsigned int spun_fits;
     uint32_t left;
@@ -301,6 +314,58 @@ static void adapt_threshold(struct timecoder *tc)
     tc->threshold = (signed int)(crossing_threshold((double)level / 65536.0) * 65536.0);
 }
 
+/* A record that says its bits with the loudness of its tone bears a coil that takes the treble. One that says them with the middle of its tone does not (dvs_curve.h): a real one was
+ * read for 85 % of the time with a coil that begins at 2 kHz, and for 57 % at 1 kHz. It also tells how much is missing, for its middle and its tone are as large on every one.
+ * One sample of the signal behind the preamp's curve, before anything is put back. */
+static void treble_sample(treble_t *t, unsigned int c, float x)
+{
+    const float step = x - t->x[c], h = t->high * (t->h[c][0] + step), h2 = t->high * (t->h[c][1] + h - t->h[c][0]);
+    float *l = t->l[c];
+    t->turns += step * t->step[c] < 0.0f;
+    t->x[c] = x; t->step[c] = step; t->h[c][0] = h; t->h[c][1] = h2;
+    l[0] += t->low * (h2 - l[0]); l[1] += t->low * (l[0] - l[1]); l[2] += t->low * (l[1] - l[2]);
+    t->middle += (double)(l[2] * l[2]);
+    t->tone += (double)(step * step);
+    t->n += c;
+}
+
+static void treble_forget(struct dvs_decoder *dec)
+{
+    memset(&dec->treble, 0, sizeof dec->treble);
+    dec->state.dull = 0;
+    dec->riaa.dull = 0u;
+}
+
+/* After each block. The pitch of the tone says whether it can be such a record, at about the speed it was cut for: nothing else does, for the speed on the screen rests while
+ * a hand holds the record. It has to have it in every block: silence and a slow start together seem to have it as well, and to lack all their treble. */
+static void treble_look(struct dvs_decoder *dec, int peak)
+{
+    treble_t *t = &dec->treble;
+    const double here = 0.25 * t->turns / t->n * dec->sample_rate;
+    t->all += t->n;
+    t->waves += t->turns;
+    t->n = t->turns = 0u;
+    if (peak > DVS_DULL_QUIET || here < 2000.0 || here > 3000.0) {
+        t->all = t->waves = 0u;
+        t->middle = t->tone = 0.0;
+    }
+    if (t->all < dec->sample_rate / 1000u * DVS_DULL_LOOK_MS)
+        return;
+    const double pitch = 0.25 * t->waves / t->all * dec->sample_rate, step = 2.0 * sin(3.14159265 * pitch / dec->sample_rate);
+    const double times = fmin(12.0, t->middle / t->tone * step * step / DVS_DULL_NONE);
+    t->all = t->waves = 0u;
+    t->middle = t->tone = 0.0;
+    if (pitch < 2125.0 || pitch > 2875.0)
+        return;
+    t->times += (t->times == 0.0 || !dec->state.locked ? 1.0 : 0.4) * (times - t->times); /* as long as no place is read, what was believed before counts for nothing */
+    /* A coil that begins at f lets 1 / (1 + (2500 / f)^2) of the tone through, and 1 / (1 + (550 / f)^2) of the middle: 2.4 times is 2000 Hz, 5.6 times 1000 Hz. */
+    const double is = t->times < (dec->state.dull ? 1.2 : 1.35) ? 0.0 : sqrt((t->times - 1.0) / (2500.0 * 2500.0 - 550.0 * 550.0 * t->times)) / (2.0 * 3.14159265 * 20e-6);
+    if (fabs(is - dec->state.dull) > 0.7 || is == 0.0)
+        dec->state.dull = (uint8_t)fmin(15.0, is + 0.5);
+    if (dec->state.dull != dec->riaa.dull)
+        dvs_curve_dull(&dec->riaa, dec->state.dull);
+}
+
 static void submit_frames_to_tc(struct dvs_decoder *dec, const int16_t *pcm, size_t nframes)
 {
     int16_t buf[DVS_CHUNK_MAX * 2];
@@ -387,8 +452,12 @@ static bool activate_profile(struct dvs_decoder *dec,
     building(1);
     struct timecode_def *def = timecoder_find_definition(name, lut_dir);
     building(0);
-    if (!def)
+    if (!def) {
+        dec->state.locked = false;
+        dec->had_lock = false;
+        dec->state.profile[0] = '\0';
         return false;
+    }
     unsigned int *users = users_of(def);
     if (users)
         (*users)++;
@@ -780,6 +849,9 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     preroll_reset(dec);
 
     dec->swapped_lr = false;
+    /* An explicit reset means a new input, mode or rate: the old record's
+     * spin backoff must not keep this record from being listened to. */
+    dec->listen_at = 0;
     dec->silent_samples = 0;
     dec->same_again = 0;
     dec->cable = 0;
@@ -789,6 +861,7 @@ void dvs_decoder_reset(struct dvs_decoder *dec)
     dec->placed_ms = dec->slips = dec->pace = dec->even_at = dec->still_ms = 0.0;
     dec->right = dec->proven = dec->tried = dec->seen = dec->doubted = false;
     dec->turned = false;
+    treble_forget(dec);
     dec->riaa.rate = 0;
     look_again(dec);
     dec->steady_samples = 0.0;
@@ -915,42 +988,17 @@ static void look_again(struct dvs_decoder *dec)
     dec->even.rate = 0;
     memset(dec->turns, 0, sizeof dec->turns);
     memset(dec->rough, 0, sizeof dec->rough);
-    memset(dec->peak_was, 0, sizeof dec->peak_was);
-    memset(dec->zero_was, 0, sizeof dec->zero_was);
-    memset(dec->level, 0, sizeof dec->level);
 }
 
-/* One sample of the signal without the curve (way 0) or with it. A second-generation Traktor record has a steady channel and one of two sizes, so its tone never
- * turns evenly; but when the steady one is at its peak the other one passes through zero, if the curve is right. Hum, which the curve makes seven times as
- * loud, is the same at one peak and at the next one. */
+/* One sample of the signal without the curve (way 0) or with it. */
 static void look_at(struct dvs_decoder *dec, int way, float l, float r)
 {
-    if (!(dec->active_def->flags & TIMECODER_TRAKTOR_MK2)) {
-        (void)dvs_motion_sample(&dec->turns[way], &dec->even, l, r);
-        dec->rough[way] += dec->turns[way].rough;
-        return;
-    }
-    const float steady = dec->swapped_lr ? l : r, other = dec->swapped_lr ? r : l;
-    float *s = dec->peak_was[way][0], *o = dec->peak_was[way][1];
-    const float bend = s[1] - 2.0f * s[0] + steady;
-    if ((s[0] - s[1]) * (steady - s[0]) <= 0.0f && bend != 0.0f) {
-        const float t = 0.5f * (s[1] - steady) / bend;
-        const float zero = t < 0.0f ? o[0] + t * (o[0] - o[1]) : o[0] + t * (other - o[0]);
-        dec->rough[way] += fabsf(zero - dec->zero_was[way]);
-        dec->zero_was[way] = zero;
-    }
-    dec->level[way] += fabsf(other);
-    s[1] = s[0]; s[0] = steady;
-    o[1] = o[0]; o[0] = other;
+    (void)dvs_motion_sample(&dec->turns[way], &dec->even, l, r);
+    dec->rough[way] += dec->turns[way].rough;
 }
 
-/* Is the record read the wrong way? On a second-generation Traktor record a missing curve does little and hum as much, but one too many does two to six times that. */
-static bool wrong_way(const struct dvs_decoder *dec)
-{
-    if (!(dec->active_def->flags & TIMECODER_TRAKTOR_MK2))
-        return dec->rough[!dec->curve] < 0.9 * dec->rough[dec->curve];
-    return dec->curve == (dec->rough[1] / (dec->level[1] + 1.0) > 1.85 * dec->rough[0] / (dec->level[0] + 1.0));
-}
+/* Is the record read the wrong way? */
+static bool wrong_way(const struct dvs_decoder *dec) { return dec->rough[!dec->curve] < 0.9 * dec->rough[dec->curve]; }
 
 /* The signal as everything after this reads it. From a microphone input it comes some 10 dB lifted, unless it is loud there as well, and with the curve of a
  * phono preamp when the record is not recognised without it (dvs_curve.h). A step down in level stays until the record has been silent for a second. */
@@ -968,13 +1016,26 @@ static const int16_t *prepare(struct dvs_decoder *dec, const int16_t *pcm, size_
         dec->room_frames = nframes;
     }
     float peak = 0.0f;
-    dec->cut_off = false;
+    int loudest = 0;
     for (size_t i = 0; i < nframes * 2; i++)
-        dec->cut_off |= pcm[i] >= 32760 || pcm[i] <= -32760;
+        if (abs(pcm[i]) > loudest)
+            loudest = abs(pcm[i]);
+    dec->cut_off = loudest >= 32760;
     const int32_t tone = dec->state.locked ? carrier_hz(dec) : 0;
-    const bool look = tone && dec->looked < dec->sample_rate / 1000u * DVS_CURVE_LOOK_MS && dec->state.pitch > 0.7 && dec->state.pitch < 1.4;
+    /* Not a second-generation Traktor record: the middle of its tone moves with every bit, so it never turns evenly, whatever the curve. Whether that is right is told by its
+     * place, which is read or not (try_the_other_way). */
+    const bool look = tone && dec->active_def && !(dec->active_def->flags & TIMECODER_TRAKTOR_MK2) && dec->looked < dec->sample_rate / 1000u * DVS_CURVE_LOOK_MS &&
+                      dec->state.pitch > 0.7 && dec->state.pitch < 1.4;
     if (dec->riaa.rate != dec->sample_rate)
         dvs_curve_set(&dec->riaa, dec->sample_rate);
+    const bool treble = dec->curve && !(dec->state.locked && dec->active_def && !(dec->active_def->flags & TIMECODER_TRAKTOR_MK2)); /* not while another maker's record is read */
+    if (!treble && dec->state.dull)
+        treble_forget(dec);
+    if (treble && dec->treble.rate != dec->sample_rate) {
+        dec->treble.rate = dec->sample_rate;
+        dec->treble.high = expf(-6.2831853f * 250.0f / (float)dec->sample_rate);
+        dec->treble.low = 1.0f - expf(-6.2831853f * 900.0f / (float)dec->sample_rate);
+    }
     if (look && (dec->even.rate != dec->sample_rate || dec->even.carrier != tone)) {
         look_again(dec);
         dvs_motion_coef_set(&dec->even, dec->sample_rate, tone);
@@ -987,13 +1048,20 @@ static const int16_t *prepare(struct dvs_decoder *dec, const int16_t *pcm, size_
             look_at(dec, 0, l * DVS_CURVE_LIFT, r * DVS_CURVE_LIFT);
             look_at(dec, 1, cl * DVS_CURVE_LIFT, cr * DVS_CURVE_LIFT);
         }
+        if (treble) {
+            treble_sample(&dec->treble, 0u, dec->riaa.z[0]);
+            treble_sample(&dec->treble, 1u, dec->riaa.z[1]);
+        }
         dec->room[i * 2] = dec->curve ? cl : l;
         dec->room[i * 2 + 1] = dec->curve ? cr : r;
     }
     if (look && (dec->looked += (unsigned int)nframes) >= dec->sample_rate / 1000u * DVS_CURVE_LOOK_MS && wrong_way(dec)) {
         dec->state.curve = dec->curve = !dec->curve; /* from the next block on: it is read either way */
         dec->seen = true;
+        treble_forget(dec);
     }
+    if (treble)
+        treble_look(dec, loudest);
     for (size_t i = 0; i < nframes * 2; i++)
         peak = fmaxf(peak, fabsf(dec->room[i]));
     if (peak * dec->size > 32767.0f)
@@ -1073,7 +1141,7 @@ static void try_the_other_way(struct dvs_decoder *dec, double dt_ms)
             return;
         /* A second-generation Traktor record is only read with the wires as they should be, but with either curve: after one it is the curve. And when that was only
          * just seen to be right it is the wires alone. */
-        const bool mk2 = dec->had_lock && !dec->tried && (dec->active_def->flags & TIMECODER_TRAKTOR_MK2);
+        const bool mk2 = dec->had_lock && !dec->tried && dec->active_def && (dec->active_def->flags & TIMECODER_TRAKTOR_MK2);
         if (!mk2)
             dec->turned = !dec->turned;
         if (mk2 || (!dec->turned && !dec->seen))
@@ -1090,6 +1158,7 @@ static void try_the_other_way(struct dvs_decoder *dec, double dt_ms)
     dec->curve_ms = dec->even_ms = dec->placed_ms = dec->slips = 0.0;
     dec->right = dec->seen = dec->proven = false;
     dec->tried = true;
+    treble_forget(dec); /* heard with the other curve */
     dec->cable = 0; /* learned from the other one */
     dec->steady_samples = 0.0;
     look_again(dec);
@@ -1151,8 +1220,18 @@ void dvs_decoder_process(struct dvs_decoder *dec,
      * Another record is put on with the platter turning. */
     const double was = fabs(dec->tempo.block) * 1000.0 / dt_ms; /* the speed in the block before this one */
     const bool creeps = dec->had_lock && was < DVS_LISTEN_SPEED;
-    /* A record spun back at ten times its speed was taken for its other side, and the deck ran forwards (#333). A needle that hops is no better. */
-    if (dec->had_lock && (was > DVS_LISTEN_TOP || dec->tempo.motion.blind || dec->tempo.motion.after))
+    /* A record spun back at ten times its speed was taken for its other side, and the deck ran forwards (#333). A needle that hops is no better. But a spin begins with
+     * the needle in the groove. After it was up it may be another maker's record that plays, whose tone, counted as the last one's, seems to be spun: a Traktor of the second
+     * generation after a MixVibes, for one, which was then not listened to for seconds. */
+    const bool placed = dec->state.signal_present && dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0;
+    dec->read_ms = placed ? dec->read_ms + dt_ms : 0.0;
+    if (dec->silent_samples == 0u)
+        dec->spins = was > DVS_LISTEN_TOP || dec->tempo.motion.blind || dec->tempo.motion.after;
+    if (dec->silent_samples > dec->sample_rate / 4u && !dec->spins && !dec->tempo.motion.rests)
+        dec->lifted = true;
+    else if (dec->read_ms > DVS_NEEDLE_STALE_MS)
+        dec->lifted = false;
+    if (dec->had_lock && !dec->lifted && (was > DVS_LISTEN_TOP || dec->tempo.motion.blind || dec->tempo.motion.after))
         dec->listen_at = dec->now + (uint64_t)DVS_LISTEN_SPUN_MS * dec->sample_rate / 1000u;
     if (is_silent || creeps || (dec->tc_active && timecoder_get_position(&dec->tc, NULL) >= 0)) {
         if (dec->unlocked_signal_samples)

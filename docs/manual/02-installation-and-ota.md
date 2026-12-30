@@ -83,7 +83,7 @@
 | macOS Intel | `EngineX-Installer-5.4.0.3-macos-amd64.zip` | 双击 `Install-EngineX.command` |
 | Linux x86_64 | `EngineX-Installer-5.4.0.3-linux-amd64.tar.gz` | `./install-enginex.sh` |
 
-下载地址 / Download URL / 下載網址：`https://github.com/Cd1s/EngineX-OS/releases/latest/download/<上表文件名 / file name above / 上表檔名>`
+下载地址 / Download URL / 下載網址：`https://github.com/Cd1s/EngineX-OS/releases/latest`（同一版本再次发布时，文件名在版本号或机型后面带 `-r02` 这样的序号 / a later release of the same version has its number in the names, `-r02` / 同一版本再次發布時，檔名會帶上 `-r02` 這樣的序號）
 
 **简体中文**：先解压再启动。窗口里的提示是中英双语；程序结束后窗口会停住，按回车才关闭，方便你看结果。
 

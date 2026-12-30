@@ -9,18 +9,18 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
 	"github.com/Cd1s/EngineX-OS/pkg/lighting"
 )
 
 // Only the light tag and named lighting markers are shared with paired players.
-var lightMarker = regexp.MustCompile(`\[licht:([a-z0-9][a-z0-9_-]{0,31})\]`)
-var lightingUSBSlot = regexp.MustCompile(` \(USB [0-9]+\)$`)
+var lightMarker = lazyre.New(`\[licht:([a-z0-9][a-z0-9_-]{0,31})\]`)
+var lightingUSBSlot = lazyre.New(` \(USB [0-9]+\)$`)
 
 func oneLightTag(comment string) string {
 	var tag string

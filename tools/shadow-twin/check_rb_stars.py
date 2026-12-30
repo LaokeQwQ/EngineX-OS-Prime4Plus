@@ -7,8 +7,9 @@ those as no star at all. A stick with songs of 0 to 5 stars goes through a DJ's 
   old       as such a version left it (--old: the enginex-suite of one; without it the numbers are put into the rows): no star
   repaired  it goes in again, its export unchanged: the stars are there, no row has another time of its last edit, PIONEER/ is untouched
   given     a finger gives one song 4 stars and takes them from another, on the page of a held song: both stay at the next plug-in
-  exported  rekordbox has other numbers for one of the two and for a song nobody touched: the DJ's stay, the other one is rekordbox's new one
-  fresh     a stick of rekordbox 7 (exportLibrary.db alone) that this version takes over first
+  written   after that Eject both of the stick's libraries (export.pdb, exportLibrary.db) have the two numbers, and no other song another one
+  exported  rekordbox has other numbers for one of the two and for a song nobody touched: rekordbox's are what the player shows
+  fresh     a stick of rekordbox 7 (exportLibrary.db alone) that this version takes over first; a star given there goes back into it
 
     SHADOW_TWIN_WORK=/var/tmp/stars python3 tools/shadow-twin/check_rb_stars.py [--old PATH] [--pictures]
 
@@ -21,9 +22,12 @@ import argparse
 import hashlib
 import json
 import os
+import sqlite3
+import struct
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -58,6 +62,26 @@ NONE = """(() => {""" + page.HELP + """
  s.commit();
  return JSON.stringify(true);
 })()"""
+
+
+def pdb_stars(raw: bytes) -> dict[str, int]:
+    """The stars in an export.pdb by title, read here by the format's public description and not by EngineX's own reader."""
+    size, tables = struct.unpack_from("<II", raw, 4)
+    out: dict[str, int] = {}
+    for t in range(tables):
+        kind, _, page, last = struct.unpack_from("<IIII", raw, 28 + 16 * t)
+        while kind == 0 and page:
+            p = raw[page * size:(page + 1) * size]
+            offsets = struct.unpack_from("<I", p, 24)[0] & 0x1FFF
+            for i in range(offsets if not p[27] & 0x40 else 0):
+                base = size - i // 16 * 36
+                if struct.unpack_from("<H", p, base - 4)[0] >> i % 16 & 1:
+                    row = 40 + struct.unpack_from("<H", p, base - 6 - 2 * (i % 16))[0]
+                    at = row + struct.unpack_from("<H", p, row + 94 + 2 * 17)[0]  # the title
+                    text = p[at + 1:at + (p[at] >> 1)].decode() if p[at] & 1 else p[at + 4:at + struct.unpack_from("<H", p, at + 1)[0]].decode("utf-16-le")
+                    out[text] = p[row + 89]
+            page = 0 if page == last else struct.unpack_from("<I", p, 12)[0]
+    return out
 
 
 class Stars(Bench):
@@ -141,6 +165,29 @@ class Stars(Bench):
         self.stop()
         self.eject_drive(volume)
 
+    @staticmethod
+    def on_stick(image: Path, do):
+        """do(PIONEER's folder) with the stick's image mounted on the host."""
+        mnt = twin.WORK / "export"
+        mnt.mkdir(exist_ok=True)
+        subprocess.run(["mount", "-o", "loop", str(image), str(mnt)], check=True)
+        try:
+            return do(mnt / "PIONEER/rekordbox")
+        finally:
+            subprocess.run(["umount", str(mnt)], check=True)
+
+    def written(self, step: str, image: Path, want: dict[str, int], libraries=("export.pdb", "exportLibrary.db")) -> None:
+        def read(folder: Path) -> dict[str, dict[str, int]]:
+            got = {}
+            if "export.pdb" in libraries:
+                got["export.pdb"] = pdb_stars((folder / "export.pdb").read_bytes())
+            if "exportLibrary.db" in libraries:
+                with closing(sqlite3.connect(f"file:{folder}/exportLibrary.db?mode=ro", uri=True)) as db:
+                    got["exportLibrary.db"] = dict(db.execute("SELECT title, rating FROM content"))
+            return got
+        for name, got in self.on_stick(image, read).items():
+            self.say(got == want, f"{step}: the stars in {name} on the stick", got)
+
     def run(self) -> int:
         self.build = twin.prepare_build_source(local=True)
         fresh = not self.args.reuse
@@ -152,11 +199,14 @@ class Stars(Bench):
         specs = [rb_stick.Spec(f"stars-{n}", "mp3", bpm=120 + n, seconds=12, rating=n, title=f"Song{n}") for n in range(6)]
         stars = {s.title: s.rating for s in specs}
 
-        image = self.make_stick(volume, specs, mb=128)
+        def second_library(content: Path) -> None:
+            rb_stick.one_library(content / "PIONEER/rekordbox/exportLibrary.db", specs)
+
+        image = self.make_stick(volume, specs, mb=128, alter=second_library)
         self.insert(volume, image, "writable")
         if self.args.old:
             self.eject_drive(volume)
-            image = self.make_stick(volume, specs, mb=128)
+            image = self.make_stick(volume, specs, mb=128, alter=second_library)
             self.bridge_is(self.args.old)
             self.insert(volume, image, "writable")
         else:
@@ -179,28 +229,34 @@ class Stars(Bench):
         self.give("Song5", 5, 0)
         want = {**stars, "Song1": 4, "Song5": 0}
         self.out(volume)
+        self.written("written", image, want)
         self.insert(volume, image, "writable")
         self.look("given", volume, want)
         self.out(volume)
 
         for s in specs:
             s.rating = {"Song1": 2, "Song3": 5}.get(s.title, s.rating)
-        mnt = twin.WORK / "export"
-        mnt.mkdir(exist_ok=True)
-        subprocess.run(["mount", "-o", "loop", str(image), str(mnt)], check=True)
-        try:
-            (mnt / "PIONEER/rekordbox/export.pdb").write_bytes(rb_stick.device_library(specs))
-        finally:
-            subprocess.run(["umount", str(mnt)], check=True)
+
+        def export_again(folder: Path) -> None:
+            (folder / "export.pdb").write_bytes(rb_stick.device_library(specs))
+            (folder / "exportLibrary.db").unlink()
+            rb_stick.one_library(folder / "exportLibrary.db", specs)
+
+        self.on_stick(image, export_again)
         self.insert(volume, image, "writable")
-        self.look("exported", volume, {**want, "Song3": 5})
+        # Song1's 4 had gone back to the stick: rekordbox's 2 is newer. Song5 has rekordbox's 5 again the same way.
+        want = {**stars, "Song1": 2, "Song3": 5}
+        self.look("exported", volume, want)
         self.out(volume)
 
         for s in specs:
             s.rating = stars[s.title]
-        self.insert("RBFRESH", self.make_stick("RBFRESH", specs, mb=128, library="one"), "writable")
+        fresh_image = self.make_stick("RBFRESH", specs, mb=128, library="one")
+        self.insert("RBFRESH", fresh_image, "writable")
         self.look("fresh", "RBFRESH", stars)
+        self.give("Song2", 2, 5)
         self.out("RBFRESH")
+        self.written("fresh", fresh_image, {**stars, "Song2": 5}, libraries=("exportLibrary.db",))
         print("RESULT", f"{self.failed} FAILED" if self.failed else "all passed", flush=True)
         return 1 if self.failed else 0
 

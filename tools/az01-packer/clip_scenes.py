@@ -6,6 +6,7 @@ import time
 
 import numpy as np
 
+import clip_dvs_hands
 from clip_recorder import RATE, RECORDS, motor, row_value, tap, travel, turning
 
 SCENES = {}
@@ -146,6 +147,46 @@ def scene_dvs(f):
         (2.5, RECORDS),
         (19.0, "1"),
     ], tail=0.4, during=listen)
+
+
+def two_records(f, name, hands, steps, tail):
+    """SC LIVE 4: "Slow Tide" on Deck 1 from the record on AUX, its remix on Deck 2 from the one on MIC 1 / MIC 2, moved by clip_dvs_hands.py."""
+    if os.path.exists(f.R + "/tmp/records-turn"):
+        os.unlink(f.R + "/tmp/records-turn")
+    f.wall("21:11:00")  # before the songs come: hours that pass at once dim the screen
+    f.js("(dismiss(), 1)")
+    one, two, marks = hands()
+    f.say(name, {k: round(float(v), 3) for k, v in marks.items()})
+    f.setting("dvsDeck1=off&dvsDeck2=off")
+    f.js("(function () { for (const d of [1, 2]) { const p = '/Engine/Deck' + d; tr(p + '/Track/SlipMode').state = false; tr(p + '/Play').state = false } return 1 })()")
+    f.record(1, "traktor_a", one.place, one.signal())
+    f.record(2, "serato_2a", two.place, two.signal())
+    f.load(1, "Slow Tide")
+    f.load(2, "Halden Voss")
+    two_decks(f, 12)
+    for d in (1, 2):
+        f.js("(function () { const p = '/Engine/Deck%d'; tr(p + '/Track/KeyLock').state = true; tr(p + '/Pads/View').string = 'CUES'; return 1 })()" % d)
+    place(f, 1, one.song(one.down))
+    place(f, 2, two.song(two.down))
+    f.setting("dvsDeck1=auto&dvsDeck2=auto")
+    # No record turns yet, and the unit says so for fifteen seconds, once.
+    time.sleep(25)
+    f.until("find(o => o.text !== undefined && String(o.text).indexOf('DVS:') === 0 && shown(o)).length", lambda v: v == 0, 60, 1)
+    f.wall("21:12:08")
+    f.shot(name + "-before")
+    f.film(name, [(0.2, RECORDS)] + [(0.2 + at, js) for at, js in steps(marks)] + [(0.2 + marks["end"], "1")], tail=tail)
+
+
+@scene
+def scene_two_records(f):
+    """Needle, needle, pitch, scratch, SLIP and a hand that holds one record."""
+    two_records(f, "two_records", clip_dvs_hands.mix, lambda m: [(m["slip"], "tr('/Engine/Deck2/Track/SlipMode').state = true")], 0.2)
+
+
+@scene
+def scene_first_beat(f):
+    """A record held at the first beat of the drop, and let go."""
+    two_records(f, "first_beat", clip_dvs_hands.first_beat, lambda m: [], 0.2)
 
 
 # The panel of a PRIME 4: the notes of deck 1's pads (stem-fx-driver.py), played by controller-seq-fixture.c as the real panel sends them.

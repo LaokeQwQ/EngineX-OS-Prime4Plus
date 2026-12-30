@@ -152,6 +152,16 @@ type downloadFlight struct {
 	file string
 	size int64
 	tell []func(path string, size int64)
+	// played: a deck plays the song already (play_along.go). Under Jobs.mu.
+	played []func() bool
+}
+
+// isPlayed: the line gets more time to come back (providers.WithLinePatienceWhile).
+func (j *Jobs) isPlayed(f *downloadFlight) bool {
+	j.mu.Lock()
+	played := slices.Clone(f.played)
+	j.mu.Unlock()
+	return slices.ContainsFunc(played, func(p func() bool) bool { return p() })
 }
 
 func (f *downloadFlight) raise() {
@@ -180,6 +190,19 @@ func (j *Jobs) readAlong(ctx context.Context) context.Context {
 		return ctx
 	}
 	return providers.WithIncoming(ctx, func(path string, size int64) { j.comes(f, path, size) })
+}
+
+type comingKey struct{}
+
+type comingTold struct {
+	tell   func(path string, size int64)
+	played func() bool
+}
+
+// withComing has tell hear of the file that a fetch writes, like openFetch, but the fetch is one of our own decks': it takes every source
+// that a deck has, and goes on when the one who began it does not wait any more. played says whether a deck has the song already.
+func withComing(ctx context.Context, tell func(path string, size int64), played func() bool) context.Context {
+	return context.WithValue(ctx, comingKey{}, comingTold{tell, played})
 }
 
 type forDeckKey struct{}
@@ -255,16 +278,15 @@ func (j *Jobs) FileAt(t providers.Track, gen uint64) string {
 				f.Close()
 				dl, _ = j.cloudDownload(p)
 			}
+		} else if strings.HasPrefix(name, "nas-") { // a NAS or peer-deck download
+			// Cached accepts any extension. Validate the saved server answer before
+			// putting it back into the in-memory file map.
+			p := filepath.Join(j.p.Deemix.DownloadDir, filepath.Base(name))
+			if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+				dl, _ = j.finishDownloadedTrack(p)
+			}
 		} else {
 			dl = j.p.Deemix.Cached(strings.TrimSuffix(name, filepath.Ext(name)))
-			// A server's file keeps its own format. Cached looks for the services'
-			// only, so a WAV or AIFF was downloaded again after every restart.
-			if dl == nil && strings.HasPrefix(name, "nas-") { // a NAS or peer-deck download
-				p := filepath.Join(j.p.Deemix.DownloadDir, filepath.Base(name))
-				if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
-					dl, _ = j.finishDownloadedTrack(p)
-				}
-			}
 		}
 		if dl == nil {
 			return ""
@@ -898,8 +920,13 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	key := trackKey(t)
 	j.File(t) // loads a download saved before a restart
 	j.dropUnusable(t)
+	told, _ := wait.Value(comingKey{}).(comingTold)
+	coming := told.tell
+	if open != nil {
+		coming = open.coming
+	}
 	var ownerFlight *downloadFlight
-	told := map[*downloadFlight]bool{}
+	heard := map[*downloadFlight]bool{}
 	for {
 		// Check the cache and claim the download under one lock so a fetch
 		// finishing in between cannot trigger a second download.
@@ -923,14 +950,17 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 			busy.shared = true
 		}
 		file, size := "", int64(0)
-		if busy != nil && open != nil && !busy.dropped && !told[busy] {
-			told[busy] = true
-			busy.tell = append(busy.tell, open.coming)
+		if busy != nil && coming != nil && !busy.dropped && !heard[busy] {
+			heard[busy] = true
+			busy.tell = append(busy.tell, coming)
+			if told.played != nil {
+				busy.played = append(busy.played, told.played)
+			}
 			file, size = busy.file, busy.size
 		}
 		j.mu.Unlock()
 		if file != "" {
-			open.coming(file, size)
+			coming(file, size)
 		}
 		if busy != nil && wait.Value(forDeckKey{}) != nil {
 			busy.raise()
@@ -995,7 +1025,7 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 	case <-ownerFlight.done:
 		return ownerFlight.path, ownerFlight.err
 	case <-wait.Done():
-		if open != nil {
+		if open != nil || told.played != nil {
 			j.mu.Lock()
 			drop := !ownerFlight.shared && j.fetches[key] == ownerFlight
 			if drop {
@@ -1015,7 +1045,8 @@ func (j *Jobs) fetchAt(wait context.Context, session string, t providers.Track, 
 // fetchOwned is the download a fetchAt flight owner runs: acquire, tag, file,
 // queue the import.
 func (j *Jobs) fetchOwned(ctx context.Context, key, session string, t providers.Track, guest bool, gen uint64, skipImport bool, open *openFetch) (string, error) {
-	ctx, cancel := context.WithTimeout(providers.WithLinePatience(ctx), j.timeout())
+	flight, _ := ctx.Value(flightKey{}).(*downloadFlight)
+	ctx, cancel := context.WithTimeout(providers.WithLinePatienceWhile(ctx, func() bool { return flight != nil && j.isPlayed(flight) }), j.timeout())
 	defer cancel()
 	var matched providers.Track
 	var dl *deemixclient.Download
@@ -1109,7 +1140,7 @@ func (j *Jobs) acquire(ctx context.Context, session string, t providers.Track, g
 		dl, err := j.acquireOfficial(ctx, session, t, guest, progress)
 		return t, dl, err
 	case "applemusic":
-		dl, err := j.fromAppleMusic(ctx, t)
+		dl, err := j.acquireAppleMusic(ctx, session, t, guest, progress)
 		return t, dl, err
 	case "deezer":
 		matched, err := deemixclient.Resolve(ctx, j.p.Catalog, t)
@@ -1180,6 +1211,44 @@ func (j *Jobs) fromNeteaseMode(ctx context.Context, session string, t providers.
 }
 
 const spotifyPlaybackHint = "spotify: direct Spotify playback is temporarily disabled; please log in to another streaming service (Deezer, NetEase, Beatport, Apple Music, or SoundCloud) on the deck to play Spotify tracks / Spotify 原生播放暂不可用，请先在碟机登录其他流媒体账号（Deezer、网易云、Beatport、Apple Music 或 SoundCloud）后再匹配播放"
+
+const appleMusicPlaybackHint = "applemusic: no sound for this track: sign in to Deezer, NetEase, Beatport or SoundCloud under Settings > Services (the same track is taken from there), or enter a download helper in the web console / 没有这首歌的声音来源：请在 设置 → 服务 登录 Deezer、网易云、Beatport 或 SoundCloud（会从那里获取同一首歌），或在网页控制台填写下载助手"
+
+// appleMusicHelper reports whether the owner runs a download helper (enginex-amd). EngineX does not come with one.
+func (j *Jobs) appleMusicHelper() bool {
+	if j == nil {
+		return false
+	}
+	j.mu.Lock()
+	lookup := j.applemusic
+	j.mu.Unlock()
+	if lookup == nil {
+		return false
+	}
+	am := lookup()
+	return am != nil && am.HelperConfig().URL != ""
+}
+
+// acquireAppleMusic takes a track from the download helper. Without one it goes the way of Spotify's: the same recording from another service
+// the owner is signed in to. The first generation's Engine has no Apple Music of its own, so nothing played there before (#323).
+func (j *Jobs) acquireAppleMusic(ctx context.Context, session string, t providers.Track, guest bool, progress func(deemixclient.QueueStatus)) (*deemixclient.Download, error) {
+	if j.appleMusicHelper() {
+		return j.fromAppleMusic(ctx, t)
+	}
+	name := "applemusic-" + t.ID
+	if cached := j.p.Deemix.Cached(name); cached != nil {
+		return cached, nil
+	}
+	for _, service := range []string{"deezer", "netease", "beatport", "soundcloud"} {
+		if dl, err := j.matchAudioSource(ctx, session, t, guest, name, service, progress); err == nil {
+			return dl, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return nil, errors.New(appleMusicPlaybackHint)
+}
 
 func (j *Jobs) fromAppleMusic(ctx context.Context, t providers.Track) (*deemixclient.Download, error) {
 	name := "applemusic-" + t.ID
@@ -1325,6 +1394,11 @@ func (j *Jobs) acquireSpotify(ctx context.Context, session string, t providers.T
 	return nil, errors.New(spotifyPlaybackHint)
 }
 
+// matchesByRecording: these services name a track's recording (ISRC), which is looked for before its title.
+func matchesByRecording(t providers.Track) bool {
+	return t.Provider == "spotify" || t.Provider == "applemusic" || t.Provider == officialProvider
+}
+
 // matchAudioSource never falls back outside the selected service.
 func (j *Jobs) matchAudioSource(ctx context.Context, session string, t providers.Track, guest bool, name, source string, progress func(deemixclient.QueueStatus)) (*deemixclient.Download, error) {
 	j.mu.Lock()
@@ -1355,7 +1429,7 @@ func (j *Jobs) matchAudioSource(ctx context.Context, session string, t providers
 		if netease != nil {
 			if n := netease(session, guest); n != nil {
 				matched := t
-				if t.Provider == "spotify" || t.Provider == officialProvider {
+				if matchesByRecording(t) {
 					var err error
 					matched, err = spotifySearchRecording(ctx, n.Search, t)
 					if err != nil {
@@ -1374,7 +1448,7 @@ func (j *Jobs) matchAudioSource(ctx context.Context, session string, t providers
 			if b := beatport(); b != nil {
 				var matched providers.Track
 				var err error
-				if t.Provider == "spotify" || t.Provider == officialProvider {
+				if matchesByRecording(t) {
 					matched, err = spotifySearchRecording(ctx, b.Search, t)
 				} else {
 					var found []providers.Track
@@ -1412,7 +1486,7 @@ func (j *Jobs) matchAudioSource(ctx context.Context, session string, t providers
 			if sc := soundcloud(); sc != nil && (sc.UserID != 0 || sc.Username != "" || sc.Token != "" || sc.Auth != nil && sc.Auth.HasUser()) {
 				var matched providers.Track
 				var err error
-				if t.Provider == "spotify" || t.Provider == officialProvider {
+				if matchesByRecording(t) {
 					matched, err = spotifySearchRecording(ctx, sc.Search, t)
 				} else {
 					var found []providers.Track
@@ -1772,26 +1846,28 @@ func (j *Jobs) fromPeerServer(ctx context.Context, t providers.Track) (*deemixcl
 	return j.finishDownloadedTrack(p)
 }
 
+var errNotASong = errors.New("nas: the server's answer is not a song")
+
 func (j *Jobs) finishDownloadedTrack(p string) (*deemixclient.Download, error) {
 	ext := strings.ToLower(filepath.Ext(p))
+	q, ierr := deemixclient.Inspect(p)
+	if ierr != nil && providers.NotASong(p, ext) {
+		_ = os.Remove(p)
+		return nil, errNotASong
+	}
 	if ext == ".m4a" || ext == ".aac" {
 		mp4Path := strings.TrimSuffix(p, filepath.Ext(p)) + ".mp4"
 		if os.Rename(p, mp4Path) == nil {
-			p = mp4Path
-			ext = ".mp4"
+			p, ext = mp4Path, ".mp4"
 		}
 	}
-	q, ierr := deemixclient.Inspect(p)
 	if ierr != nil {
 		fmtName := strings.TrimPrefix(ext, ".")
 		if fmtName == "" {
 			fmtName = "mp3"
 		}
-		q = deemixclient.Quality{
-			Label:    "[" + strings.ToUpper(fmtName) + "]",
-			Format:   fmtName,
-			Lossless: fmtName == "flac" || fmtName == "wav" || fmtName == "aif" || fmtName == "aiff",
-		}
+		q = deemixclient.Quality{Label: "[" + strings.ToUpper(fmtName) + "]", Format: fmtName,
+			Lossless: fmtName == "flac" || fmtName == "wav" || fmtName == "aif" || fmtName == "aiff"}
 	}
 	j.p.Deemix.Trim(p)
 	return &deemixclient.Download{Path: p, Quality: q}, nil

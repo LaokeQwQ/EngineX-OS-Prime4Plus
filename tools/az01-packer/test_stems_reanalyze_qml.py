@@ -23,7 +23,7 @@ QRC_540 = Path(os.environ.get("ENGINEX_QRC", str(Path(legacy.LAB) / "5.4.0" / "q
 FUNCS = ["scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog", "scReChanged",
          "scReOccupancy", "scReNotice", "scReRoute", "scReCheck", "scReAsk",
          "scReConfirm", "scReBegin", "scReRemoved", "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate",
-         "scStemOriginFetch", "scReWarning", "scReStartRender", "scReVerified", "scReFinishRemoval"]
+         "scStemOriginFetch", "scReWarning", "scReStartRender", "scReVerified", "scReJobState", "scReFinishRemoval"]
 
 
 def extract_fn(src, name):

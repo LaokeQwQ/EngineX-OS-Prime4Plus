@@ -24,6 +24,11 @@ func (s *Server) handleRekordboxWriteback(w http.ResponseWriter, r *http.Request
 		return
 	}
 	target := filepath.Join(s.mediaRoot(), drive)
+	ctx, err := s.guardMount(r.Context(), target, queryMount(r.URL.Query()))
+	if err != nil {
+		refuseChangedDrive(w)
+		return
+	}
 	st, err := os.Lstat(target)
 	if err != nil || !st.IsDir() {
 		fail(w, http.StatusNotFound, errors.New("drive not found"))
@@ -37,11 +42,15 @@ func (s *Server) handleRekordboxWriteback(w http.ResponseWriter, r *http.Request
 	var res bridge.WriteBackResult
 	switch cw := s.cueWatch.Load(); {
 	case cw != nil && final:
-		res, err = cw.Final(r.Context(), target)
+		res, err = cw.Final(ctx, target)
 	case cw != nil:
-		res, err = cw.Pass(r.Context(), target)
+		res, err = cw.Pass(ctx, target)
 	default:
-		res, err = bridge.WriteBackCues(r.Context(), target, bridge.WriteBackOptions{OnEject: final})
+		res, err = bridge.WriteBackCues(ctx, target, bridge.WriteBackOptions{OnEject: final})
+	}
+	if errors.Is(err, errDriveChanged) {
+		refuseChangedDrive(w)
+		return
 	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)

@@ -226,15 +226,18 @@ Item {
     property int nextGap: 0
     onNextGapChanged: if (nextGap > 0) { const g = nextGap; nextGap = 0; Qt.callLater(function () { probe.nextAt = Date.now() + g }) }
     // The screen answers: a swipe down from the top edge opens the Control Center (stock's own gesture).
-    function qAlive(label, again) {
+    function qAlive(label, again, boxes) {
         let was = 0
         add("alive", 1, function () { was = PlanckGUI.views.controlCenter.isOpen ? 1 : 0 })
         qSwipe(area.width * 0.45, 4, area.width * 0.45, area.height * 0.7, 8)
         add("alive wait", 100, function () {}, function () { return PlanckGUI.views.controlCenter.isOpen })
         add("alive check", 10, function () {
             if (PlanckGUI.views.controlCenter.isOpen && !was) return
+            // A message that came up meanwhile (a drive that went, a service that does not answer) takes the touch, as it should: it is answered first.
+            const front = mode === "storm" ? dialogs() : [], answered = boxes || 0
+            if (front.length && answered < 4) { say("BOX|" + label + "|" + describe(front[front.length - 1])); next(function () { qHome(label); qAlive(label, again, answered + 1) }); return }
             // A drawer that was still closing can stop half way under the finger; the next swipe has to open it.
-            if (mode === "storm" && !again) { say("HALF|" + label); shot("half"); next(function () { add("half closed", 600, function () { closeAll() }); qAlive(label, true) }); return }
+            if (mode === "storm" && !again) { say("HALF|" + label); shot("half"); next(function () { add("half closed", 600, function () { closeAll() }); qAlive(label, true, answered) }); return }
             dead++
             say("DEAD|" + label + "|the swipe from the top edge did not open the Control Center (open before: " + was + ")|" + frontItems())
             shot("dead-" + dead)
@@ -254,6 +257,43 @@ Item {
     function shot(tag) {
         const f = "/tmp/uimk-shots/" + ("00" + shotN++).slice(-3) + "-" + tag.replace(/[^A-Za-z0-9._-]/g, "_") + ".png"
         probe.Window.window.contentItem.grabToImage(function (r) { r.saveToFile(f) })
+    }
+
+    // ---- the browse knob and BACK -----------------------------------------------------------------------------------------------------
+    // Both act on what the screen has in front (/Qml/ControlFocus). A window that counts as open and has no place in ControlFocusNode's list takes them away
+    // until it is closed with a finger: the official software has a dozen of those. Looked at all the time, before the next episode closes everything.
+    function goes(name) { const p = Planck.getRedirectProperty("/Qml/ControlFocus/" + name); return p && p.path !== "/Qml/ControlFocus/" + name ? String(p.path) : "" }
+    function knobState() {
+        const v = PlanckGUI.views, m = v.prompts ? v.prompts.getView(planckQuickView.screenLocation) : null, f = tr("/Qml/ControlFocus/FocusArea")
+        const cc = Planck.librarianController.currentCollectionController, d = tr("/Client/Librarian/DevicesController/CurrentDevice"), c = tr("/Client/Librarian/Collections")
+        const e = typeof v.beatGridEditor === "function" ? v.beatGridEditor(planckQuickView.screenLocation) : null
+        return {press: goes("Action"), back: goes("Back"), index: goes("Index"), browse: !!tr("/GUI/ShowBrowseView").state, area: f ? f.string : "", areas: f ? f.numEntries : 0, collection: c ? c.string : "",
+            drive: d ? String(d.string).split("/").pop() : "", dialog: !!root.dialogOpen, children: root.foreground.children.length, fx: !!root.djFxSelectDialogOpen, box: !!(m && m.visible), grid: !!(e && e.isOpen),
+            source: !!v.sourceScreenView.visible, center: !!v.controlCenter.isOpen, boarding: !!(v.onBoardingController && v.onBoardingController.onboardingScreenShown),
+            focus: String(planckQuickView.activeFocusItem || "").replace(/_QML.*|\(0x.*/, "")}
+    }
+    function knobFault(k) { // "" while each of the two does something, or something in front says what they are for
+        if (k.box || k.center || k.source || k.boarding || dialogs().length || Qt.inputMethod.visible) return ""
+        if (!k.back) return "BACK goes nowhere"
+        if (k.dialog) return "" // the press has nothing to take on a window like Track Info, and the list behind it is not meant to be reached
+        if (k.browse && !k.press && k.area !== "SearchField") return "the knob's press goes nowhere"
+        if (k.browse && k.areas < 2 && swipeRows().length) return "the list on the screen can not be reached"
+        return ""
+    }
+    Timer {
+        interval: 300; repeat: true; running: probe.mode === "monkey"
+        property string last: ""
+        property double since: 0
+        onTriggered: {
+            let k = null, fault = ""
+            try { k = probe.knobState(); fault = probe.knobFault(k) } catch (e) { fault = "" + e }
+            const now = fault ? fault + "|" + JSON.stringify(k) : ""
+            if (now !== last) { last = now; since = Date.now(); return }
+            if (!now || !since || Date.now() - since < 2500) return
+            since = 0 // said once
+            probe.say("KNOB|" + probe.episode + "|" + now)
+            probe.shot("knob-" + probe.episode)
+        }
     }
 
     // ---- pages --------------------------------------------------------------------------------------------------------------------------

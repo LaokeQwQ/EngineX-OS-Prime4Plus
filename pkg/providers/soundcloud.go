@@ -17,11 +17,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 const (
@@ -89,10 +90,10 @@ func SoundCloudTokenExpired(token string, now time.Time) bool {
 }
 
 var (
-	scRedactURLRe   = regexp.MustCompile(`https?://[^\s"'<>]+`)
-	scRedactJWTRe   = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
-	scRedactTokenRe = regexp.MustCompile(`(?i)\b(oauth|bearer)\s+[^\s"',}]+`)
-	scRedactParamRe = regexp.MustCompile(`(?i)\b(oauth_token|access_token|refresh_token|client_id|track_authorization|token|signature|policy)\s*[:=]\s*[^\s&"',}]+`)
+	scRedactURLRe   = lazyre.New(`https?://[^\s"'<>]+`)
+	scRedactJWTRe   = lazyre.New(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*`)
+	scRedactTokenRe = lazyre.New(`(?i)\b(oauth|bearer)\s+[^\s"',}]+`)
+	scRedactParamRe = lazyre.New(`(?i)\b(oauth_token|access_token|refresh_token|client_id|track_authorization|token|signature|policy)\s*[:=]\s*[^\s&"',}]+`)
 )
 
 // SanitizeSoundCloudLog scrubs URLs, JWTs, OAuth/Bearer tokens, and secret
@@ -630,8 +631,8 @@ var (
 	scWebIDs     = map[string]scWebIDEntry{} // by site, shared by every instance
 	scWebStarts  = map[string]uint64{}       // refreshes started per site: the start order decides which scrape is newer
 	scWebPubSeq  = map[string]uint64{}       // start number of the refresh whose ID is cached per site
-	scScriptRe   = regexp.MustCompile(`<script[^>]+src="(https?://[^"]+\.js)"`)
-	scClientIDRe = regexp.MustCompile(`client_id\s*[:=]\s*"([A-Za-z0-9]{32})"`)
+	scScriptRe   = lazyre.New(`<script[^>]+src="(https?://[^"]+\.js)"`)
+	scClientIDRe = lazyre.New(`client_id\s*[:=]\s*"([A-Za-z0-9]{32})"`)
 )
 
 func (s *SoundCloud) site() string {

@@ -619,7 +619,7 @@ int main(void) {
             prepare();
         }
         assert(max_peak <= 1.0f && max_trans_step < 0.08f);
-        if (styles[s] != SC_PFX_SLIP_ROLL) assert(max_step < 0.08f);
+        assert(max_step < 0.08f);
         knob(0, 0.50f);
         cfx_style = 0;
         for (unsigned b = 0; b < 40; ++b) {

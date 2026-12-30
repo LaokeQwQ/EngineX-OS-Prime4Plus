@@ -10,9 +10,29 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
 )
 
 const maxBlobSize = 32 << 20
+
+// unpackers are zlib readers that have done their work. Each holds a window of 32 KB: made anew for the four values of every
+// song of a library, the windows and the collector behind them were a third of what a mount did on 6,000 songs.
+var unpackers sync.Pool
+
+func unpacker(input io.Reader) (io.ReadCloser, error) {
+	z, ok := unpackers.Get().(io.ReadCloser)
+	if !ok {
+		return zlib.NewReader(input)
+	}
+	if err := z.(zlib.Resetter).Reset(input, nil); err != nil {
+		unpackers.Put(z)
+		return nil, err
+	}
+	return z, nil
+}
 
 // DecodeQCompress validates the Qt length prefix, zlib checksum, exact end of
 // stream, and a fixed decompression budget (including malicious length headers).
@@ -25,11 +45,14 @@ func DecodeQCompress(blob []byte) ([]byte, error) {
 		return nil, fmt.Errorf("invalid qCompress length %d", size)
 	}
 	input := bytes.NewReader(blob[4:])
-	z, err := zlib.NewReader(input)
+	z, err := unpacker(input)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := io.ReadAll(io.LimitReader(z, int64(size)+1))
+	defer unpackers.Put(z)
+	// Room for what the blob says it holds, but not at once for a large number that nothing may stand behind.
+	buf := bytes.NewBuffer(make([]byte, 0, min(int(size), 64<<10)+bytes.MinRead))
+	_, err = buf.ReadFrom(io.LimitReader(z, int64(size)+1))
 	closeErr := z.Close()
 	if err != nil {
 		return nil, err
@@ -37,6 +60,7 @@ func DecodeQCompress(blob []byte) ([]byte, error) {
 	if closeErr != nil {
 		return nil, closeErr
 	}
+	raw := buf.Bytes()
 	// Zero padding after the zlib stream is harmless; anything else is damage.
 	if len(raw) != int(size) || bytes.Count(blob[len(blob)-input.Len():], []byte{0}) != input.Len() {
 		return nil, fmt.Errorf("qCompress length/trailing-data mismatch")
@@ -256,6 +280,29 @@ func overviewReason(blob []byte) string {
 	return fmt.Sprintf("placeholder sha256=%x; rebuild waveform from audio", sha256.Sum256(blob))
 }
 
+// queuedForReanalysis returns the songs that have an entry in GuardianReanalysis.
+func queuedForReanalysis(ctx context.Context, tx *sql.Tx) (map[int64]bool, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT trackId FROM GuardianReanalysis")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	queued := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		queued[id] = true
+	}
+	return queued, rows.Err()
+}
+
+const songsPage = 250
+
+// afterSongs, when a test sets it, runs behind every page of songs. Nil in production.
+var afterSongs func()
+
 func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -274,14 +321,32 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM GuardianReanalysis WHERE trackId NOT IN (SELECT trackId FROM PerformanceData)"); err != nil {
 		return err
 	}
+	// Only of a song that an earlier pass left a request for is there anything to take out of the queue. At a mount the queue
+	// is a new one, and four DELETEs for every song of a library cost more than the look at its data.
+	queued, err := queuedForReanalysis(ctx, tx)
+	if err != nil {
+		return err
+	}
+	mem := checkedOf(ctx)
 	// Page by primary key to bound memory even for large libraries. Close each
 	// cursor before issuing writes on the same SQLite connection.
 	var last int64 = math.MinInt64
+	if mem != nil && !r.history {
+		if mem.behind {
+			mem.left, r.SongsLeft = true, true
+			return nil
+		}
+		if mem.from > 0 {
+			last, mem.left, r.SongsLeft = mem.from, true, true // those before it had their turn
+		}
+	}
+	var spent time.Duration
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, "SELECT p.trackId,substr(p.trackData,1,33554433),substr(p.overviewWaveFormData,1,33554433),substr(p.beatData,1,33554433),substr(p.quickCues,1,33554433),substr(p.loops,1,33554433),COALESCE(t.isAnalyzed,1) FROM PerformanceData p LEFT JOIN Track t ON t.id=p.trackId WHERE p.trackId>? ORDER BY p.trackId LIMIT 250", last)
+		began, known := time.Now(), r.SongsKnown
+		rows, err := tx.QueryContext(ctx, "SELECT p.trackId,substr(p.trackData,1,33554433),substr(p.overviewWaveFormData,1,33554433),substr(p.beatData,1,33554433),substr(p.quickCues,1,33554433),substr(p.loops,1,33554433),COALESCE(t.isAnalyzed,1) FROM PerformanceData p LEFT JOIN Track t ON t.id=p.trackId WHERE p.trackId>? ORDER BY p.trackId LIMIT ?", last, songsPage)
 		if err != nil {
 			return err
 		}
@@ -307,29 +372,76 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 		if len(page) == 0 {
 			break
 		}
+		var free map[int64]float64 // for the grids that can be our own analyzers'
+		if !r.history && slices.ContainsFunc(page, func(p perf) bool { return p.analyzed && mayBeOwnAnalysis(p.beat) }) {
+			if free, err = notWorkedOn(ctx, tx, page[0].id, page[len(page)-1].id); err != nil {
+				return err
+			}
+		}
 		for _, p := range page {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			last = p.id
+			key := uint64(0)
+			if mem != nil && !queued[p.id] {
+				var more []byte // what giving such an analysis back hangs on beside these values
+				if mayBeOwnAnalysis(p.beat) {
+					if bpm, ok := free[p.id]; r.history || !p.analyzed {
+						more = []byte("history")
+					} else if ok {
+						more = strconv.AppendFloat(nil, bpm, 'g', -1, 64)
+					}
+				}
+				if key = songKey(p.analyzed, p.track, p.overview, p.beat, p.cues, p.loops, more); mem.knows(key) {
+					r.SongsKnown++
+					continue
+				}
+			}
+			clean := key != 0
+			if !r.history {
+				// First of all what cannot be unpacked, so that everything below sees the song as it was.
+				n, waveform, err := restoreUnreadable(ctx, tx, p.id, map[string]*[]byte{"trackData": &p.track, "beatData": &p.beat,
+					"quickCues": &p.cues, "overviewWaveFormData": &p.overview})
+				if err != nil {
+					return err
+				}
+				r.ValuesRestored += n
+				if waveform {
+					r.Waveforms++
+					r.restoredWaveforms++
+				}
+				if n > 0 {
+					clean = false
+				}
+			}
+			if !readable(p.track) || !readable(p.beat) || !readable(p.cues) || !readable(p.overview) {
+				clean = false
+			}
 			if !r.history && p.analyzed {
-				back, err := giveBackOwnAnalysis(ctx, tx, p.id, p.track, p.beat, p.cues, p.loops)
+				back, err := giveBackOwnAnalysis(ctx, tx, p.id, p.track, p.beat, p.cues, p.loops, free)
 				if err != nil {
 					return err
 				}
 				if back {
 					r.OwnAnalyses++
-					if _, err := tx.ExecContext(ctx, "DELETE FROM GuardianReanalysis WHERE trackId=?", p.id); err != nil {
-						return err
+					if queued[p.id] {
+						if _, err := tx.ExecContext(ctx, "DELETE FROM GuardianReanalysis WHERE trackId=?", p.id); err != nil {
+							return err
+						}
 					}
 					continue
 				}
 			}
 			mark := func(field string, e error) error {
+				clean = false
 				_, err := tx.ExecContext(ctx, "INSERT INTO GuardianReanalysis VALUES(?,?,?) ON CONFLICT(trackId,field) DO UPDATE SET reason=excluded.reason", p.id, field, e.Error())
 				return err
 			}
 			clear := func(field string) error {
+				if !queued[p.id] {
+					return nil
+				}
 				_, err := tx.ExecContext(ctx, "DELETE FROM GuardianReanalysis WHERE trackId=? AND field=?", p.id, field)
 				return err
 			}
@@ -382,7 +494,7 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 					return err
 				}
 				r.Waveforms++
-			} else {
+			} else if queued[p.id] {
 				// A new valid waveform written by Engine completes the request;
 				// our own unchanged placeholder remains queued.
 				if _, err = tx.ExecContext(ctx, "DELETE FROM GuardianReanalysis WHERE trackId=? AND field='overviewWaveFormData' AND reason<>?", p.id, overviewReason(p.overview)); err != nil {
@@ -390,6 +502,7 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 				}
 			}
 			if cues, ok := healQuickCues(p.cues); ok {
+				clean = false
 				if _, err = tx.ExecContext(ctx, "UPDATE PerformanceData SET quickCues=? WHERE trackId=?", cues, p.id); err != nil {
 					return err
 				}
@@ -405,6 +518,7 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 						return err
 					}
 					if n > 0 {
+						clean = false
 						if _, err = tx.ExecContext(ctx, "UPDATE PerformanceData SET loops=? WHERE trackId=?", loops, p.id); err != nil {
 							return err
 						}
@@ -412,7 +526,35 @@ func healPerformance(ctx context.Context, tx *sql.Tx, r *Report) error {
 					}
 				}
 			}
+			if clean {
+				mem.good(key)
+			}
 		}
+		if afterSongs != nil {
+			afterSongs()
+		}
+		if mem == nil {
+			continue
+		}
+		if len(page) < songsPage {
+			break
+		}
+		switch took := time.Since(began); {
+		case r.SongsKnown-known < len(page):
+			spent += took
+		case !r.history: // the history begins at its first song every time: what is known there does not count
+			spent += 3 * took // nothing came of it
+		}
+		if spent >= songsShare {
+			mem.left, r.SongsLeft = true, true
+			if !r.history {
+				mem.next = last
+			}
+			return nil
+		}
+	}
+	if mem != nil && !r.history {
+		mem.next = 0
 	}
 	return nil
 }

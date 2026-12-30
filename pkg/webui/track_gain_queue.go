@@ -37,8 +37,10 @@ import (
 type trackGainJob struct {
 	key      trackGainKey
 	file     string
-	bulk     bool // waits in the bulk list; a load that asks for the same row moves it to the urgent one
-	backfill bool // counted in the backfill's run
+	bulk     bool   // waits in the bulk list; a load that asks for the same row moves it to the urgent one
+	backfill bool   // counted in the backfill's run
+	check    bool   // a reading that was found by the file alone does not do (track_gain_refind.go)
+	mdb      string // the library the backfill found it in
 }
 
 // errTrackGainYield ends a read that a deck's activity interrupts.
@@ -62,7 +64,10 @@ type trackGainQueueSeams struct {
 	// driveImport takes the readings of a library's drive copy that the deck lacks (track_gain_drive.go) and returns
 	// how many it took. Asked before a track is measured: a reading another deck made is not measured again.
 	driveImport func(ctx context.Context, uuid string) int
-	holdPoll    time.Duration
+	// refind is asked before a track is measured for an older reading of its file (track_gain_refind.go); what it gives is
+	// told what came out.
+	refind   func(job *trackGainJob, st analyzer.FileStamp) func(analyzer.FileLoudness)
+	holdPoll time.Duration
 }
 
 type trackGainBackfillError struct {
@@ -88,7 +93,8 @@ type trackGainQueue struct {
 	// Totals since the process started.
 	measured, failedTotal int
 	// The backfill's own run (POST .../backfill): counters reset when a new run starts.
-	bf trackGainBackfill
+	bfSeq uint64
+	bf    trackGainBackfill
 }
 
 // trackGainSlot is what the worker is doing.
@@ -103,6 +109,7 @@ type trackGainFailKey struct {
 }
 
 type trackGainBackfill struct {
+	run     uint64
 	state   string // "", scanning, running, done, canceled
 	started time.Time
 	// Found by the scan, and what has become of them.
@@ -114,6 +121,7 @@ type trackGainBackfill struct {
 	errs              []trackGainBackfillError
 	scanErrs          []string
 	cancelScan        context.CancelFunc
+	pulled            bool // a drive was taken out before its songs were through
 }
 
 const trackGainMaxErrors = 50
@@ -147,6 +155,7 @@ func (s *Server) trackGainQueue() *trackGainQueue {
 			jobFailed:   s.trackGainJobFailed,
 			prune:       s.trackGainPruneLibrary,
 			driveImport: s.loudnessDriveImportUUID,
+			refind:      s.trackGainRefind,
 		})
 	}
 	return s.trackGainQ
@@ -175,15 +184,18 @@ func (q *trackGainQueue) enqueue(job *trackGainJob) bool {
 		return false
 	}
 	if cur, ok := q.queued[job.key]; ok {
-		if cur.bulk && !job.bulk && !q.runningLocked(cur) {
-			for i, b := range q.bulk {
-				if b == cur {
-					q.bulk = append(q.bulk[:i], q.bulk[i+1:]...)
-					break
+		cur.check = cur.check || job.check
+		if cur.bulk && !job.bulk {
+			if !q.runningLocked(cur) {
+				for i, b := range q.bulk {
+					if b == cur {
+						q.bulk = append(q.bulk[:i], q.bulk[i+1:]...)
+						break
+					}
 				}
+				q.urgent = append(q.urgent, cur)
 			}
 			cur.bulk = false
-			q.urgent = append(q.urgent, cur)
 		}
 		return false
 	}
@@ -249,7 +261,34 @@ func (q *trackGainQueue) finishRunLocked() {
 			return
 		}
 	}
-	q.bf.state = "done"
+	if q.bf.state = "done"; q.bf.pulled {
+		q.bf.state = "canceled"
+	}
+}
+
+// drivePulled ends the backfill of a library whose drive was taken out, with one line in the log: each of its songs had one, thousands of them (discussion 554).
+func (q *trackGainQueue) drivePulled(job *trackGainJob) bool {
+	if !job.backfill || job.mdb == "" {
+		return false
+	}
+	if _, err := os.Stat(job.mdb); err == nil {
+		return false // only this song is missing
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n, rest := 1, q.bulk[:0]
+	for _, j := range q.bulk {
+		if j.mdb == job.mdb {
+			delete(q.queued, j.key)
+			n++
+		} else {
+			rest = append(rest, j)
+		}
+	}
+	q.bulk, q.bf.pulled = rest, true
+	q.bf.total -= n
+	log.Printf("track-gain: %s was taken out: %d songs of the run are left unmeasured", filepath.Base(loudnessDriveRoot(job.mdb)), n)
+	return true
 }
 
 func (q *trackGainQueue) run() {
@@ -289,11 +328,22 @@ func (q *trackGainQueue) urgentWaiting() bool {
 	return len(q.urgent) > 0
 }
 
+// isBulk reports whether job is one of the backfill's now: a load of the same song makes it urgent while it waits.
+func (q *trackGainQueue) isBulk(job *trackGainJob) bool {
+	if job == nil {
+		return true
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return job.bulk
+}
+
 // waitIdle blocks until no deck needs the disk for a job (bulk: one of the backfill's), and until the drive its file lies
 // on is not being ejected. ok is false when the queue is closing; preempted is true when a preemptible job stopped waiting
 // because a load's job came in (that one must not wait behind a backfill that waits).
-func (q *trackGainQueue) waitIdle(file string, bulk, preemptible bool) (ok, preempted bool) {
+func (q *trackGainQueue) waitIdle(job *trackGainJob, file string, preemptible bool) (ok, preempted bool) {
 	for {
+		bulk := q.isBulk(job)
 		wait, why := false, ""
 		if q.busy != nil {
 			wait, why = q.busy(bulk)
@@ -305,7 +355,7 @@ func (q *trackGainQueue) waitIdle(file string, bulk, preemptible bool) (ok, pree
 		if !wait {
 			return q.ctx.Err() == nil, false
 		}
-		if preemptible && q.urgentWaiting() {
+		if preemptible && bulk && q.urgentWaiting() {
 			q.setPaused("")
 			return true, true
 		}
@@ -326,11 +376,12 @@ func (q *trackGainQueue) hold(job *trackGainJob) func(context.Context) error {
 			return nil
 		}
 		last = time.Now()
-		if job.bulk && q.urgentWaiting() || q.leaving != nil && q.leaving(job.file) {
+		bulk := q.isBulk(job)
+		if bulk && q.urgentWaiting() || q.leaving != nil && q.leaving(job.file) {
 			return errTrackGainYield
 		}
 		if q.busy != nil {
-			if wait, _ := q.busy(job.bulk); wait {
+			if wait, _ := q.busy(bulk); wait {
 				return errTrackGainYield
 			}
 		}
@@ -375,7 +426,7 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 			q.failedTotal++
 		}
 	}
-	ok, preempted := q.waitIdle(job.file, job.bulk, job.bulk)
+	ok, preempted := q.waitIdle(job, job.file, true)
 	if preempted {
 		q.requeue(job)
 		return false
@@ -385,20 +436,31 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 	}
 	fi, err := os.Stat(job.file)
 	if err != nil {
+		if q.drivePulled(job) {
+			return true
+		}
 		log.Printf("track-gain: loudness %s/%d: %v", job.key.uuid, job.key.id, err)
 		finish(&q.bf.failed, err)
 		return true
 	}
 	stamp := analyzer.StampOf(fi)
-	if e, ok := analyzer.LookupLoudnessEntry(job.key.uuid, job.key.id); ok && e.ValidFor(fi) {
+	have := func() (analyzer.LoudnessEntry, bool) {
+		q.mu.Lock()
+		check, bulk := job.check, job.bulk
+		q.mu.Unlock()
+		e, ok := analyzer.LookupLoudnessEntry(job.key.uuid, job.key.id)
+		return e, ok && trackGainValidFor(e, fi, job.file) && !(e.Guess && (check || !bulk))
+	}
+	was, ok := have()
+	if ok {
 		if q.done != nil {
-			q.done(job, &e.TrackLoudness) // measured by another job or a library analysis meanwhile
+			q.done(job, &was.TrackLoudness) // measured by another job or a library analysis meanwhile
 		}
 		finish(&q.bf.skipped, nil)
 		return true
 	}
 	if q.driveImport != nil && q.driveImport(q.ctx, job.key.uuid) > 0 {
-		if e, ok := analyzer.LookupLoudnessEntry(job.key.uuid, job.key.id); ok && e.ValidFor(fi) {
+		if e, ok := have(); ok {
 			log.Printf("track-gain: loudness %s/%d %s: %.2f LUFS from the drive copy", job.key.uuid, job.key.id, name, e.LUFS)
 			if q.done != nil {
 				q.done(job, &e.TrackLoudness) // measured on another deck: its reading came with the drive
@@ -419,6 +481,10 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 		t.SetHold(q.hold(job))
 		ticker = t
 	}
+	var again func(analyzer.FileLoudness)
+	if q.refind != nil {
+		again = q.refind(job, stamp)
+	}
 	started := time.Now()
 	fl, err := q.measure(job.file, ticker)
 	if errors.Is(err, errTrackGainYield) && q.ctx.Err() == nil {
@@ -435,20 +501,31 @@ func (q *trackGainQueue) process(t *resourceguard.Throttle, job *trackGainJob) b
 		err = analyzer.RecordFileLoudness(job.key.uuid, job.key.id, fl, stamp)
 	}
 	if err != nil {
+		if q.drivePulled(job) {
+			return true
+		}
 		if q.ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			log.Printf("track-gain: loudness %s/%d %s: %v", job.key.uuid, job.key.id, name, err)
-			q.mu.Lock()
-			q.failed[trackGainFailKey{job.key, stamp}] = true
-			q.mu.Unlock()
+			if _, gone := os.Stat(job.file); gone == nil { // a card pulled meanwhile says nothing about the song
+				q.mu.Lock()
+				q.failed[trackGainFailKey{job.key, stamp}] = true
+				q.mu.Unlock()
+			}
 		}
 		finish(&q.bf.failed, err)
 		return true
 	}
 	log.Printf("track-gain: loudness %s/%d %s: %.2f LUFS peak %.2f dBFS stereo=%v in %s", job.key.uuid, job.key.id, name, fl.LUFS, fl.PeakDB, fl.Stereo, time.Since(started).Round(time.Millisecond))
+	if was.Guess && was.Stamp == stamp && !analyzer.SameSound(was.TrackLoudness, analyzer.TrackLoudness{LUFS: fl.LUFS, PeakDB: max(fl.PeakDB, -200)}) {
+		log.Printf("track-gain: loudness %s/%d %s: the reading found by its file was another song's: %.2f LUFS", job.key.uuid, job.key.id, name, was.LUFS)
+	}
 	q.mu.Lock()
 	q.measured++
 	q.mu.Unlock()
 	finish(&q.bf.done, nil)
+	if again != nil {
+		again(fl)
+	}
 	if q.done != nil {
 		q.done(job, &analyzer.TrackLoudness{LUFS: math.Round(fl.LUFS*100) / 100, PeakDB: math.Round(max(fl.PeakDB, -200)*100) / 100, PeakKnown: true, Source: analyzer.LoudnessBS1770})
 	}
@@ -519,7 +596,7 @@ func (s *Server) trackGainJobDone(job *trackGainJob, l *analyzer.TrackLoudness) 
 		if st.key[ch] != job.key {
 			continue
 		}
-		if cur := st.loud[ch]; cur != nil && cur.Source == analyzer.LoudnessBS1770 && cur.LUFS == l.LUFS && cur.PeakKnown {
+		if cur := st.loud[ch]; cur != nil && cur.Source == analyzer.LoudnessBS1770 && cur.LUFS == l.LUFS && cur.PeakKnown && (!l.PeakKnown || cur.PeakDB == l.PeakDB) {
 			continue // already what the deck has
 		}
 		if !trackGainSettledLocked(ch) {

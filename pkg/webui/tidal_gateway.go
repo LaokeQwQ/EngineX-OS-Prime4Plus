@@ -18,10 +18,12 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
+	"github.com/Cd1s/EngineX-OS/internal/stems"
 	"hash/crc32"
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -757,6 +759,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("DELETE /v1/enginex/mounts/{id}", s.handleMounts)
 	g.mux.HandleFunc("POST /v1/enginex/sampler/loop-to-pad", s.handleSamplerLoopToPad)
 	g.mux.HandleFunc("POST /v1/enginex/rekordbox/writeback", s.handleRekordboxWriteback)
+	g.mux.HandleFunc("POST /v1/enginex/library/save-queued", s.saveQueued)
 	g.mux.HandleFunc("GET /v1/enginex/traktor", s.handleTraktorSettings)
 	g.mux.HandleFunc("POST /v1/enginex/traktor", s.handleTraktorSettings)
 	g.mux.HandleFunc("POST /v1/enginex/traktor/import", s.handleTraktorImport)
@@ -775,6 +778,7 @@ func newTidalGateway(s *Server) *tidalGateway {
 	g.mux.HandleFunc("GET /v1/enginex/stems/source", g.stemsSource)
 	g.mux.HandleFunc("GET /v1/enginex/stems/official", g.stemsOfficial)
 	g.mux.HandleFunc("GET /v1/enginex/stems/local", g.stemsLocal)
+	g.mux.HandleFunc("GET /v1/enginex/stems/streamed", g.stemsStreamed)
 	g.mux.HandleFunc("GET /v1/enginex/stems/track-id", g.stemsTrackID)
 	g.mux.HandleFunc("GET /v1/enginex/stems/requests/next", s.stemsDeckNext)
 	g.mux.HandleFunc("POST /v1/enginex/stems/requests/result", s.stemsDeckResult)
@@ -2073,8 +2077,24 @@ func (g *tidalGateway) stageAlbumArtSync(ctx context.Context, id int64, t provid
 	if g.stageAlbumArt(tctx, id, t) {
 		return true
 	}
-	g.stageAlbumArtLater(id, t)
+	if ctx.Err() == nil {
+		g.stageAlbumArtLater(id, t)
+	}
 	return false
+}
+
+// stageAlbumArtAhead begins stageAlbumArtSync while the song itself is still being fetched, so that the two do not take their time one after
+// the other. The answer waits with the function it gives back.
+func (g *tidalGateway) stageAlbumArtAhead(ctx context.Context, id int64, ref trackRef) (wait func()) {
+	if !g.shouldStageAlbumArtSync(ref) {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.stageAlbumArtSync(ctx, id, ref.track, stageAlbumArtBudget)
+	}()
+	return func() { <-done }
 }
 
 // httpsCover upgrades http:// cover links (NetEase serves them on both): the
@@ -3611,9 +3631,9 @@ func carrierCodec(codec, ext string) (string, string) {
 func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (address, codec, mime string) {
 	codec = "flac"
 	ext := "flac"
-	// A cold Spotify match has no known format yet. Keep #269's nonblocking
+	// A cold Spotify match has no known format yet, nor has one of Apple Music without a download helper. Keep #269's nonblocking
 	// carrier filename; once cached, advertise the actual file format.
-	if ref.track.Provider == "spotify" {
+	if ref.track.Provider == "spotify" || ref.track.Provider == "applemusic" && !g.s.jobs.appleMusicHelper() {
 		codec, ext = "mp3", "mp3"
 	}
 	if ref.file != "" {
@@ -3627,7 +3647,11 @@ func (g *tidalGateway) streamTarget(r *http.Request, id int64, ref trackRef) (ad
 			ext = "mp4"
 		}
 	} else if g.s.jobs != nil {
-		switch strings.ToLower(path.Ext(g.s.jobs.FileAt(ref.track, ref.gen))) {
+		kind := path.Ext(g.s.jobs.FileAt(ref.track, ref.gen))
+		if x := g.s.along.coming(ref); kind == "" && x != nil {
+			kind = "." + x.kind()
+		}
+		switch strings.ToLower(kind) {
 		case ".flac":
 			codec, ext = "flac", "flac"
 		case ".mp3":
@@ -3761,7 +3785,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 	fetchCtx, cancel := context.WithTimeout(forDeck(r.Context()), timeout)
 	defer cancel()
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 5*time.Second))
-	local, err := j.FetchAt(fetchCtx, ref.session, ref.track, ref.guest, ref.gen)
+	local, along, err := g.fetchFor(fetchCtx, r, ref)
 	if err != nil {
 		g.logManifestError(id, ref.track, err)
 		if anotherPlayers(ref.track) { // no service signed in here has it
@@ -3777,7 +3801,7 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 			return false
 		}
 	}
-	if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 && local != "" {
+	if ref.track.Provider == webdavScope && ref.track.DurationMS == 0 && (local != "" || along != nil) {
 		if id == 0 {
 			g.mu.Lock()
 			id = g.ids[refKey(ref)]
@@ -3788,11 +3812,16 @@ func (g *tidalGateway) knownCodecAt(w http.ResponseWriter, r *http.Request, id i
 			if _, _, ok := rowServer(ref.track); ok {
 				_, rawID, _ = splitServerID(ref.track.ID)
 			}
-			var fileSize int64
-			if st, statErr := os.Stat(local); statErr == nil {
-				fileSize = st.Size()
+			var durMS, fileSize int64
+			if along != nil {
+				durMS, fileSize = along.lasts()
+			} else {
+				if st, statErr := os.Stat(local); statErr == nil {
+					fileSize = st.Size()
+				}
+				durMS = compat.AudioDurationFile(local)
 			}
-			g.setWebDAVDuration(id, ref, compat.AudioDurationFile(local), fileSize, rawID, j.selfHostedFor(ref.track))
+			g.setWebDAVDuration(id, ref, durMS, fileSize, rawID, j.selfHostedFor(ref.track))
 		}
 	}
 	return true
@@ -3824,6 +3853,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		g.rbxRefreshLoad(r.Context(), id)
 	}
 	log.Printf("stream-sync: load track=%d provider=%s scope=%s step=request api=manifest", id, ref.track.Provider, g.s.scope())
+	cover := g.stageAlbumArtAhead(r.Context(), id, ref)
 	if !g.knownCodecAt(w, r, id, ref) {
 		return
 	}
@@ -3842,9 +3872,7 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			log.Printf("stream-sync: stream-overview track=%d provider=%s step=manifest result=skip reason=no-local-file", id, ref.track.Provider)
 		}
 	}
-	if g.shouldStageAlbumArtSync(ref) {
-		g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
-	}
+	cover()
 	log.Printf("stream-sync: load track=%d provider=%s step=manifest codec=%s mime=%s", id, ref.track.Provider, codec, mime)
 	sum := sha256.Sum256(manifest)
 	payload := map[string]any{
@@ -3871,7 +3899,12 @@ func (g *tidalGateway) playbackInfo(w http.ResponseWriter, r *http.Request) {
 	respond(w, payload)
 }
 func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
-	if id, ref, ok := g.playable(w, r, r.PathValue("id")); ok && g.knownCodecAt(w, r, id, ref) {
+	id, ref, ok := g.playable(w, r, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	cover := g.stageAlbumArtAhead(r.Context(), id, ref)
+	if g.knownCodecAt(w, r, id, ref) {
 		address, codec, _ := g.streamTarget(r, id, ref)
 		if ref.file == "" && ref.track.Provider != rekordboxScope && ref.track.Provider != localProvider && g.s.jobs != nil {
 			if p := g.s.jobs.FileAt(ref.track, ref.gen); p != "" {
@@ -3880,9 +3913,7 @@ func (g *tidalGateway) streamURL(w http.ResponseWriter, r *http.Request) {
 				log.Printf("stream-sync: stream-overview track=%d provider=%s step=streamurl result=skip reason=no-local-file", id, ref.track.Provider)
 			}
 		}
-		if g.shouldStageAlbumArtSync(ref) {
-			g.stageAlbumArtSync(r.Context(), id, ref.track, stageAlbumArtBudget)
-		}
+		cover()
 		log.Printf("stream-sync: load track=%d provider=%s scope=%s step=manifest api=streamurl codec=%s", id, ref.track.Provider, g.s.scope(), codec)
 		respond(w, map[string]any{"url": address, "codec": codec, "soundQuality": "LOSSLESS", "trackId": id})
 	}
@@ -3975,21 +4006,99 @@ func (g *tidalGateway) stemsSource(w http.ResponseWriter, r *http.Request) {
 	respond(w, map[string]any{"path": p, "row": g.addTrack(trackRef{track: g.stemsNotice(ref.track)}), "trackId": ids[p]})
 }
 
-// stemsTrackID answers the internal library id of an imported file.
-// The UI cannot resolve it itself: while a streaming collection is open, its
-// collectionController does not see the internal m.db. Read-only (#49); 0 = not imported yet.
+// stemsTrackID answers the library row of a file: in the drive's library for a file on a drive, else in the unit's own
+// (engineLibrary). The UI cannot resolve it itself: while a streaming collection is open, its collectionController does not
+// see the internal m.db, and a row of the Folder view is a row of Engine's temporary list, which is no library (#592).
+// Read-only (#49); trackId 0 = not imported yet. With it: the library's uuid (the UI finds Engine's id of the row by it),
+// whether the row has its Stems already, and why none can be written (the library's file system is read-only or full).
+// The song on a deck is asked for with net=, the only name Engine gives a file there; 404 when that is no file of this unit.
 func (g *tidalGateway) stemsTrackID(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Query().Get("path")
+	if net := r.URL.Query().Get("net"); p == "" && net != "" {
+		if p = g.s.deckSongFile(net); p == "" {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	if !filepath.IsAbs(p) || filepath.Base(p) == string(filepath.Separator) {
 		fail(w, 400, errors.New("path required"))
 		return
 	}
-	ids, err := internalTrackIDs(r.Context(), p)
+	p = filepath.Clean(p)
+	lib := engineLibrary(p, shadowDataRoot, g.s.mediaRoot())
+	row, err := libraryRow(r.Context(), lib, p)
+	row.Drive = lib != internalLibrary()
+	// A drive has no library before the first song of it is loaded: that is "not imported yet", not an error.
+	if errors.Is(err, os.ErrNotExist) && lib != internalLibrary() {
+		err = nil
+	}
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	respond(w, map[string]any{"trackId": ids[p]})
+	// The library's folder, or what will hold it.
+	at := lib
+	for at != filepath.Dir(at) {
+		if _, err := os.Stat(at); err == nil {
+			break
+		}
+		at = filepath.Dir(at)
+	}
+	free, _, readOnly, err := freeSpace(at)
+	row.ReadOnly = err == nil && readOnly
+	row.Full = err == nil && free < 32<<20
+	respond(w, row)
+}
+
+type stemsLibraryRow struct {
+	TrackID  int64  `json:"trackId"`
+	UUID     string `json:"uuid,omitempty"`
+	Origin   string `json:"origin,omitempty"` // "<number> <uuid>", when the row came from another library
+	Stems    bool   `json:"stems,omitempty"`
+	Drive    bool   `json:"drive,omitempty"` // the library is a drive's: its number is not Engine's id of the song
+	ReadOnly bool   `json:"readOnly,omitempty"`
+	Full     bool   `json:"full,omitempty"`
+}
+
+// libraryRow finds p's row in the library folder lib. Its Stems file is named after the row it came from (an Engine DJ
+// Desktop export), else after itself.
+func libraryRow(ctx context.Context, lib, p string) (row stemsLibraryRow, err error) {
+	db, err := openLibraryRows(lib)
+	if err != nil {
+		return row, err
+	}
+	defer db.Close()
+	if row.TrackID, err = internalTrackID(ctx, db, lib, p); err != nil || row.TrackID == 0 {
+		return row, err
+	}
+	// A library without these tables or columns names no uuid and no origin.
+	_ = db.QueryRowContext(ctx, `SELECT lower(uuid) FROM Information`).Scan(&row.UUID)
+	var id sql.NullInt64
+	var uuid sql.NullString
+	_ = db.QueryRowContext(ctx, `SELECT originTrackId, originDatabaseUuid FROM Track WHERE id=?`, row.TrackID).Scan(&id, &uuid)
+	if id.Int64 <= 0 || uuid.String == "" {
+		id.Int64, uuid.String = row.TrackID, row.UUID
+	}
+	if uuid.String != "" {
+		origin := fmt.Sprintf("%d %s", id.Int64, strings.ToLower(uuid.String))
+		if origin != fmt.Sprintf("%d %s", row.TrackID, row.UUID) {
+			row.Origin = origin
+		}
+		for _, ours := range []bool{false, true} { // Engine's folder, or ours (#545): the deck plays a file of either
+			if _, err := os.Stat(filepath.Join(stems.Dir(lib, ours), origin+".stems")); err == nil {
+				row.Stems = true
+			}
+		}
+	}
+	return row, nil
+}
+
+func openLibraryRows(lib string) (*sql.DB, error) {
+	mdb := filepath.Join(lib, "Database2/m.db")
+	if _, err := os.Stat(mdb); err != nil {
+		return nil, err // os.ErrNotExist: no library there yet
+	}
+	return sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
 }
 
 // internalLibrary is Engine's library on the deck's own storage: a file under
@@ -4006,11 +4115,7 @@ func internalLibrary() string {
 // answer.
 func internalTrackIDs(ctx context.Context, paths ...string) (map[string]int64, error) {
 	lib := internalLibrary()
-	mdb := filepath.Join(lib, "Database2/m.db")
-	if _, err := os.Stat(mdb); err != nil {
-		return nil, err // os.ErrNotExist: a deck with no internal library yet
-	}
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(500)")
+	db, err := openLibraryRows(lib)
 	if err != nil {
 		return nil, err
 	}
@@ -4125,6 +4230,32 @@ func stemsReady(ctx context.Context, p string) bool {
 	return len(done) > 0
 }
 
+// A download kept on a card or a drive (SD cache) is imported into that drive's library and its Stems lie there;
+// stemsReady and stemsPending above know the unit's own library only. These two ask the library of each file (#592).
+func (s *Server) stemsReadyAt(ctx context.Context, p string) bool {
+	lib := engineLibrary(p, shadowDataRoot, s.mediaRoot())
+	if lib == internalLibrary() {
+		return stemsReady(ctx, p)
+	}
+	row, err := libraryRow(ctx, lib, p)
+	return err == nil && row.Stems
+}
+
+func (s *Server) stemsPendingAt(ctx context.Context, paths []string) map[string]bool {
+	var own []string
+	drives := map[string]bool{}
+	for _, p := range paths {
+		if lib := engineLibrary(p, shadowDataRoot, s.mediaRoot()); lib == internalLibrary() {
+			own = append(own, p)
+		} else if row, err := libraryRow(ctx, lib, p); err == nil && row.TrackID != 0 {
+			drives[p] = !row.Stems
+		}
+	}
+	pending := stemsPending(ctx, own)
+	maps.Copy(pending, drives)
+	return pending
+}
+
 // stream serves a finished download (with Range support) or downloads it now;
 // the CPU3 analysis/import job is queued by Jobs.Fetch and runs afterwards.
 func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
@@ -4170,7 +4301,7 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	// A first play waits for Deemix; lift the server's 2-minute write limit.
 	http.NewResponseController(w).SetWriteDeadline(time.Time{})
-	if ref.track.Provider == "applemusic" && r.Method == http.MethodGet && r.Header.Get("Range") == "" {
+	if ref.track.Provider == "applemusic" && r.Method == http.MethodGet && r.Header.Get("Range") == "" && g.s.jobs.appleMusicHelper() {
 		w.Header().Set("Content-Type", "audio/flac")
 		wrote := false
 		flush := func() {
@@ -4213,10 +4344,22 @@ func (g *tidalGateway) stream(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	p, err := g.s.jobs.FetchAt(forDeck(r.Context()), ref.session, ref.track, ref.guest, ref.gen)
+	p, along, err := g.fetchFor(r.Context(), r, ref)
 	if err != nil {
 		log.Printf("stream-sync: load track=%d provider=%s step=stream result=failed elapsed=%s canceled=%t error_type=%T", id, ref.track.Provider, time.Since(started).Round(time.Millisecond), r.Context().Err() != nil, err)
 		g.failFetch(w, err)
+		return
+	}
+	if along != nil { // a deck can have it before it is whole (play_along.go)
+		if !along.handOver(w, r, id) {
+			panic(http.ErrAbortHandler) // Engine asks again at once, and gets the whole song
+		}
+		log.Printf("stream-sync: load track=%d provider=%s step=stream result=along elapsed=%s", id, ref.track.Provider, time.Since(started).Round(time.Millisecond))
+		if g.coverStaged(id) {
+			touchCoverLoading()
+		} else {
+			g.stageAlbumArtLater(id, ref.track)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", streamAudioMIME(p))

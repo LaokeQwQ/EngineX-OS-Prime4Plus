@@ -425,7 +425,7 @@ func TestDVSStatusWaitsForAChange(t *testing.T) {
 	if _, again, took := ask(last); again != last || took < 2*time.Second { // 0.4 s was still half of all the interface threw away
 		t.Errorf("nothing but the position has changed: answered after %v, %q", took, again)
 	}
-	for name, change := range map[string]map[string]any{"a needle drop": {"needleSeq": 2, "needleMs": 70000.0}, "the record stops": {"heard": false}, "its speed": {"speed": 1.02}} {
+	for name, change := range map[string]map[string]any{"a needle drop": {"needleSeq": 2, "needleMs": 70000.0}, "the record stops": {"heard": false}, "its speed": {"speed": 1.02}, "one side of the record is gone": {"why": "left"}} {
 		_, last, _ = ask("")
 		go func() { time.Sleep(60 * time.Millisecond); write(change) }()
 		body, now, took := ask(last)

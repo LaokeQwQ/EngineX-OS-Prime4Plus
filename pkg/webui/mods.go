@@ -72,7 +72,13 @@ func modHeadphones(mgr *mods.Manager) string {
 }
 
 func (s *Server) modsManager() *mods.Manager {
-	return mods.NewManager(s.mediaRoot(), s.uiDir())
+	m := mods.NewManager(s.mediaRoot(), s.uiDir())
+	// Read from the file. PerformanceMode() would wait for the settings' lock while the Mods' lock is held, and a settings read takes them the
+	// other way round.
+	m.HoldWhile(func() bool {
+		return PerfModeBlocksOptionalServices(PerformanceModeFromSettingsFile(filepath.Join(s.uiDir(), "settings.conf")))
+	})
+	return m
 }
 
 // modsResume re-runs the start script of every enabled mod after a reboot.
@@ -113,7 +119,7 @@ func (s *Server) handleMods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		res := modsListResponse{
-			Community:           communityCatalog,
+			Community:           currentCommunityCatalog(),
 			Mods:                make([]modItemResponse, 0, len(discovered)),
 			SafeModeQuarantined: mgr.IsSafeModeQuarantined(),
 		}

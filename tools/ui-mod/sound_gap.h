@@ -10,6 +10,8 @@
  *   way    from there to the card
  * And beside them: the core, how long ago the last block of the input came and how often the input itself had a gap, how long ago the last gap was. Gaps come in
  * bursts, and the first one of a burst tells the most, so the last fifteen are kept.
+ * speed: how fast the core ran at the end of the block, in percent of the fastest seen. A unit's clock follows the load, and work that has time to spare at the full
+ * clock takes a third longer at the lowest: too much to do and too slow a clock look the same otherwise (an SC LIVE 4 with 11.4 of 11.6 ms in single blocks).
  *
  * Audio threads: no lock, no wait, no allocation. All times in microseconds, of one clock. */
 #ifndef ENGINEX_SOUND_GAP_H
@@ -23,6 +25,7 @@ struct sc_gap_times {
     uint32_t aside, paused, pages, core;
     uint32_t input, inputs;                       /* since the last block of the input; its gaps so far */
     uint32_t before;                              /* since the gap before this one, 0: there was none */
+    uint32_t speed;                               /* 0: not measured */
 };
 enum { SC_GAP_WORDS = sizeof(struct sc_gap_times) / sizeof(uint32_t) };
 struct sc_gap_load { uint64_t work; uint32_t aside, paused, pages; }; /* this thread's, since it began: ns, and how often */
@@ -30,6 +33,7 @@ struct sc_gap {
     uint64_t began, done, written, last; /* ns */
     struct sc_gap_load load;             /* at the begin, then for the block */
     uint32_t card, lasts, core;
+    uint32_t blocks, best, speed;        /* best: the quickest run of the steps below so far, ns */
     uint32_t ring[SC_GAPS][SC_GAP_WORDS];
     uint32_t count;                      /* gaps kept so far */
     uint64_t input;                      /* the input's thread: when its last block came, */
@@ -44,7 +48,25 @@ static inline void sc_gap_begin(struct sc_gap *g, uint64_t now, struct sc_gap_lo
     g->began = now;
     g->load = load;
 }
-static inline void sc_gap_done(struct sc_gap *g, uint64_t now, struct sc_gap_load load, uint32_t lasts_us, uint32_t core) {
+/* So many steps always take the same number of cycles: what a run of them takes says how fast the core runs just now. */
+enum { SC_GAP_STEPS = 600 };
+static inline void sc_gap_steps(uint32_t n) {
+#if defined(__arm__)
+    __asm__ volatile("1: subs %0, %0, #1\n\tbne 1b" : "+r"(n) : : "cc");
+#elif defined(__aarch64__)
+    __asm__ volatile("1: subs %w0, %w0, #1\n\tb.ne 1b" : "+r"(n) : : "cc");
+#else
+    for (; n; n--) __asm__ volatile("" : "+r"(n));
+#endif
+}
+/* Is it worth measuring behind this block? One that took more than half its time, and every 256th, to know what the full speed is. */
+static inline int sc_gap_due(struct sc_gap *g, uint64_t now, uint32_t lasts_us) {
+    return (++g->blocks & 255u) == 0u || (lasts_us && sc_gap_us(g->began, now) > lasts_us / 2u);
+}
+/* quick: the quickest of a few runs of the steps, in ns; 0: not measured. */
+static inline void sc_gap_done(struct sc_gap *g, uint64_t now, struct sc_gap_load load, uint32_t lasts_us, uint32_t core, uint32_t quick) {
+    if (quick && (!g->best || quick < g->best)) g->best = quick;
+    g->speed = quick ? g->best * 100u / quick : 0u;
     g->done = now;
     g->load.work = load.work > g->load.work ? load.work - g->load.work : 0u;
     g->load.aside = load.aside - g->load.aside;
@@ -60,7 +82,7 @@ static inline void sc_gap_write(struct sc_gap *g, uint64_t in, uint64_t out, int
         union { struct sc_gap_times t; uint32_t word[SC_GAP_WORDS]; } u = {{
             .card = g->card, .wait = sc_gap_us(g->written, g->began), .sound = sc_gap_us(g->began, g->done), .work = (uint32_t)(g->load.work / 1000u),
             .way = sc_gap_us(g->done, in), .lasts = g->lasts, .aside = g->load.aside, .paused = g->load.paused, .pages = g->load.pages, .core = g->core,
-            .input = input ? sc_gap_us(input, in) : 0u, .inputs = __atomic_load_n(&g->inputs, __ATOMIC_RELAXED), .before = g->last ? sc_gap_us(g->last, in) : 0u}};
+            .input = input ? sc_gap_us(input, in) : 0u, .inputs = __atomic_load_n(&g->inputs, __ATOMIC_RELAXED), .before = g->last ? sc_gap_us(g->last, in) : 0u, .speed = g->speed}};
         const uint32_t n = __atomic_load_n(&g->count, __ATOMIC_RELAXED);
         for (unsigned w = 0; w < SC_GAP_WORDS; w++) __atomic_store_n(&g->ring[n % SC_GAPS][w], u.word[w], __ATOMIC_RELAXED);
         __atomic_store_n(&g->count, n + 1u, __ATOMIC_RELEASE);

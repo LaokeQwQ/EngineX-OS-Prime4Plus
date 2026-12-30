@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
@@ -270,6 +271,65 @@ func TestGuardianAppliesQueuedEditsBeforeTheUnfinishedPathPass(t *testing.T) {
 	if _, err := os.Stat(q.queue()); !os.IsNotExist(err) {
 		t.Fatalf("the queue is still there after the second time: %v", err)
 	}
+}
+
+func TestGuardianRecoversDamagedRowBeforeApplyingQueuedHotCue(t *testing.T) {
+	for _, field := range []string{"trackData", "quickCues"} {
+		t.Run(field, func(t *testing.T) {
+			q := newQueue505(t, t.TempDir(), 25, 0)
+			q.insert() // establish a verified snapshot of the 48 kHz track
+			posMS := 10000.0
+			if err := enginedb.QueuePending(context.Background(), q.mount, func(p *enginedb.Pending) {
+				p.HotCues = []enginedb.PendingCue{{TrackID: 25, Index: 0, Label: "mine", Color: "#123456", PositionMS: &posMS}}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			db, err := sql.Open("sqlite", q.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`UPDATE PerformanceData SET `+field+`=? WHERE trackId=25`, []byte{0, 0, 0, 9, 1}); err != nil {
+				db.Close()
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			q.insert()
+			if enginedb.HasPending(q.mount) {
+				t.Fatalf("queued cue was not consumed after recovering %s", field)
+			}
+			db, err = sql.Open("sqlite", q.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var trackData, cues []byte
+			if err := db.QueryRow(`SELECT trackData,quickCues FROM PerformanceData WHERE trackId=25`).Scan(&trackData, &cues); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := enginedb.QUncompress(trackData, 4096)
+			if err != nil || len(raw) < 8 {
+				t.Fatalf("trackData after %s recovery: len=%d err=%v", field, len(raw), err)
+			}
+			if rate := math.Float64frombits(binary.BigEndian.Uint64(raw)); rate != 48000 {
+				t.Fatalf("trackData after %s recovery: rate=%v, want 48000", field, rate)
+			}
+			cueRaw := mustCueRaw(t, cues)
+			if got := math.Float64frombits(binary.BigEndian.Uint64(cueRaw[8+1+int(cueRaw[8]):])); got != 480000 {
+				t.Fatalf("cue after %s recovery: %v samples, want 480000", field, got)
+			}
+		})
+	}
+}
+
+func mustCueRaw(t *testing.T, cues []byte) []byte {
+	t.Helper()
+	raw, err := enginedb.QUncompress(cues, 64<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
 
 // Engine's start runs the internal library through these flags and no others. Edits queued for it

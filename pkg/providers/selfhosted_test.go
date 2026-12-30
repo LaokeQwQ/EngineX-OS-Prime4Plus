@@ -21,6 +21,19 @@ import (
 	"testing"
 )
 
+func TestBadAnswerCannotReplaceConvertedAAC(t *testing.T) {
+	dir := t.TempDir()
+	song := []byte("\x00\x00\x00\x14ftypM4A \x00\x00\x00\x00M4A ")
+	if err := os.WriteFile(filepath.Join(dir, "song.mp4"), song, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, ext := range []string{".aac", ".m4a"} {
+		if _, err := saveStreamToFileLimited(dir, "song"+ext, strings.NewReader("Access denied"), 0); err != errNotASong {
+			t.Errorf("published a bad %s alongside the saved MP4: %v", ext, err)
+		}
+	}
+}
+
 func TestSelfHostedSubsonic(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

@@ -21,7 +21,7 @@ KeyboardLayout {
         Key {
             key: Qt.Key_E
             text: "e"
-            alternativeKeys: "êëèeé"
+            alternativeKeys: "ěêëèeé"
         }
         Key {
             key: Qt.Key_R
@@ -41,7 +41,7 @@ KeyboardLayout {
         Key {
             key: Qt.Key_U
             text: "u"
-            alternativeKeys: "űūũûuüúù"
+            alternativeKeys: "ůűūũûuüúù"
         }
         Key {
             key: Qt.Key_I

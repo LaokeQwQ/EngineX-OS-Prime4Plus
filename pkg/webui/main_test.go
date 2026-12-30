@@ -36,6 +36,9 @@ func TestMain(m *testing.M) {
 	rbxAnalysisDir = at("run", "enginex-rbx-analysis-v3")
 	audioXrunsStatePath = at("run", "enginex", "audio-xruns")
 	stemsAgainPath = at("run", "enginex", "stems-again")
+	stemsPairsDir = at("data", "enginex", "state", "stems-pairs")
+	stemsCarryDir = at("data", "enginex", "state", "stems-carry")
+	stemsCarriedDir = at("data", "enginex", "state", "stems-carried")
 	procAsoundDir = at("proc", "asound-absent")
 	// The update keeps updateReserve free for Engine; the tests run on whatever disk the host has.
 	freeBytes = func(string) (int64, bool) { return 1 << 40, true }

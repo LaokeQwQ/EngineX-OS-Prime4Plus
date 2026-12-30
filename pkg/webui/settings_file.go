@@ -51,11 +51,19 @@ func settingsFileLines(b []byte) string {
 
 // settingsFileNow is the unit as it is. uiMu is not held.
 func (s *Server) settingsFileNow() settingsFile {
+	f, _ := s.settingsFileNowResult()
+	return f
+}
+
+func (s *Server) settingsFileNowResult() (settingsFile, error) {
 	s.uiMu.Lock()
-	b, _, _ := readSettingsSource(s.uiDir())
+	b, _, err := readSettingsSource(s.uiDir())
 	s.uiMu.Unlock()
+	if err != nil {
+		return settingsFile{}, err
+	}
 	return settingsFile{EngineX: settingsFileKind, Version: 1, Saved: time.Now().UTC().Format(time.RFC3339), Release: s.installedRelease(),
-		Model: s.modelPrefix(), Settings: settingsFileLines(b), Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}
+		Model: s.modelPrefix(), Settings: settingsFileLines(b), Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}, nil
 }
 
 // settingsFromLines reads the lines as the unit reads its own settings file at every start: what it does not know, or a value that is
@@ -84,7 +92,7 @@ type settingsPlan struct {
 // planSettingsFile checks a file against this unit. uiMu held.
 func (s *Server) planSettingsFileLocked(f settingsFile) (settingsPlan, error) {
 	var p settingsPlan
-	if f.EngineX != settingsFileKind || f.Version != 1 || strings.TrimSpace(f.Settings) == "" {
+	if f.EngineX != settingsFileKind || f.Version != 1 {
 		return p, errors.New("this is not a file with EngineX settings")
 	}
 	now := s.loadUI()
@@ -133,7 +141,10 @@ func changedSettings(a, b uiSettings) []string {
 
 // loadSettingsFile puts a file to work, and keeps the state before it for "Undo".
 func (s *Server) loadSettingsFile(f settingsFile, undo bool) (settingsPlan, error) {
-	before := s.settingsFileNow()
+	before, beforeErr := s.settingsFileNowResult()
+	if beforeErr != nil {
+		return settingsPlan{}, beforeErr
+	}
 	s.uiMu.Lock()
 	p, err := s.planSettingsFileLocked(f)
 	if err == nil {
@@ -163,7 +174,11 @@ func (s *Server) loadSettingsFile(f settingsFile, undo bool) (settingsPlan, erro
 
 // settingsFileGet downloads the file.
 func (s *Server) settingsFileGet(w http.ResponseWriter, r *http.Request) {
-	f := s.settingsFileNow()
+	f, err := s.settingsFileNowResult()
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, err)
+		return
+	}
 	name := "enginex-settings"
 	if f.Model != "" {
 		name += "-" + strings.ToLower(f.Model)

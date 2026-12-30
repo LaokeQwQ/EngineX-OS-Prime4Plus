@@ -1,4 +1,6 @@
 /* The start film of a 32-bit second-generation unit, from our first moment of control until Engine draws, and on in Engine's splash (#475).
+ * First generation: the same, from enginex-start-film.service, as soon as /data is there. The boot loader has our start picture there, so the
+ * film begins where that stands in it (--from-ms), and Engine's splash is told how much of it is left (--left).
  *
  * Who owns the screen: nobody here. The kernel of these units gives /dev/fb0 the very memory the boot loader's start picture is shown from
  * (rockchip_gem_dumb_create: the frame buffer client gets the reserved "rockchip,framebuffer-memory"). What is written to /dev/fb0 goes to a
@@ -66,6 +68,10 @@ static void start_map_sync(const struct start_fb *f, uint64_t flags) {
 static int start_fb_open(struct start_fb *f, const char *path, uint32_t file_w, uint32_t file_h, int dmabuf, uint32_t stride) {
     memset(f, 0, sizeof *f);
     f->fd = dmabuf >= 0 ? dmabuf : open(path, O_RDWR | O_CLOEXEC);
+    for (int i = 0; f->fd < 0 && errno == ENOENT && i < 60; i++) { /* a first-generation deck that has just been switched on: 3 s for the screen to come */
+        sleep_ns(50000000ull);
+        f->fd = open(path, O_RDWR | O_CLOEXEC);
+    }
     if (f->fd < 0) { start_say("%s: %s", path, strerror(errno)); return -1; }
     if (file_w) { /* a plain file in its place (tests) */
         f->w = file_w; f->h = file_h; f->stride = stride ? stride : file_w * 4;
@@ -390,6 +396,17 @@ static int start_asked(void) {
     return 1;
 }
 
+/* For a splash that lets the film come to its end (splash_anim.py filmLeft): the width of a small picture says how much is left, a point for every tenth of
+ * a second and one more, so 1 is the end. QML can read pictures, and nothing else without asking somebody. Plain PBM: a line of text, then the points. */
+static void start_left(const char *path, uint32_t ms) {
+    static uint32_t said;
+    const uint32_t w = (ms + 99) / 100 + 1;
+    uint8_t file[24 + 256] = "";
+    if (!path || w == said || w > 2048) return;
+    const int n = snprintf((char *)file, 24, "P4\n%u 1\n", w);
+    if (bootvid_write_file_atomic(path, file, (size_t)n + (w + 7) / 8, 0644) == 0) said = w;
+}
+
 /* The clock is read once a turn: between two readings it can pass `due`, and what is left is then a sleep of centuries. */
 static void start_until(uint64_t due) {
     for (uint64_t now; !g_stop && !g_start_back && (now = now_ns()) < due;) {
@@ -407,9 +424,9 @@ static void start_leave_group(const char *procs) {
 }
 
 static int run_start(int argc, char **argv) {
-    const char *clip = argc > 2 ? argv[2] : NULL, *over = NULL, *fb = "/dev/fb0", *shm = NULL, *sentinel = NULL, *stop = BOOTVID_DEFAULT_STOP_FILE;
+    const char *clip = argc > 2 ? argv[2] : NULL, *over = NULL, *fb = "/dev/fb0", *shm = NULL, *sentinel = NULL, *tells = NULL, *stop = BOOTVID_DEFAULT_STOP_FILE;
     const char *procs = "/sys/fs/cgroup/cgroup.procs";
-    uint32_t file_w = 0, file_h = 0, stride = 0;
+    uint32_t file_w = 0, file_h = 0, stride = 0, from = 0;
     int still = 0, threads = 1, dmabuf = -1;
     double max_sec = 120, quick = 1;
     for (int i = 3; i < argc; i++) {
@@ -424,6 +441,8 @@ static int run_start(int argc, char **argv) {
         else if (!strcmp(a, "--shm")) shm = argv[++i];
         else if (!strcmp(a, "--sentinel")) sentinel = argv[++i];
         else if (!strcmp(a, "--stop-file")) stop = argv[++i];
+        else if (!strcmp(a, "--from-ms")) from = (uint32_t)atoi(argv[++i]); /* the film begins here: this is what the screen shows */
+        else if (!strcmp(a, "--left")) tells = argv[++i];
         else if (!strcmp(a, "--group")) procs = argv[++i];
         else if (!strcmp(a, "--threads")) threads = atoi(argv[++i]);
         else if (!strcmp(a, "--max-sec")) max_sec = atof(argv[++i]);
@@ -467,9 +486,14 @@ static int run_start(int argc, char **argv) {
     int flushing = 0, rc = 0, copied = 1, have_still = 0, on_screen = 1, drawn = 0, skipped = 0, in_a_row = 0, left = 0;
     uint64_t idx = 0;
     uint32_t t = 0, cur = 0;
-    if (!start_decode(&dec, &flushing, idx++, &t)) { start_say("the film cannot be played: %s", clip); rc = 1; goto out; }
+    int first = start_decode(&dec, &flushing, idx++, &t);
+    while (first && t < from) { av_frame_unref(dec.frame); first = start_decode(&dec, &flushing, idx++, &t); }
+    if (!first) { start_say("the film cannot be played: %s", clip); rc = 1; goto out; }
     start_pack(slot[0], dec.frame);
     av_frame_unref(dec.frame);
+    start_lay(slot[0], t);
+    if (t >= START_STILL_MS) { memcpy(lasting, slot[0], START_SLOT); have_still = 1; }
+    from = t; /* the picture on the screen, now */
 
     { /* The film begins with the picture that is on the screen. */
         static const int turns[2][2] = {{270, 90}, {0, 180}};
@@ -505,10 +529,12 @@ static int run_start(int argc, char **argv) {
     hdr->slot_bytes = slot_bytes; hdr->duration_ms = dec.duration_ms; hdr->fps_num = dec.fps_num; hdr->fps_den = dec.fps_den;
     hdr->colorspace = BOOTVID_CS_BT709_TV; hdr->slot0_off = s0; hdr->slot1_off = s1; hdr->total_bytes = total;
     hdr->state = BOOTVID_STATE_PLAYING;
+    hdr->pts_ms = t;
     hdr->reserved[0] = (uint32_t)getpid();
     hdr->version = BOOTVID_SHM_VERSION;
     __atomic_store_n(&hdr->seq, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&hdr->magic, BOOTVID_SHM_MAGIC, __ATOMIC_RELEASE);
+    start_left(tells, dec.duration_ms - t);
     if (shared && sentinel && bootvid_write_file_atomic(sentinel, bootvid_sentinel_png_bytes, sizeof bootvid_sentinel_png_bytes, 0644) < 0)
         start_say("Engine's splash will not find the film: %s", strerror(errno));
 
@@ -561,6 +587,7 @@ static int run_start(int argc, char **argv) {
         const int more = start_decode(&dec, &flushing, idx++, &t), next = 1 - cur;
         if (!more && !left) {
             eof = 1;
+            start_left(tells, 0);
             __atomic_store_n(&hdr->state, BOOTVID_STATE_EOS, __ATOMIC_RELEASE);
             start_say(t + 200 >= dec.duration_ms ? "the film is over; %d pictures drawn, %d left out, %.0f whole ones written" :
                       "the film breaks off; %d pictures drawn, %d left out, %.0f whole ones written", drawn, skipped, (double)g_start_wrote / f.h);
@@ -578,7 +605,7 @@ static int run_start(int argc, char **argv) {
             pic[next] = copy ? start_slot_pic(slot[to]) : start_frame_pic(kept[next]);
             start_give.pending = copied = copy;
         }
-        const uint64_t due = began + (uint64_t)((double)t * 1e6 / quick);
+        const uint64_t due = began + (uint64_t)((double)(t - from) * 1e6 / quick);
         left = more && !still && !is_still && now_ns() > due + (START_FPS_MS + 7) * 1000000ull && ++in_a_row < 6;
         if (left) { skipped++; continue; } /* a busy unit: decode on, draw the next; the film's last picture is drawn when nothing follows */
         in_a_row = 0;
@@ -592,6 +619,7 @@ static int run_start(int argc, char **argv) {
             if (!drawn++) start_say("our start picture is on the screen");
         }
         start_give.t = t;
+        start_left(tells, dec.duration_ms > t ? dec.duration_ms - t : 0);
         if (copied) { start_give.shown = NULL; start_publish(to, t); }
         else {
             start_give.shown = kept[cur];
@@ -608,6 +636,7 @@ out:
         if (sentinel) unlink(sentinel);
     }
     else free(mem);
+    if (tells) unlink(tells);
     av_frame_free(&kept[0]); av_frame_free(&kept[1]);
     decoder_close(&dec);
     if (f.map) munmap(f.map, f.size);

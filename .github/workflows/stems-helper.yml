@@ -52,15 +52,15 @@ jobs:
       - name: Three songs on it
         shell: cmd
         run: python -m pip install -q numpy pywinpty && python tools\stems\real_run.py stick S:\
-      - name: What there is to do, asked by two windows at once (Windows PowerShell 5.1; installs what is needed)
+      - name: What there is to do (fetches nothing)
         shell: cmd
-        run: python tools\stems\real_run.py twice cmd.exe /c tools\stems\run-home-worker.bat -Drive S:\ -List
+        run: python tools\stems\real_run.py looks cmd.exe /c tools\stems\run-home-worker.bat -Drive S:\ -List
+      - name: Make their Stems, asked by two windows at once (Windows PowerShell 5.1; installs what is needed)
+        shell: cmd
+        run: python tools\stems\real_run.py twice cmd.exe /c tools\stems\run-home-worker.bat -Drive S:\
       - name: The Python it works with, and nothing left lying about
         shell: cmd
         run: dir %USERPROFILE%\.enginex-stems && %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe -c "import os, sys; assert '%%d.%%d' %% sys.version_info[:2] == '%WANT%', sys.version; print(os.listdir(os.path.expanduser('~/.enginex-stems'))); assert [n for n in os.listdir(os.path.expanduser('~/.enginex-stems')) if n.startswith('venv')] == ['venv']"
-      - name: Make their Stems
-        shell: cmd
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\stems\run-home-worker.ps1 -Drive S:\
       - name: The files
         shell: cmd
         run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py check S:\ 3'
@@ -122,12 +122,12 @@ jobs:
           fi
           python3 --version; python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" install -q numpy pexpect
           "$RUNNER_TEMP/v/bin/python" tools/stems/real_run.py stick "$stick"
-      - name: What there is to do, asked by two windows at once (installs what is needed)
+      - name: What there is to do (fetches nothing)
+        run: python3 tools/stems/real_run.py looks sh tools/stems/run-home-worker.command --drive "$STICK" --list
+      - name: Make their Stems, asked by two windows at once (installs what is needed)
         run: |
-          python3 tools/stems/real_run.py twice sh tools/stems/run-home-worker.command --drive "$STICK" --list
+          python3 tools/stems/real_run.py twice sh tools/stems/run-home-worker.command --drive "$STICK"
           ls ~/.enginex-stems; test ! -e ~/.enginex-stems/installing
-      - name: Make their Stems
-        run: sh tools/stems/run-home-worker.command --drive "$STICK"
       - name: The files
         run: ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3
       - name: The question, and somebody presses Enter
@@ -149,6 +149,12 @@ jobs:
           sh tools/stems/run-home-worker.command --high-quality --drive "$STICK" --better | tee "$RUNNER_TEMP/high.txt"
           grep -q 'Quality: High' "$RUNNER_TEMP/high.txt"
           test "$(grep -c htdemucs_ft "$STICK/Engine Library/.enginex/stems/made.tsv")" = 3
+      - name: The three files for a double-click on a Mac (one for the card, one for this network, one for a unit somewhere else)
+        if: matrix.os == 'macos-latest' && matrix.python == '3.13'
+        run: |
+          "$RUNNER_TEMP/v/bin/python" tools/stems/real_run.py ask "$STICK" sh tools/stems/STEMS-SD.command
+          ~/.enginex-stems/venv/bin/python tools/stems/real_run.py network "$STICK" 127.0.0.1:17890 sh tools/stems/STEMS-LAN.command
+          ~/.enginex-stems/venv/bin/python tools/stems/real_run.py somewhere sh tools/stems/STEMS-REMOTE.command
       - name: The files once more, and the program's own tests
         run: |
           ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3

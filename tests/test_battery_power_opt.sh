@@ -405,3 +405,17 @@ PATH="$TMP/suite-bin:/usr/bin:/bin" sh "$PERF" --if-changed
 expected_suite=$(printf 'suite iw dev wlan0 set power_save off\nsuite iw dev wlan0 set power_save on\n')
 [ "$(cat "$TMP/suite.log")" = "$expected_suite" ] || fail "unexpected suite iw calls: $(cat "$TMP/suite.log")"
 ok "Wi-Fi power_save toggles off on mains and on on battery (iw + enginex-suite-exec fallback)"
+
+# 10. Exact 80 C edge follows the watchdog's strict threshold.
+setup_sys_fixture
+set_power_supplies none
+printf 'performance_mode=minimal\n' > "$TMP/ui/settings.conf"
+printf '80000\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
+PATH="$TMP/watch-bin:$ORIG_PATH" sh "$PERF"
+eq ondemand "$TMP/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+eq 300000000 "$TMP/sys/class/devfreq/ffa30000.gpu/min_freq"
+printf '79999\n' > "$TMP/sys/class/thermal/thermal_zone0/temp"
+PATH="$TMP/watch-bin:$ORIG_PATH" sh "$PERF"
+eq performance "$TMP/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+eq 300000000 "$TMP/sys/class/devfreq/ffa30000.gpu/min_freq"
+ok "exact 80 C thermal threshold follows the watchdog"

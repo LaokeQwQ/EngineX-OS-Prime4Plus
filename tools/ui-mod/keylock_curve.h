@@ -7,8 +7,12 @@
  * do this. A shifted key goes through the same curve, in longer steps.
  *
  * The library calls that curve through a table of its own. This is what stands there instead: the same places, one after the other, computed the same way
- * (they agree to the last bit), read by the 64-tap filter of song_reader.h. Everything else is the library's: how it stretches, how long, where it is. Two
- * decks with the same song are as alike as before, a kick is where it was.
+ * (they agree to the last bit), read by the 64-tap filter of song_reader.h. How the library stretches and where it is stays its own. Two decks with the
+ * same song are as alike as before, a kick is where it was.
+ *
+ * The lengths are another matter since #464: cut down to a whole number each, they leave the song flat. They take turns now (keylock_turns.h), and a
+ * block that took its turn is read at the very step the key asks for (`own`), so its places are not the library's but lie a little further with each
+ * sample; `aside` holds what has added up, at most 48 samples either way.
  *
  * The filter needs 32 samples behind a place, the curve 2, so 30 of those the library thinks it gave are still to come at any time. Engine compares the
  * place in the song that the library tells with the number of samples it has got; sc_curve_place makes that right. Nothing is moved in time: the same
@@ -22,6 +26,7 @@
 #include <string.h>
 #include "song_reader.h"
 #include "keylock_grid.h"
+#include "keylock_turns.h"
 
 enum {
     SC_CURVE_STRETCHERS = 12, /* decks, previews: a handful is alive, and those that do not play do not matter */
@@ -47,6 +52,12 @@ struct sc_curve {
     uint32_t look;              /* when that was seen last, */
     int stands;                 /* and for how long it has been that */
     double beside;              /* the stretch that hook_keylock_begin set beside the exact one */
+    double under;               /* the one that hook_keylock_tempo set below the exact one, */
+    float named;                /* and the last one that it named, not Engine */
+    double beside_of, under_of; /* the exact ones that those two stand for */
+    float key;                  /* what Engine asked for, and whether in step with its own clock */
+    int sync;
+    struct sc_turns turns;      /* the length of the block that is at it (keylock_turns.h) */
     uint32_t seen;              /* samples taken */
     uint32_t first, last;       /* the places that wait */
     uint32_t past;              /* samples of the past in room->song that are the song's, up to SC_CURVE_PAST */
@@ -59,6 +70,7 @@ static inline void sc_curve_start(struct sc_curve *k) {
     k->known = 1;
     k->front = 0;
     k->at = k->aside = 0;
+    k->turns = (struct sc_turns){.was = -1};
     k->seen = k->first = k->last = 0;
     k->past = SC_CURVE_PAST;
     for (unsigned c = 0; k->room && c < 2; c++) memset(k->room->song[c], 0, SC_CURVE_PAST * sizeof(float));
@@ -95,8 +107,9 @@ static inline double sc_curve_next(const struct sc_curve *k, int n) {
 
 /* The block of n samples that was taken in, every `step` samples a value to `out`. theirs: the library's curve has just been there and has written so many.
  * t: the filter, NULL for the library's curve. ahead: so many samples of the block's end the sound shall stand further on (or back) than it does.
+ * own: the step the key asks for, when the length of the block took its turn (keylock_turns.h), 0: the library's.
  * How many there are now. */
-static inline int sc_curve_run(struct sc_curve *k, float step, int n, float *const out[2], int theirs, const struct sr_tables *t, double ahead) {
+static inline int sc_curve_run(struct sc_curve *k, float step, double own, int n, float *const out[2], int theirs, const struct sr_tables *t, double ahead) {
     struct sc_curve_room *r = k->room;
     const uint32_t begin = k->seen;
     double at = k->at, aside = k->aside;
@@ -106,6 +119,7 @@ static inline int sc_curve_run(struct sc_curve *k, float step, int n, float *con
         t = NULL;
     }
     k->seen = begin + (uint32_t)n;
+    const double go = t && own > 0 ? own - (double)step : 0; /* so much further than the library's goes every place */
     ahead = t ? aside + ahead : 0; /* where `aside` shall be, */
     if (!(ahead < 48)) ahead = ahead >= 48 ? 48 : 0; /* not a number: 0 */
     if (ahead < -48) ahead = -48;
@@ -116,7 +130,7 @@ static inline int sc_curve_run(struct sc_curve *k, float step, int n, float *con
         given = theirs;
     } else {
         uint32_t set = 0;
-        if (t) while (set < SR_SETS - 1 && step * (1.0f - 1.0f / 4096.0f) > t->set[set].speed) set++;
+        if (t) while (set < SR_SETS - 1 && (go != 0 ? (float)own : step) * (1.0f - 1.0f / 4096.0f) > t->set[set].speed) set++;
         const uint32_t behind = t ? t->set[set].taps / 2 : 2; /* samples behind the one in front of a place that are needed */
         for (;;) {
             while (k->first != k->last && (t || given < theirs + 2)) { /* in the way back no more than a few at a time */
@@ -138,6 +152,9 @@ static inline int sc_curve_run(struct sc_curve *k, float step, int n, float *con
             r->waits[k->last & (SC_CURVE_WAITS - 1)].frac = (float)(place - whole);
             k->last++;
             at += (double)step;
+            aside += go;
+            aside = aside > 48 ? 48 : aside < -48 ? -48 : aside; /* never further than what is kept of the song reaches */
+            ahead += go;
             places++;
         }
     }
@@ -170,6 +187,7 @@ static inline struct sc_curve *sc_curve_take(struct sc_curve *all, void *of, uns
         __atomic_store_n(&old->tick, tick, __ATOMIC_RELAXED);
         old->known = 0;
         old->stretch = 0;
+        old->under = old->named = 0;
         old->stands = 0;
         old->grid.reader = NULL;
         return old;

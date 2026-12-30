@@ -178,6 +178,12 @@ static inline int cfx_base_take_fresh(struct cfx_processor *p) {
     p->fresh = 0u;
     return f != 0u;
 }
+/* What an effect that repeats its input (an echo, a reverb) takes in during its first 2 ms after prepare / reset, up to 1. It begins in the middle of a
+ * wave: recorded at full level from the first sample on, that edge came back as a click with every repeat. `tick` is the sample's own. */
+static inline float cfx_first_ms(uint64_t tick, unsigned rate) {
+    const unsigned n = rate / 500u;
+    return tick < n ? (float)((unsigned)tick + 1u) / (float)(n + 1u) : 1.0f;
+}
 /* Stores a parameter (clamped to 0..1, NaN ignored). Returns 1 when stored, so the effect knows to react. */
 static inline int cfx_base_set(struct cfx_processor *p, int id, float v) {
     if (id < 0 || id >= CFX_P_COUNT) return 0;

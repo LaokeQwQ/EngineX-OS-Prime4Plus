@@ -228,6 +228,7 @@ static void cfx_reverb_process(struct cfx_processor *p, const float *const *in, 
             cfx_rv_coefs(r);
         }
         /* wet input: send gain, low cut, pre-delay, diffusion */
+        send *= cfx_first_ms(p->tick, p->rate);
         float wl = cfx_clampf(cfx_san(xl), -cfx_rv_in_limit, cfx_rv_in_limit) * send;
         float wr = cfx_clampf(cfx_san(xr), -cfx_rv_in_limit, cfx_rv_in_limit) * send;
         float wv[2] = {wl, wr};

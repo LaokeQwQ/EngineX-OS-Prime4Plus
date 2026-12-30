@@ -19,6 +19,13 @@
 # have none there, so theirs is built from the source), FXLED_SECONDS (default 150) caps each Engine run, FXLED_SETTINGS is extra
 # settings.conf text, FXLED_OFFONLOAD (1) and FXLED_LOADS (30) fill the probe's @OFFONLOAD@ / @LOADS@, CTLSEQ_* pass
 # through to the fixture. Run it under the build host's enginex-run sandbox slot.
+# FXLED_STARTS='first:full restart:quick setting:quick kill:full': one unit's life in one sandbox. Engine is started as on a deck, by
+# engine-ui-guard (pre, launch, stop, and watch beside it), so a role of the 4-deck layout binds its own button files. A start is the
+# first one, a `restart` (as systemctl restart does it), a `setting` (our own restart after a changed setting: the probe lets Engine quit
+# with AnalyticsChange) or a `kill` (a power cut). /data stays; /run goes with a power cut only. What stands behind the colon reaches the
+# probe as CTLSEQ_PLAN (GET /plan). Output: <arm>/engine-<n>.log, trace-<n>.log, guard.log.
+# A probe with @PANEL@ in it gets the controls of the board's own button file there (restart_keys_panel.py).
+# FXLED_ENGINE_ARGS goes to Engine in a unit's life. JP14 needs `-skipFirmwareUpdate`: the stand-in cannot say what firmware the platter's motor has.
 . "${ENGINEX_MIGRATION:-$(git rev-parse --show-toplevel)/rootfs-overlay/usr/libexec/enginex-migration}"
 ENGINEX_LAB=${ENGINEX_LAB:-$legacy_lab}
 set -euo pipefail
@@ -173,6 +180,11 @@ fi
 [ -z "${FXLED_HOOK_OFF:-}" ] || printf '%s\n' ${FXLED_HOOK_OFF} > "$R/data/enginex/hook-disable.conf"
 mkdir -p "$R/data/enginex/ui/packs/en/Skins/Common/Items"
 sed "s/@BOARD@/$BOARD/g; s/@ARM@/$arm/g; s/@OFFONLOAD@/${FXLED_OFFONLOAD:-1}/g; s/@LOADS@/${FXLED_LOADS:-30}/g" "$W/probe.qml" > "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml"
+if grep -q '@PANEL@' "$W/probe.qml"; then # the controls of this board's own button file
+    modules=$(find "$LAB/5.4.0/qrc/ControlSurfaceModules" -name qmldir -printf '%h\n' | head -n 1)
+    python3 "$REPO/tools/az01-packer/restart_keys_panel.py" "$R/usr/Engine/AssignmentFiles/PresetAssignmentFiles/$BOARD/${BOARD}_Controller_Assignments.qml" \
+        --modules "$modules" --into "$R/data/enginex/ui/packs/en/Skins/Common/Items/QmlWarnings.qml" > "$W/$arm/panel.json"
+fi
 cp "$W/music/"*.wav "$R/data/music/"
 [ -z "${FXLED_MUSIC:-}" ] || cp "$FXLED_MUSIC/"*.wav "$R/data/music/"
 if [ -n "${FXLED_MEDIA:-}" ]; then
@@ -188,6 +200,7 @@ drive=()
 if [ -n "${FXLED_STICK:-}" ]; then
     mount -t tmpfs tmpfs "$R/media"
     mkdir -p "$R/media/STICK"
+    mount -t tmpfs tmpfs "$R/media/STICK" # A drive is a mount: the hook makes no library for a plain folder under /media.
     cp -a "$FXLED_STICK/." "$R/media/STICK/"
     drive=(-extraDriveDir=/media/STICK)
 fi
@@ -219,6 +232,12 @@ if [ -n "${FXLED_METER:-}" ]; then
     mkfifo "$R/tmp/pcm"
     ${FXLED_METER} < "$R/tmp/pcm" > "$W/$arm/levels.tsv" &
     pcm=(SBX_PCM=/tmp/pcm)
+fi
+if [ -n "${FXLED_STARTS:-}" ]; then
+    . "$REPO/tools/az01-packer/unit-life.sh.inc"
+    [ -z "$suite" ] || { kill "$suite" 2>/dev/null; wait "$suite" 2>/dev/null || true; }
+    echo "FXLED $arm: unit life over, $(ls "$W/$arm"/engine-*.log | wc -l) starts"
+    exit 0
 fi
 rc=0
 # The probe ends with "<TAG> DONE|": stop Engine then (timeout passes the TERM on) instead of waiting FXLED_SECONDS.

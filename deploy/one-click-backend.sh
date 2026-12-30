@@ -87,7 +87,7 @@ if [ "$STEMS_MODE" = none ]; then
 else
   echo "Installing enginex-stemsd (--stems $STEMS_MODE)..."
   (cd "$REPO_ROOT" && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags='-s -w' -o "$WORK/enginex-stemsd" ./cmd/enginex-stemsd)
-  cp "$REPO_ROOT/tools/stems/worker.py" "$REPO_ROOT/tools/stems/engine_aac.py" "$REPO_ROOT/tools/stems/official.py" "$SCRIPT_DIR/stems/enginex-stemsd.service" "$WORK/"
+  cp "$REPO_ROOT/tools/stems/worker.py" "$REPO_ROOT/tools/stems/engine_aac.py" "$REPO_ROOT/tools/stems/drive_stems.py" "$REPO_ROOT/tools/stems/official.py" "$SCRIPT_DIR/stems/enginex-stemsd.service" "$WORK/"
   install_args=("$STEMS_MODE")
   [ -n "$ENGINE_STEMS_BIN" ] && install_args+=(--engine-stems-bin "$ENGINE_STEMS_BIN")
   [ -n "$ENGINE_STEMS_PKG" ] && install_args+=(--engine-stems-package "$ENGINE_STEMS_PKG")

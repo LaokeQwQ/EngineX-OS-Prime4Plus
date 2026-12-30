@@ -27,11 +27,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 const (
@@ -73,13 +74,14 @@ var logEventUnits = []string{
 	"engine-guardian.service", "enginex-deemixd.service", "enginex-power-profile.service",
 	"enginex-perf-tune.service", "enginex-debloat.service", "enginex-data-grow.service",
 	"enginex-sd-highspeed.service", "enginex-rkb.service", "enginex-sc6000-touch.service",
+	"enginex-start-film.service",
 }
 
 var (
 	// Engine lines worth keeping for the whole boot. Engine writes everything at the
 	// journal's info priority, so the text decides.
-	logEngineEvent = regexp.MustCompile(`^(?:Setting up prerequisites|Starting application)` +
-		`|^engine-ui-hook: (?:Engine |ALSA one-shot|that gap: |.*\b(?:fail|failed|error|refus|abort|crash|not installed|skipp|unsupported|fallback|safe mode|timed out|timeout))` +
+	logEngineEvent = lazyre.New(`^(?:Setting up prerequisites|Starting application)` +
+		`|^engine-ui-hook: (?:Engine |ALSA one-shot|that gap: |the screen stood still |DVS: Key Lock: |.*\b(?:fail|failed|error|refus|abort|crash|not installed|skipp|unsupported|fallback|safe mode|timed out|timeout))` +
 		`|^engine-ui-guard: ` +
 		`|^\[[CEF]\] ` +
 		`|^\[W\] .*(?:EventError|[Ll]ogout|logged out|Failed|failed|[Ee]rror|[Tt]imeout|crash|abort|denied|refused)` +
@@ -89,8 +91,8 @@ var (
 		`|Segmentation fault|Aborted|terminate called|core dumped|SIG(?:SEGV|ABRT|BUS|ILL|KILL)` +
 		`|Could not queue DRM page flip` +
 		`|^boot-activate: |EngineX OS stays off`)
-	logKernelEvent  = regexp.MustCompile(`(?i)segfault|unhandled|out of memory|\boom|killed process|hung_task|blocked for more than|i/o error|ext4-fs (?:error|warning)|mmc\d*:.*(?:error|timeout)|watchdog|panic|bug:|oops|call trace|thermal|throttl|under-?voltage`)
-	logRepeatDigits = regexp.MustCompile(`0x[0-9a-fA-F]+|[0-9]+`)
+	logKernelEvent  = lazyre.New(`(?i)segfault|unhandled|out of memory|\boom|killed process|hung_task|blocked for more than|i/o error|ext4-fs (?:error|warning)|mmc\d*:.*(?:error|timeout)|watchdog|panic|bug:|oops|call trace|thermal|throttl|under-?voltage`)
+	logRepeatDigits = lazyre.New(`0x[0-9a-fA-F]+|[0-9]+`)
 	// Read by the export and the snapshots; a var so tests can point it at a fixture.
 	logBootIDPath = "/proc/sys/kernel/random/boot_id"
 )

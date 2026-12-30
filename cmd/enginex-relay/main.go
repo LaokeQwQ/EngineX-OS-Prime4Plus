@@ -199,6 +199,15 @@ func stripPrefix(h http.Handler) http.Handler {
 		p := r.URL.Path
 		// Keep saved backend URLs working for the same release as command aliases.
 		for _, prefix := range []string{"/enginex", "/" + migration.ProjectName} {
+			if p == prefix && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				// The page's links and forms are relative: without the last slash they would lead out of /enginex.
+				to := prefix + "/"
+				if r.URL.RawQuery != "" {
+					to += "?" + r.URL.RawQuery
+				}
+				http.Redirect(w, r, to, http.StatusFound)
+				return
+			}
 			if p == prefix || strings.HasPrefix(p, prefix+"/") {
 				r2 := r.Clone(r.Context())
 				r2.URL.Path = strings.TrimPrefix(p, prefix)
@@ -287,10 +296,8 @@ func (s *server) handleSessionPoll(w http.ResponseWriter, r *http.Request) {
 		token = r.URL.Query().Get("token")
 	}
 	trusted := s.trustedCaller(r)
-	if !trusted && !s.allowNewSession(r, token) {
-		writeJSON(w, 429, map[string]any{"status": "expired", "error": "too many new sessions"})
-		return
-	}
+	// Polling an unknown token only observes an expired session. It never creates
+	// one, so it must not consume the quota reserved for session creation.
 	writeJSON(w, 200, s.sessions.poll(token, s.cfg.get().SpotifyClientID, trusted))
 }
 

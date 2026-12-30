@@ -24,13 +24,15 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/Cd1s/EngineX-OS/pkg/id3tag"
 )
 
 // Limits. Traktor's own data is a few kilobytes; a cover image may make the ID3 tag large, but
 // the parser skips other frames without reading them.
 const (
-	MaxTagBytes     = 16 << 20 // an ID3v2 tag larger than this is not read
-	MaxPayloadBytes = 1 << 20  // the TRAKTOR4 private frame
+	MaxTagBytes     = id3tag.MaxTagBytes // an ID3v2 tag larger than this is not read
+	MaxPayloadBytes = 1 << 20            // the TRAKTOR4 private frame
 	maxDepth        = 8
 	maxFrames       = 4096
 	maxCues         = 256
@@ -118,211 +120,46 @@ func ReadMP3(r io.ReaderAt, size int64) (*Metadata, []byte, error) {
 	return m, payload, err
 }
 
-// FindPayload returns the content of the TRAKTOR4 private frame after its owner string. It reads
-// only frame headers and that frame, unless the whole tag is unsynchronised (ID3v2.3), when it
-// reads the tag (at most MaxTagBytes).
+// FindPayload returns the content of the TRAKTOR4 private frame after its owner string. Consecutive
+// ID3v2 tags at the start of r are walked by pkg/id3tag: only frame headers and that frame are read,
+// unless a whole ID3v2.3 tag is unsynchronised, when that tag is read (at most MaxTagBytes).
 func FindPayload(r io.ReaderAt, size int64) ([]byte, error) {
-	var h [10]byte
-	if size < int64(len(h)) {
-		return nil, ErrNoTag
-	}
-	if _, err := r.ReadAt(h[:], 0); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
-	}
-	if string(h[:3]) != "ID3" {
-		return nil, ErrNoTag
-	}
-	major := h[3]
-	if major < 3 || major > 4 || h[4] == 0xff {
+	const owner = "TRAKTOR4\x00" // no 0xFF byte, so unsynchronisation leaves it alone
+	var payload []byte
+	err := id3tag.WalkTags(r, size, func() bool { return payload != nil }, func(f id3tag.Frame) (bool, error) {
+		if f.ID != "PRIV" || f.Size < int64(len(owner)) {
+			return false, nil
+		}
+		// Peek at the owner before reading a possibly large frame of someone else.
+		var head [len(owner)]byte
+		if ok, err := f.Peek(head[:]); err != nil || !ok || string(head[:]) != owner {
+			return false, err
+		}
+		buf, err := f.Body(MaxPayloadBytes + int64(len(owner)))
+		if err != nil {
+			return false, err
+		}
+		if !bytes.HasPrefix(buf, []byte(owner)) {
+			return false, nil
+		}
+		payload = buf[len(owner):]
+		return true, nil
+	})
+	switch {
+	case errors.Is(err, id3tag.ErrNoTag):
 		return nil, ErrNoTag // ID3v2.2 has no private frame; Traktor writes 2.3 or 2.4
-	}
-	tagSize, ok := syncsafe(h[6:10])
-	if !ok {
-		return nil, fmt.Errorf("%w: tag size", ErrMalformed)
-	}
-	if tagSize > MaxTagBytes {
+	case errors.Is(err, id3tag.ErrMalformed):
+		return nil, fmt.Errorf("%w%s", ErrMalformed, strings.TrimPrefix(err.Error(), id3tag.ErrMalformed.Error()))
+	case errors.Is(err, id3tag.ErrTooLarge):
 		return nil, ErrTooLarge
+	case errors.Is(err, id3tag.ErrUnsupported):
+		return nil, ErrUnsupported
+	case err != nil:
+		return nil, err
+	case payload == nil:
+		return nil, ErrNoTag
 	}
-	end := int64(10) + int64(tagSize)
-	if end > size {
-		return nil, fmt.Errorf("%w: tag runs past the end of the file", ErrMalformed)
-	}
-	flags := h[5]
-	var src io.ReaderAt = r
-	base, limit := int64(10), end
-	if flags&0x80 != 0 && major == 3 {
-		// The whole ID3v2.3 tag is unsynchronised: undo it, then walk the result.
-		buf := make([]byte, tagSize)
-		if _, err := r.ReadAt(buf, 10); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrMalformed, err)
-		}
-		buf = deunsync(buf)
-		src, base, limit = bytes.NewReader(buf), 0, int64(len(buf))
-	}
-	pos := base
-	if flags&0x40 != 0 { // extended header
-		var e [4]byte
-		if _, err := src.ReadAt(e[:], pos); err != nil {
-			return nil, fmt.Errorf("%w: extended header", ErrMalformed)
-		}
-		var n int64
-		if major == 3 {
-			n = int64(binary.BigEndian.Uint32(e[:])) + 4
-		} else {
-			v, ok := syncsafe(e[:])
-			if !ok {
-				return nil, fmt.Errorf("%w: extended header", ErrMalformed)
-			}
-			n = int64(v)
-		}
-		if n < 4 || pos+n > limit {
-			return nil, fmt.Errorf("%w: extended header", ErrMalformed)
-		}
-		pos += n
-	}
-	tagUnsync := flags&0x80 != 0 && major == 4
-	for count := 0; pos+10 <= limit; count++ {
-		if count >= maxFrames {
-			return nil, ErrTooLarge
-		}
-		var fh [10]byte
-		if _, err := src.ReadAt(fh[:], pos); err != nil {
-			return nil, fmt.Errorf("%w: frame header", ErrMalformed)
-		}
-		if fh[0] == 0 {
-			return nil, ErrNoTag // padding: no more frames
-		}
-		if !validFrameID(fh[:4]) {
-			return nil, fmt.Errorf("%w: frame id", ErrMalformed)
-		}
-		var n int64
-		if major == 3 {
-			n = int64(binary.BigEndian.Uint32(fh[4:8]))
-		} else {
-			v, ok := syncsafe(fh[4:8])
-			if !ok || !frameFits(src, pos+10+int64(v), limit) {
-				// Some writers store a plain 32-bit size in ID3v2.4. Use it only when it, and not
-				// the syncsafe reading, lands on the next frame or the end of the tag.
-				plain := int64(binary.BigEndian.Uint32(fh[4:8]))
-				if !frameFits(src, pos+10+plain, limit) {
-					return nil, fmt.Errorf("%w: frame size", ErrMalformed)
-				}
-				n = plain
-			} else {
-				n = int64(v)
-			}
-		}
-		if n < 0 || pos+10+n > limit {
-			return nil, fmt.Errorf("%w: frame runs past the tag", ErrMalformed)
-		}
-		if string(fh[:4]) == "PRIV" && n >= 9 {
-			payload, isTraktor, err := readPriv(src, pos+10, n, major, fh[8], fh[9], tagUnsync)
-			if err != nil {
-				return nil, err
-			}
-			if isTraktor {
-				return payload, nil
-			}
-		}
-		pos += 10 + n
-	}
-	return nil, ErrNoTag
-}
-
-// frameFits reports whether next is the end of the tag, padding, or a plausible frame header.
-func frameFits(src io.ReaderAt, next, limit int64) bool {
-	if next == limit {
-		return true
-	}
-	if next > limit {
-		return false
-	}
-	var id [4]byte
-	k := min(int64(4), limit-next)
-	if _, err := src.ReadAt(id[:k], next); err != nil {
-		return false
-	}
-	if id[0] == 0 {
-		return true
-	}
-	return k == 4 && validFrameID(id[:])
-}
-
-func readPriv(src io.ReaderAt, at, n int64, major, status, format byte, tagUnsync bool) ([]byte, bool, error) {
-	const owner = "TRAKTOR4\x00"
-	// Peek at the owner before reading a possibly large frame of someone else.
-	var head [9]byte
-	skip := int64(0)
-	if major == 4 {
-		if format&0x40 != 0 { // grouping identity
-			skip++
-		}
-		if format&0x01 != 0 { // data length indicator
-			skip += 4
-		}
-	} else if format&0x20 != 0 { // ID3v2.3 grouping identity
-		skip++
-	}
-	if n-skip < int64(len(head)) {
-		return nil, false, nil
-	}
-	if _, err := src.ReadAt(head[:], at+skip); err != nil {
-		return nil, false, fmt.Errorf("%w: private frame", ErrMalformed)
-	}
-	frameUnsync := major == 4 && (format&0x02 != 0 || tagUnsync)
-	if string(head[:]) != owner { // the owner has no 0xFF byte, so unsynchronisation leaves it alone
-		return nil, false, nil
-	}
-	compressed := (major == 3 && format&0x80 != 0) || (major == 4 && format&0x08 != 0)
-	encrypted := (major == 3 && format&0x40 != 0) || (major == 4 && format&0x04 != 0)
-	if compressed || encrypted {
-		return nil, true, ErrUnsupported
-	}
-	if n-skip > MaxPayloadBytes+int64(len(owner)) {
-		return nil, true, ErrTooLarge
-	}
-	buf := make([]byte, n-skip)
-	if _, err := src.ReadAt(buf, at+skip); err != nil {
-		return nil, true, fmt.Errorf("%w: private frame", ErrMalformed)
-	}
-	if frameUnsync {
-		buf = deunsync(buf)
-	}
-	if !bytes.HasPrefix(buf, []byte(owner)) {
-		return nil, false, nil
-	}
-	return buf[len(owner):], true, nil
-}
-
-func validFrameID(id []byte) bool {
-	for _, c := range id {
-		if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
-			return false
-		}
-	}
-	return true
-}
-
-func syncsafe(b []byte) (uint32, bool) {
-	var v uint32
-	for _, c := range b {
-		if c&0x80 != 0 {
-			return 0, false
-		}
-		v = v<<7 | uint32(c)
-	}
-	return v, true
-}
-
-func deunsync(b []byte) []byte {
-	out := make([]byte, 0, len(b))
-	for i := 0; i < len(b); i++ {
-		out = append(out, b[i])
-		if b[i] == 0xff && i+1 < len(b) && b[i+1] == 0 {
-			i++
-		}
-	}
-	return out
+	return payload, nil
 }
 
 // Parse reads the frame tree of a TRAKTOR4 payload.
@@ -467,7 +304,7 @@ func parseFrames(b []byte, want, depth int, countsChildWord bool, budget *int) (
 // files have them in front (" HDR"), behind is taken as well, between letters never.
 func treeID(b []byte) (string, bool) {
 	id := strings.Trim(string([]byte{b[3], b[2], b[1], b[0]}), " ")
-	return id, id != "" && validFrameID([]byte(id))
+	return id, id != "" && id3tag.ValidFrameID([]byte(id))
 }
 
 // readString reads a length-prefixed UTF-16LE string (the length counts characters).

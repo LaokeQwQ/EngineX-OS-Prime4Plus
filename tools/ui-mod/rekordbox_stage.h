@@ -52,7 +52,7 @@
 #define SC_RBS_ONDEMAND_FILLED_ROUTE "/v1/enginex/rekordbox/track-filled"
 #define SC_RBS_ONDEMAND_MAX_BODY (4 << 20)
 #define SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS 1500
-#define SC_RBS_LINK_TIMEOUT_DEFAULT_MS 800
+#define SC_RBS_LINK_TIMEOUT_DEFAULT_MS 1500 // as for a drive in this player: the one over there is no quicker (rbLinkRowBudgetDefault in pkg/webui)
 #define SC_RBS_FILLED_NOTIFY_TIMEOUT_MS 150
 #define SC_RBS_NEG_SLOTS 64
 #define SC_RBS_INFLIGHT_SLOTS 16
@@ -896,11 +896,12 @@ static int sc_rbs_changes(void *arg, int n, char **v, char **names) {
     return 0;
 }
 
-// The fill: the staged blobs of b (an RBXA1 file: magic, five little-endian uint32 lengths each
-// followed by its bytes, one Complete byte) into the row of track, activeOnLoadLoops active, the
-// import mark cleared, and the Track analysed; only while the row is as the insert left it and the
-// library is uuid's. It ends with "SELECT changes()": 1 when the row was filled. NULL when b is
-// not a whole, complete file with trackData and beatData (why says what is wrong).
+// b is the answer for a song rekordbox has no beat grid for: cues and loops, and no analysis.
+static int sc_rbs_cues_only(const unsigned char *b, size_t n) {
+    static const unsigned char none[5 + 3 * 4] = {'R', 'B', 'X', 'A', '1'};
+    return n > sizeof none && !memcmp(b, none, sizeof none) && !b[n - 1];
+}
+
 static int sc_rbs_valid_uuid(const char *uuid) {
     if (!uuid || !*uuid) return 0;
     size_t n = 0;
@@ -913,6 +914,13 @@ static int sc_rbs_valid_uuid(const char *uuid) {
     return 1;
 }
 
+// The fill: the staged blobs of b (an RBXA1 file: magic, five little-endian uint32 lengths each
+// followed by its bytes, one Complete byte) into the row of track, activeOnLoadLoops active, the
+// import mark cleared, and the Track analysed; only while the row is as the insert left it and the
+// library is uuid's. It ends with "SELECT changes()": 1 when the row was filled. NULL when b is
+// not a whole, complete file with trackData and beatData (why says what is wrong). The answer of
+// sc_rbs_cues_only gives the row its cues and loops alone, and only a row the insert gave none: Engine
+// analyses the track itself and keeps them.
 static char *sc_rbs_fill_sql(const unsigned char *b, size_t n, long long track, long long active, const char *uuid, const char **why) {
     static const char *const columns[] = {"trackData", "overviewWaveFormData", "beatData", "quickCues", "loops"};
     *why = "invalid uuid";
@@ -930,17 +938,18 @@ static char *sc_rbs_fill_sql(const unsigned char *b, size_t n, long long track, 
         total += strlen(columns[i]) + 9 + 2 * len[i];
     }
     if (n - at != 1 || b[at] > 1) return NULL;
+    const int cues_only = sc_rbs_cues_only(b, n) && (len[3] || len[4]);
     *why = "not complete";
-    if (!b[at]) return NULL;
+    if (!cues_only && !b[at]) return NULL;
     *why = "no grid or track data";
-    if (!len[0] || !len[2]) return NULL;
+    if (!cues_only && (!len[0] || !len[2])) return NULL;
     char *sql = malloc(total), *p = sql;
     if (!sql) {
         *why = "out of memory";
         return NULL;
     }
     p += sprintf(p, "SAVEPOINT sc_rbs; UPDATE PerformanceData SET ");
-    for (int i = 0; i < 5; i++) {
+    for (int i = cues_only ? 3 : 0; i < 5; i++) {
         p += sprintf(p, "%s = ", columns[i]);
         if (!len[i]) {
             p += sprintf(p, "NULL, ");
@@ -950,9 +959,15 @@ static char *sc_rbs_fill_sql(const unsigned char *b, size_t n, long long track, 
         for (size_t k = 0; k < len[i]; k++) p += sprintf(p, "%02x", b[start[i] + k]);
         p += sprintf(p, "', ");
     }
-    sprintf(p, "activeOnLoadLoops = %lld, thirdPartySourceId = NULL WHERE trackId = %lld AND %s AND %s AND (SELECT uuid FROM Information) = '%s'; "
-               "UPDATE Track SET isAnalyzed = 1 WHERE id = %lld AND changes() > 0; SELECT changes(); RELEASE sc_rbs",
-            active, track, SC_RBS_UNTOUCHED(""), SC_RBS_INSERT_CUES(""), uuid, track);
+    if (cues_only) {
+        sprintf(p, "activeOnLoadLoops = %lld WHERE trackId = %lld AND %s AND thirdPartySourceId IS NULL AND quickCues IS NULL AND loops IS NULL "
+                   "AND (SELECT uuid FROM Information) = '%s'; SELECT changes(); RELEASE sc_rbs",
+                active, track, SC_RBS_UNTOUCHED(""), uuid);
+    } else {
+        sprintf(p, "activeOnLoadLoops = %lld, thirdPartySourceId = NULL WHERE trackId = %lld AND %s AND %s AND (SELECT uuid FROM Information) = '%s'; "
+                   "UPDATE Track SET isAnalyzed = 1 WHERE id = %lld AND changes() > 0; SELECT changes(); RELEASE sc_rbs",
+                active, track, SC_RBS_UNTOUCHED(""), SC_RBS_INSERT_CUES(""), uuid, track);
+    }
     *why = NULL;
     return sql;
 }
@@ -1079,7 +1094,7 @@ static void sc_rbs_ondemand_load_env_locked(void) {
     const char *env_link_ms = getenv("ENGINEX_RB_LINK_TIMEOUT_MS");
     if (env_link_ms && env_link_ms[0]) {
         int v = atoi(env_link_ms);
-        if (v >= 50 && v <= 1400) sc_rbs_link_timeout_ms = v;
+        if (v >= 50 && v <= 15000) sc_rbs_link_timeout_ms = v;
     }
 }
 
@@ -2066,6 +2081,9 @@ static const char *sc_rbs_fill(const struct sc_rbx_sqlite *q, void *db, const ch
                 if (pre_od_hash && pre_od_hash != od_hash)
                     sc_rbs_neg_put_locked(pre_od_hash, ttl);
                 pthread_mutex_unlock(&sc_rbs_mu);
+                if (is_net && ttl == SC_RBS_NEG_TTL_TEMP_NS)
+                    fprintf(stderr, "engine-ui-hook: rekordbox's data over Engine Link did not come (status %d after %.0f ms)\n", http_status,
+                            (double)(sc_rbs_mono_ns() - od_deadline + (long long)timeout_ms * 1000000LL) / 1e6);
                 why = (http_status == 404 || http_status == 422)
                           ? "skipped (ondemand degraded/missing)"
                           : "ondemand fetch failed";
@@ -2088,6 +2106,7 @@ static const char *sc_rbs_fill(const struct sc_rbx_sqlite *q, void *db, const ch
     }
     const char *bad = NULL;
     char *update = sc_rbs_fill_sql(b, size, track, l->active, uuid, &bad);
+    const int cues_only = sc_rbs_cues_only(b, size);
     free(b);
     if (!update) {
         snprintf(result, sizeof result, "skipped (%s file %s)", use_ondemand ? "ondemand" : "staged", bad);
@@ -2110,15 +2129,18 @@ static const char *sc_rbs_fill(const struct sc_rbx_sqlite *q, void *db, const ch
         why = "skipped (row changed)";
         goto done;
     }
-    if (is_net)
+    // The journal is of rows with rekordbox's analysis; a fill of cues alone is noted on the drive by stream-sync.
+    if (cues_only) {
+    } else if (is_net)
         sc_rbs_ondemand_notify_filled(main, uuid, r);
     else
         sc_rbs_journal(uuid, track, l);
     inflight_filled = 1;
     inflight_track = track;
     clock_gettime(CLOCK_MONOTONIC, &t1);
-    snprintf(result, sizeof result, "%s (%.1f ms)",
+    snprintf(result, sizeof result, "%s%s (%.1f ms)",
              is_net ? "filled link on-demand" : (use_ondemand ? "filled on-demand" : "filled"),
+             cues_only ? ", cues and loops alone" : "",
              (double)(t1.tv_sec - t0.tv_sec) * 1e3 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6);
     why = result;
 done:

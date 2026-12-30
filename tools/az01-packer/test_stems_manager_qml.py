@@ -15,8 +15,9 @@ from test_stems_reanalyze_qml import PRELUDE, bp, extract_fn, present_functions,
 FUNCS = ["scRePrepare", "scReUri", "scReNorm", "scReParse", "scStemOriginOf", "scRePin", "scReSame", "scReQueueMatches", "scReEsc", "scReQueueLog",
          "scReChanged", "scReOccupancy", "scReNotice", "scReCheck", "scReConfirm", "scReBegin", "scReRemoved",
          "scReRenderFailed", "scReQueued", "scReRenderConfirmed", "scReRenderLate", "scStemOriginFetch", "scReWarning",
+         "scFirstAnswer", "scSlotSongs", "scHighSlot", "scExactText", "scHighSlots", "scHighRowId", "scExactUri", "scExactKeep",  # above library number 31
          "scMgrIs", "scMgrPinOf", "scMgrPinned", "scMgrMaps", "scMgrStart", "scMgrReport", "scMgrPoll",
-         "scReStartRender", "scReVerified", "scMgrVerify", "scStemSlot", "scMgrCheckRemoved", "scReFinishRemoval"]
+         "scReStartRender", "scReVerified", "scReJobState", "scMgrVerify", "scStemSlot", "scMgrCheckRemoved", "scReFinishRemoval"]
 
 EXTRA = r"""
 const sent = [];            // answers the deck POSTed: {id, status, reason}
@@ -295,6 +296,107 @@ scReRemoved([42]);                                               // Engine answe
 assert.deepEqual(log, [['remove', '42']]); assert.equal(sent.length, 1);
 assert.equal(prompts.length, 0);
 """)
+
+    def test_593_the_request_ends_with_what_the_last_removal_check_said(self):
+        # #593: our service said why the removal did not count, the deck threw it away and after 20 s reported "no_answer".
+        body = timer_body(bp.SERVICES_MAIN)
+        for reply, reason in (("{ok: false, reason: 'still_present', at: 'stems_folder'}", "still_present"),
+                              ("{ok: false, reason: 'changed', at: 'second_library_same_uuid'}", "changed"),
+                              ("'error'", "no_answer")):
+            self.js(r"""
+const said = []; console.warn = (...a) => said.push(a.join(' '));
+scMgrStart(recalc());
+verifyReply = REPLY;
+scMgrCheckRemoved();
+assert.ok(scReFlow);                                             // the deck still waits: Engine may remove them yet
+const bridge = {get scReFlow() { return scReFlow; }, set scReFlow(v) { scReFlow = v; }, scReNotice, scMgrReport};
+(function() { const root = bridge; BODY })();
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'REASON'}]);
+assert.ok(said.some(x => x.startsWith('EngineX stems remove request=r1 removed=no reason=REASON')), said.join('\n'));
+assert.deepEqual(log, [['remove', '42']]);                       // nothing is rendered
+""".replace("REPLY", reply).replace("REASON", reason).replace("BODY", body))
+
+    def test_593_a_second_try_at_once_still_asks_whether_the_files_are_gone(self):
+        # #593, seen on the real Engine: within a minute of a request that timed out, the next one on the same song never asked our
+        # service. Engine sends no tracksRemoved on the SC LIVE 4 family, so it could not succeed although Engine had removed the file.
+        body = timer_body(bp.SERVICES_MAIN)
+        self.js(r"""
+console.warn = () => {};
+const bridge = {get scReFlow() { return scReFlow; }, set scReFlow(v) { scReFlow = v; }, scReNotice, scMgrReport};
+scMgrStart(recalc());
+verifyReply = {ok: false, reason: 'still_present'};
+scMgrCheckRemoved();
+(function() { const root = bridge; BODY })();
+sent.length = 0; log.length = 0; verifies.length = 0;
+scMgrStart({...recalc(), id: 'r7'});                              // the DJ taps again
+assert.deepEqual(log, [['remove', '42']]);
+verifyReply = {ok: true, removed: true};                         // Engine has removed them
+scMgrCheckRemoved();
+assert.equal(verifies[0], 'r7');
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+scReRemoved([42]);                                               // a late signal of either removal renders nothing more
+assert.deepEqual(log, [['remove', '42'], ['render', '42']]);
+""".replace("BODY", body))
+
+    # #593: Engine's jobs as the screen reads them: /Jobs/AllJobs and /Jobs/RunningJobs hold ids, /Jobs/<id>/Name Engine's words.
+    JOBS = r"""
+const said = []; console.warn = (...a) => said.push(a.join(' '));
+const jobController = {suspended: false}; Planck.librarianController.jobController = jobController;
+let allJobs = [], runningJobs = [], jobNames = {};
+const realGet = Planck.getProperty.bind(Planck);
+Planck.getProperty = path => {
+  if (path === '/Jobs/AllJobs') return {translator: {entries: allJobs}};
+  if (path === '/Jobs/RunningJobs') return {translator: {entries: runningJobs}};
+  const m = /^\/Jobs\/(.+)\/Name$/.exec(path);
+  return m ? {translator: {string: jobNames[m[1]] || ''}} : realGet(path);
+};
+"""
+
+    def test_593_engines_job_controller_is_only_read(self):
+        # With jobController.suspended Engine takes a removal and never runs it. Only its own Turn Off sets that, so a removal of ours
+        # leaves the switch as it is, whatever it says, and the line after an unanswered removal shows it.
+        for quitting in ("true", "false"):
+            for suspended in ("true", "false"):
+                self.js(self.JOBS + r"""
+root.isQuitting = QUIT; let writes = 0; const was = SUSP;
+Object.defineProperty(jobController, 'suspended', {get: () => was, set: () => { ++writes; }});
+scMgrStart(recalc());
+assert.equal(writes, 0);
+assert.deepEqual(log, [['remove', '42']]);
+assert.deepEqual(said, []);
+assert.ok(scReJobState().startsWith('suspended=SUSP '), scReJobState());
+""".replace("QUIT", quitting).replace("SUSP", suspended))
+
+    def test_593_the_line_and_the_request_say_what_engine_was_doing(self):
+        body = timer_body(bp.SERVICES_MAIN)
+        self.js(self.JOBS + r"""
+scMgrStart(recalc());
+allJobs = ['Job_7', 'Job_8', 'Job_9', 'Job_10']; runningJobs = ['Job_8'];
+jobNames = {Job_7: 'Remove Stems', Job_8: 'Reading Playlists', Job_9: 'Reading Playlists', Job_10: '/media/STICK/Somebody - A Song.mp3'};
+const bridge = {get scReFlow() { return scReFlow; }, set scReFlow(v) { scReFlow = v; }, scReNotice, scMgrReport};
+(function() { const root = bridge; BODY })();
+const state = 'suspended=false running=1(Reading Playlists) jobs=4(Remove Stems, Reading Playlists x2, other)';
+assert.ok(said.some(x => x.startsWith('EngineX stems remove request=r1 removed=no reason=no_answer')), said.join('\n'));
+assert.ok(said.includes('EngineX stems engine: ' + state), said.join('\n'));
+assert.deepEqual(sent, [{id: 'r1', status: 'failed', reason: 'no_answer', detail: state}]);
+""".replace("BODY", body))
+
+    def test_593_the_unit_says_that_engine_left_the_old_stems(self):
+        body = timer_body(bp.SERVICES_MAIN)
+        for render in ("true", "false"):
+            self.js(r"""
+console.warn = () => {};
+root.scRePrepare = scRePrepare;
+const req = {...(RENDER ? recalc() : del()), id: 'player-99', status: 'running'};
+scReConfirm('42', RENDER, scRePin('42'));
+pendingPlayer.reply(req);
+verifyReply = {ok: false, reason: 'still_present', at: 'stems_folder'};
+scMgrCheckRemoved();
+const bridge = {get scReFlow() { return scReFlow; }, set scReFlow(v) { scReFlow = v; }, scReNotice, scMgrReport};
+(function() { const root = bridge; BODY })();
+assert.equal(sent[0].reason, 'still_present');
+assert.ok(notices().includes('Engine did not remove the old Stems. Nothing was changed.'), JSON.stringify(notices()));
+""".replace("RENDER", render).replace("BODY", body))
 
     def test_track_loaded_while_removing_is_not_rendered(self):
         self.js(r"""

@@ -388,7 +388,7 @@ func (s *songWork) make(ctx context.Context, b *Backend, song [][]byte, size int
 	s.number++
 	n := s.number
 	s.mu.Unlock()
-	if err := p.send(songLine{Song: n, Size: size, Kind: kind, High: model == ModelHigh, Limit: MaxSongStems}, song); err != nil {
+	if err := p.upload(ctx, paced(songSilence, model), songLine{Song: n, Size: size, Kind: kind, High: model == ModelHigh, Limit: MaxSongStems}, song); err != nil {
 		return failed(fmt.Errorf("the program ended: %w", err))
 	}
 	silence := time.NewTimer(paced(songSilence, model))
@@ -625,6 +625,22 @@ func (p *songProgram) word(v songLine) error {
 		_, err = p.in.Write(append(b, '\n'))
 	}
 	return err
+}
+
+// upload sends the song. When nobody waits for it any more, or the program takes nothing for too long, the program is ended, for it may hang in the
+// middle of the song. That can come in the moment in which the last byte has gone through: it is over all the same. Taken for sound, it went to the
+// next unit's song, and was ended under it.
+func (p *songProgram) upload(ctx context.Context, most time.Duration, v songLine, song [][]byte) error {
+	stop, silence := context.AfterFunc(ctx, p.end), time.AfterFunc(most, p.end)
+	err := p.send(v, song)
+	inTime, wanted := silence.Stop(), stop()
+	switch {
+	case err != nil || inTime && wanted:
+		return err
+	case !wanted:
+		return ctx.Err()
+	}
+	return errors.New("it took nothing for too long")
 }
 
 func (p *songProgram) send(v songLine, song [][]byte) error {

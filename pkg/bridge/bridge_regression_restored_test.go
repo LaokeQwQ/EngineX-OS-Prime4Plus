@@ -873,15 +873,15 @@ func TestRestored_Issue328_DegradedReExportKeepsDeckRatingAndMonotonicProgress(t
 		t.Fatal(err)
 	}
 
-	// Deck edits track 1's rating to 100 (5 stars); track 2 stays untouched.
+	// Deck edits the rating of tracks 1 and 3 to 100 (5 stars); track 2 stays untouched.
 	db := p3OpenDB(t, mount)
-	if _, err := db.Exec(`UPDATE Track SET rating=100 WHERE id=1`); err != nil {
+	if _, err := db.Exec(`UPDATE Track SET rating=100 WHERE id IN (1,3)`); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.Close()
 
-	// Corrupt ANLZ so re-staging track 1 degrades, and re-export track 1 (rating=1 star=20, new comment)
-	// and track 2 (rating=4 stars=80, new comment).
+	// Corrupt ANLZ so re-staging track 1 degrades, and re-export track 1 (new comment, the rating as it was),
+	// track 2 (rating=4 stars=80, new comment) and track 3 (a rating rekordbox changed as well: discussion 567).
 	if err := os.WriteFile(filepath.Join(mount, "PIONEER", "USBANLZ", "P001", "ANLZ0000.DAT"), []byte("corrupt"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -889,7 +889,7 @@ func TestRestored_Issue328_DegradedReExportKeepsDeckRatingAndMonotonicProgress(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := expDB.Exec(`UPDATE content SET djComment='Reexp1', rating=20 WHERE content_id=1; UPDATE content SET djComment='Reexp2', rating=80 WHERE content_id=2;`); err != nil {
+	if _, err := expDB.Exec(`UPDATE content SET djComment='Reexp1' WHERE content_id=1; UPDATE content SET djComment='Reexp2', rating=80 WHERE content_id=2; UPDATE content SET rating=2 WHERE content_id=3;`); err != nil {
 		_ = expDB.Close()
 		t.Fatal(err)
 	}
@@ -900,7 +900,7 @@ func TestRestored_Issue328_DegradedReExportKeepsDeckRatingAndMonotonicProgress(t
 	restoredImportAll(t, mount)
 
 	db = p3OpenDB(t, mount)
-	var r1, r2 int
+	var r1, r2, r3 int
 	var c1 string
 	if err := db.QueryRow(`SELECT rating, COALESCE(comment,'') FROM Track WHERE id=1`).Scan(&r1, &c1); err != nil {
 		t.Fatal(err)
@@ -913,6 +913,12 @@ func TestRestored_Issue328_DegradedReExportKeepsDeckRatingAndMonotonicProgress(t
 	}
 	if c1 != "Reexp1" {
 		t.Fatalf("track 1 comment=%q, want Reexp1", c1)
+	}
+	if err := db.QueryRow(`SELECT rating FROM Track WHERE id=3`).Scan(&r3); err != nil {
+		t.Fatal(err)
+	}
+	if r3 != 40 {
+		t.Fatalf("changed on the deck and in rekordbox: got %d, want rekordbox's 40", r3)
 	}
 	if r2 != 80 {
 		t.Fatalf("untouched track 2 did not take re-exported rating: got %d, want 80", r2)

@@ -342,8 +342,14 @@ static int realloc_out_floats(float **out_buf, int *out_cap, int need_frames, in
     return 0;
 }
 
+typedef struct {
+    int64_t layout;
+    enum AVSampleFormat fmt;
+    int rate;
+} swr_input_t;
+
 static int ensure_swr(const av_api_t *api, struct SwrContext **swr_p,
-                      uint64_t out_layout, int target_sr,
+                      swr_input_t *input, uint64_t out_layout, int target_sr,
                       int64_t in_layout, enum AVSampleFormat in_fmt, int in_sr) {
     if (*swr_p) return 0;
     struct SwrContext *swr = api->swr_alloc_set_opts(
@@ -357,6 +363,7 @@ static int ensure_swr(const av_api_t *api, struct SwrContext **swr_p,
         return -1;
     }
     *swr_p = swr;
+    *input = (swr_input_t){in_layout, in_fmt, in_sr};
     return 0;
 }
 
@@ -385,17 +392,24 @@ static int emit_converted(av_api_t *api, struct SwrContext *swr,
  * touching swr_convert (or allocating SwrContext) when no resampling or format
  * switching has occurred. */
 static int emit_converted_native_rate(av_api_t *api, struct SwrContext **swr_p,
-                                      uint64_t out_layout,
+                                      swr_input_t *input, uint64_t out_layout,
                                       const AVFrame *frame,
                                       enum AVSampleFormat expected_fmt,
                                       int in_channels, int64_t in_layout,
-                                      int target_sr, int out_channels,
+                                      int source_sr, int target_sr, int out_channels,
                                       float **out_buf, int *out_cap,
                                       int *used_swr, pcm_sink_t *sink) {
     int n = frame->nb_samples;
     if (n <= 0) return 0;
 
+    int64_t f_layout = frame->channel_layout ? (int64_t)frame->channel_layout
+                     : (frame->channels > 0 ? api->av_get_default_channel_layout(frame->channels) : in_layout);
+    if (f_layout == 0) f_layout = in_layout;
+    enum AVSampleFormat f_fmt = (frame->format >= 0) ? (enum AVSampleFormat)frame->format : expected_fmt;
+    int f_sr = (frame->sample_rate > 0) ? frame->sample_rate : source_sr;
+
     if (!*used_swr &&
+        f_layout == in_layout &&
         frame->sample_rate == target_sr &&
         frame->channels == in_channels &&
         frame->format == (int)expected_fmt &&
@@ -534,26 +548,23 @@ static int emit_converted_native_rate(av_api_t *api, struct SwrContext **swr_p,
         }
     }
 
-    int64_t f_layout = frame->channel_layout ? (int64_t)frame->channel_layout
-                     : (frame->channels > 0 ? api->av_get_default_channel_layout(frame->channels) : in_layout);
-    if (f_layout == 0) f_layout = in_layout;
-    enum AVSampleFormat f_fmt = (frame->format >= 0) ? (enum AVSampleFormat)frame->format : expected_fmt;
-    int f_sr = (frame->sample_rate > 0) ? frame->sample_rate : target_sr;
-    if (ensure_swr(api, swr_p, out_layout, target_sr, f_layout, f_fmt, f_sr) != 0) {
+    /* A decoder may change the frame's rate, format or layout midstream.
+     * Finish the delayed PCM in the fixed output format before replacing swr. */
+    if (*swr_p && (input->layout != f_layout || input->fmt != f_fmt || input->rate != f_sr)) {
+        for (;;) {
+            int got = emit_converted(api, *swr_p, NULL, 0, out_channels, out_buf, out_cap, sink);
+            if (got < 0) return -1;
+            if (got == 0) break;
+        }
+        api->swr_free(swr_p);
+    }
+    if (ensure_swr(api, swr_p, input, out_layout, target_sr, f_layout, f_fmt, f_sr) != 0) {
         sink_set_err(sink, "enginex-avdec: swr_init failed");
         return -1;
     }
     *used_swr = 1;
-    int need = n + 256;
-    if (need < 16384) need = 16384;
-    if (realloc_out_floats(out_buf, out_cap, need, out_channels) != 0) return -1;
-    uint8_t *dst[1] = {(uint8_t *)(*out_buf)};
-    int got = api->swr_convert(*swr_p, dst, need, (const uint8_t **)frame->extended_data, n);
-    if (got < 0) return -1;
-    if (got > 0 && sink_write_pcm(sink, *out_buf, sizeof(float) * (size_t)out_channels * (size_t)got) != 0) {
-        return -1;
-    }
-    return got;
+    return emit_converted(api, *swr_p, (const uint8_t **)frame->extended_data, n,
+                          out_channels, out_buf, out_cap, sink);
 }
 
 /* Advisory output-frame count, not a decode limit. Use double arithmetic
@@ -894,15 +905,9 @@ static int decode_audio_request(av_api_t *api, const char *path, int req_target_
     sink->dup_mono = (!sink->worker_mode && !framed_mode && stereo_mode && ctx->channels == 1) ? 1 : 0;
 
     struct SwrContext *swr = NULL;
-    int used_swr = (target_sr != ctx->sample_rate);
-    if (used_swr) {
-        if (ensure_swr(api, &swr, out_layout, target_sr, in_layout, ctx->sample_fmt, ctx->sample_rate) != 0) {
-            sink_set_err(sink, "enginex-avdec: swr_init failed");
-            api->avcodec_free_context(&ctx);
-            api->avformat_close_input(&fmt);
-            return sink_finish_err(sink);
-        }
-    }
+    swr_input_t swr_input = {0};
+    int used_swr = 0;
+    const int source_sr = ctx->sample_rate;
 
     if (framed_mode) {
         uint8_t hdr[40];
@@ -937,9 +942,9 @@ static int decode_audio_request(av_api_t *api, const char *path, int req_target_
                 if (sret >= 0 || sret == AVERROR(EAGAIN)) {
                     while (api->avcodec_receive_frame(ctx, frame) >= 0) {
                         drained = 1;
-                        int emitted = !used_swr
-                            ? emit_converted_native_rate(api, &swr, out_layout, frame, expected_fmt, in_channels, in_layout, target_sr, out_channels, out_buf, out_cap, &used_swr, sink)
-                            : emit_converted(api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, out_buf, out_cap, sink);
+                        int emitted = emit_converted_native_rate(api, &swr, &swr_input, out_layout, frame,
+                            expected_fmt, in_channels, in_layout, source_sr, target_sr, out_channels,
+                            out_buf, out_cap, &used_swr, sink);
                         api->av_frame_unref(frame);
                         if (emitted < 0) {
                             rc = 1;
@@ -970,9 +975,9 @@ static int decode_audio_request(av_api_t *api, const char *path, int req_target_
     if (rc == 0) {
         api->avcodec_send_packet(ctx, NULL);
         while (api->avcodec_receive_frame(ctx, frame) >= 0) {
-            int emitted = !used_swr
-                ? emit_converted_native_rate(api, &swr, out_layout, frame, expected_fmt, in_channels, in_layout, target_sr, out_channels, out_buf, out_cap, &used_swr, sink)
-                : emit_converted(api, swr, (const uint8_t **)frame->extended_data, frame->nb_samples, out_channels, out_buf, out_cap, sink);
+            int emitted = emit_converted_native_rate(api, &swr, &swr_input, out_layout, frame,
+                expected_fmt, in_channels, in_layout, source_sr, target_sr, out_channels,
+                out_buf, out_cap, &used_swr, sink);
             api->av_frame_unref(frame);
             if (emitted < 0) {
                 rc = 1;
@@ -1143,7 +1148,8 @@ int main(int argc, char **argv) {
         target_sr = 0;
         if (parse_nonneg_i64(argv[3], &slice_start) != 0 ||
             parse_nonneg_i64(argv[4], &slice_count) != 0 ||
-            slice_count <= 0 || slice_count > (1LL << 22)) {
+            slice_count <= 0 || slice_count > (1LL << 22) ||
+            slice_start > INT64_MAX - slice_count) {
             fprintf(stderr, "enginex-avdec: invalid slice range %s %s\n", argv[3], argv[4]);
             return 2;
         }

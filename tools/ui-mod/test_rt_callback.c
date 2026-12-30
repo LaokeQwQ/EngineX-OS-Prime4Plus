@@ -110,6 +110,12 @@ enum { MAX_FRAMES = 1024, WAVE = 1024 };
 static float wave[WAVE], buffers[8][MAX_FRAMES];
 static float *out[8], *pair[2] = {buffers[0], buffers[1]};
 static unsigned char sender_self[128], owner[0x400], handler[64], event[64];
+static uintptr_t rt_dual_filter[400 / sizeof(uintptr_t)];
+
+static void rt_filter_target(void *smoother, float target) {
+    unsigned char *df = (unsigned char *)smoother - filter_endstop_layout.out_smoother;
+    memcpy(df + filter_endstop_layout.out_target, &target, sizeof target);
+}
 static unsigned long long clock_ns = 1;
 static unsigned phase;
 /* The qemu-arm CI lane checks the same paths and forbidden calls. Its guest
@@ -345,6 +351,8 @@ static void rt_mixer_inputs(int frames) {
     MI_SET(mi.want, k >= 2u && k < 7u);
     MI_SET(mi.sound, k != 1u && k != 6u);
     MI_SET(mi.anew, k == 4u);
+    MI_SET(mi.still, k == 0u || k == 7u); /* and 3/4 counted for the journal (#506), */
+    if (k == 7u) { MI_SET(mi.armed, 0); } /* heard while nothing is asked of the hardware */
     if (at == 1u || k == 0u) { mi.rise = MI_LOW; MI_SET(mi.rising, 1); } /* and on the slow way up after it */
     assert(snd_pcm_readi(&rt_mi_in, rt_mi_take, (unsigned long)frames) == frames);
     for (long done = 0; done < frames;) {
@@ -352,6 +360,7 @@ static void rt_mixer_inputs(int frames) {
         assert(n > 0);
         done += n;
     }
+    MI_SET(mi.armed, 1);
 }
 
 static void test_dvs_pair_gate(const char *product_path) {
@@ -529,9 +538,11 @@ static struct sc_am_feed rt_am_feed;
 static void rt_live_deck(int frames) {
     static unsigned blocks;
     static double at;
-    if (blocks % 40 == 0) /* #578: Auto Mix fades every deck in and out all the time */
-        for (unsigned d = 0; d < SC_AM_DECKS; d++)
+    if (blocks % 40 == 0) /* #578: Auto Mix fades every deck in and out all the time, every other time by its EQ */
+        for (unsigned d = 0; d < SC_AM_DECKS; d++) {
             rt_am_feed.want[d] = (struct sc_am_want){.seq = 2, .serial = blocks / 40 + 1, .kind = 1 + (blocks / 40 + d) % 3, .ms = 150, .keep_ms = 60, .apart = d % 2, .posted_ns = UINT64_MAX};
+            rt_am_feed.eq[d] = (struct sc_am_eq_want){.serial = blocks / 40 + 1, .rate = (blocks / 40) & 1 ? 44100 : 0, .swap = (uint32_t)at + 4000};
+        }
     if (blocks++ & 1 || frames == MAX_FRAMES) {
 #if defined(__aarch64__)
         assert(hook_ls_stem_read(ls_rt_sas, pair, 2u, 0, (uint32_t)frames) == 1);
@@ -715,7 +726,7 @@ static void rt_song_decks(int frames) {
 static float rt_kl_block[2][2 * 1200], rt_kl_song[2][3000];
 static struct rt_reader { _Alignas(16) char is[512], sound[256]; const uintptr_t *source; } rt_readers[5];
 static uintptr_t rt_kl_source[6];
-static struct rt_stretcher { const void *vtable, *inner; int64_t in; struct { const void *vtable; int channels; const void *core; } within; struct { const void *vtable; double at; } core; } rt_stretchers[5];
+static struct rt_stretcher { const void *vtable, *inner; int64_t in; struct { const void *vtable; int channels; const void *core; } within; struct { const void *vtable; double at; } core; int length; } rt_stretchers[5];
 static uintptr_t rt_kl_table[17];
 static unsigned rt_keylock_blocks;
 static int rt_kl_start(void *self) { ((struct rt_stretcher *)self)->core.at = 0; return 0; }
@@ -739,7 +750,13 @@ static void rt_kl_begin(void *reader) {
     *(double *)(r->sound + SOUND_LABEL) = RT_READER(r, READER_START, double) * RT_READER(r, READER_STRETCH, double);
     *(int *)(r->sound + SOUND_COUNT) = given;
 }
-static int rt_kl_stretch(float stretch, void *self, float *pitch, int sync) { (void)stretch, (void)self, (void)pitch, (void)sync; return 0; }
+static int rt_kl_stretch(float stretch, void *self, float *pitch, int sync) { /* the library's own length of the next block, rounded down as it does it */
+    (void)sync;
+    ((struct rt_stretcher *)self)->length = (int)(512 * (double)stretch * (double)*pitch);
+    return 0;
+}
+static int rt_kl_need(void *self) { (void)self; return 512; }
+static unsigned rt_kl_shorter, rt_kl_longer, rt_kl_turned; /* blocks of each of the two lengths, and those the hook read as a turn (keylock_turns.h) */
 static int64_t rt_kl_place(void *self) { return ((struct rt_stretcher *)self)->in; }
 static void rt_kl_gone(void *self) { (void)self; }
 static int rt_kl_curve(float step, void *core, float *const *in, int n, float *const *out) {
@@ -778,7 +795,7 @@ static void rt_keylock_init(void) {
     keylock_start = rt_kl_start, keylock_front = rt_kl_front, keylock_stretch = rt_kl_stretch, keylock_place = rt_kl_place, keylock_gone = rt_kl_gone;
     keylock_curve[0] = keylock_curve[1] = rt_kl_curve;
     keylock_cores[0] = (uintptr_t)rt_kl_table;
-    keylock_first = rt_kl_first, keylock_give = rt_kl_give, keylock_begin = rt_kl_begin;
+    keylock_first = rt_kl_first, keylock_give = rt_kl_give, keylock_begin = rt_kl_begin, keylock_need = rt_kl_need;
     rt_kl_source[5] = (uintptr_t)rt_kl_rate;
     for (unsigned c = 0; c < 2; c++) for (int i = 0; i < 3000; i++) rt_kl_song[c][i] = 0.25f;
     for (unsigned d = 0; d < 5; d++) {
@@ -800,28 +817,34 @@ static void rt_keylock_init(void) {
 static void rt_keylock_decks(int frames) {
     const unsigned now = rt_keylock_blocks++;
     const int was = song_on;
-    float pitch = 1.0f, *const out[2] = {rt_kl_block[0], rt_kl_block[1]};
+    float *const out[2] = {rt_kl_block[0], rt_kl_block[1]};
     song_on = now % 97 < 80;
     for (unsigned d = 0; d < 5; d++) {
         struct rt_stretcher *t = &rt_stretchers[d];
         const float stretch = 1.0f / (0.92f + 0.05f * (float)d + 0.0001f * (float)(now / 8 % 100));
-        const int whole = (int)(stretch * 512);
-        for (unsigned c = 0; c < 2; c++) for (int i = 0; i < whole; i++) rt_kl_block[c][i] = 0.25f;
+        float pitch = d == 3 && now % 64 < 16 ? 1.059463f : 1.0f; /* a shifted key now and then */
         if (d == 4 && now % 40 == 39) hook_keylock_gone(t);
         if (now % (300 + d) == 0 || (d == 4 && now % 40 == 0)) {
             RT_READER(&rt_readers[d], READER_STRETCH, double) = RT_READER(&rt_readers[d], READER_STRETCH + 8, double) = (double)stretch;
             RT_READER(&rt_readers[d], READER_START, double) = 777.7 * now - 2;
             hook_keylock_begin(&rt_readers[d]);
-            for (unsigned c = 0; c < 2; c++) for (int i = 0; i < whole; i++) rt_kl_block[c][i] = 0.25f;
         }
-        assert(hook_keylock_place(t) <= t->in);
+        const struct sc_curve *had = keylock_of(&t->core);
+        assert(hook_keylock_place(t) <= t->in + (had && had->turns.length ? 16 : 0)); /* with turns the place is reckoned by each block's own length */
         hook_keylock_stretch(stretch, t, &pitch, 1);
         RT_READER(&rt_readers[d], READER_STRETCH, double) = (double)stretch;
+        assert(hook_keylock_need(t) == 512); /* the block that comes takes its turn here */
         hook_keylock_give(t, NULL, 512);
-        const float step = (d == 3 && now % 64 < 16 ? 1.059463f : 1.0f) * (float)whole / (stretch * 512);
+        const int whole = t->length, shortest = (int)(512 * (double)stretch * (double)pitch);
+        if (whole == shortest) rt_kl_shorter++;
+        if (whole == shortest + 1) rt_kl_longer++;
+        for (unsigned c = 0; c < 2; c++) for (int i = 0; i < whole; i++) rt_kl_block[c][i] = 0.25f;
+        const float step = (float)((double)whole / (512 * (double)stretch));
         const int given = hook_keylock_curve_efficient(step, &t->core, out, whole, out);
-        assert(given > 0 && given < 600);
+        assert(whole >= shortest && whole <= shortest + 1 && given > 0 && given < 600);
         for (int i = 0; i < given; i++) assert(rt_kl_block[0][i] > -0.1f && rt_kl_block[0][i] < 0.4f);
+        const struct sc_curve *k = keylock_of(&t->core);
+        if (k && k->turns.length == whole && k->known) rt_kl_turned++;
         t->in += 512;
     }
     rt_keylock_tempo(frames, now);
@@ -875,11 +898,19 @@ static void rt_sends_init(void) {
 }
 #endif
 
+static void rt_stock_delay_gains(void *delay) {
+    float wet = 0.7f;
+    memcpy((char *)delay + hold_echo_layout.wet, &wet, sizeof wet);
+}
+
 static void audio_block(int channels, int frames) {
     rt_mods_reader();
     rt_copy_bytes = 0;
     rt_copy_max = 0;
+    djdelay_mix_gains_orig = rt_stock_delay_gains;
+    uint32_t delay[200] = {0};
     in_audio = 1;
+    hook_djdelay_mix_gains(delay);
     rt_mic_block(frames);
 #if defined(__aarch64__)
     rt_mic_echo_block(frames);
@@ -909,6 +940,12 @@ static void audio_block(int channels, int frames) {
     rt_sfx_block(frames);
 #endif
     hook_fx_common_chain(owner, pair, pair, (uint32_t)frames);
+    unsigned char *df = (unsigned char *)rt_dual_filter;
+    const float mute = 0.0f;
+    memcpy(df + filter_endstop_layout.out_target, &mute, sizeof mute);
+    df[filter_endstop_layout.bypass] = df[filter_endstop_layout.wet_settled] = 1;
+    hook_fx_common_chain(df, pair, pair, (uint32_t)frames);
+    assert(df[filter_endstop_layout.bypass] && sc_filter_endstop_float(df, filter_endstop_layout.out_target) == 1.0f);
     hook_fx_turn_off(handler, event); hook_fx_turn_on(handler, event); hook_fx_switch(handler, event);
     hook_fx_change(handler, event); hook_fx_enable(handler, event);
     dsp_fx_mapped = 1; /* BH-O55-6: an event that names its chains, then one of them renders */
@@ -1042,6 +1079,8 @@ int main(int argc, char **argv) {
     for (int ch = 0; ch < 8; ch++) out[ch] = buffers[ch];
     for (int slot = 0; slot < DSP_HOOK_COUNT; slot++) dsp_originals[slot] = (void *)fake_event;
     dsp_originals[DSP_AUTOGATE] = dsp_originals[DSP_COMMON] = dsp_originals[DSP_DUB_ECHO] = (void *)fake_process;
+    rt_dual_filter[0] = filter_endstop_vtable = (uintptr_t)rt_dual_filter;
+    filter_endstop_set_target = rt_filter_target;
     dsp_originals[DSP_WASH] = dsp_originals[DSP_FLANGER] = (void *)fake_process;
     dsp_originals[DSP_MASTER] = (void *)fake_master;
     fx_channel_init();
@@ -1390,6 +1429,8 @@ int main(int argc, char **argv) {
     alsa_pcm_forget_capture(&rt_capture_handle);
     unlink(product_path);
     assert(rt_kl_named > 100 && rt_kl_looked > 1000 && !rt_kl_missed); /* the speed that stands is the one the reader has */
+    fprintf(stderr, "rt-callback key lock turns: %u shorter blocks, %u longer, %u read as a turn\n", rt_kl_shorter, rt_kl_longer, rt_kl_turned);
+    if (!trip) assert(rt_kl_shorter > 1000 && rt_kl_longer > 1000 && rt_kl_turned > 1000); /* both lengths came, in the hook */
     if (!trip) assert(rt_keys_held >= 4u * SIZES && rt_keys_held <= 4u * SIZES * PASSES && rt_keys_told > 100u * rt_keys_held); /* once each time, and told in every block */
     fprintf(stderr, "rt-callback second positions: told the speed %u times, anything else %u times\n", rt_slip_speeds, rt_slip_others);
     if (!trip) assert(rt_slip_speeds > 100000 / 64 && rt_slip_others >= 4 && rt_slip_others < 2 * rt_slip_speeds); /* the four decks' second positions go with their records, two of which come and go */

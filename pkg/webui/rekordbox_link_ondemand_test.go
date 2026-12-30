@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -752,6 +753,72 @@ func TestRekordboxLinkOnDemandOlderAndNonEngineXPeerNegativeCache(t *testing.T) 
 	}
 }
 
+// Two linked SC5000 with r10: 3 of 8 rows of a rekordbox stick in the other player did not come, and Engine analysed those songs itself for 11 to 60 s, without
+// their hot cues. The five others had come within 400 ms. A player that is heard was given up on after two thirds of 750 ms, for its address was a noted one
+// and the rest was kept for looking for it elsewhere. A slow stick gets the whole time now, and as much as one in this player.
+func TestRekordboxLinkOnDemandWaitsForASlowStickOfAPlayerThatIsHeard(t *testing.T) {
+	mediaRoot, _, libUUID, tr, importKey := setupLinkOnDemandStick(t, "SLOW", 1)
+	const ownerUUID = "f1f10009-1111-2222-3333-444455556666"
+	const budget = 3 * time.Second
+	owner := New(Config{StateDir: t.TempDir(), MediaRoot: mediaRoot, RBStageRoot: t.TempDir(), LinkUUID: ownerUUID}, nil)
+	defer owner.Close()
+	owner.rbLinkAnswerBudget = 4 * budget
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			time.Sleep(budget * 5 / 6) // the stick
+		}
+		owner.ServeHTTP(w, r)
+	}))
+	defer slow.Close()
+	u, _ := url.Parse(slow.URL)
+	host, port, _ := net.SplitHostPort(u.Host)
+
+	b := New(Config{StateDir: t.TempDir(), MediaRoot: t.TempDir()}, nil)
+	defer b.Close()
+	b.rbLinkAnswerBudget = budget
+	b.rbLinkPeerCandidates = func(context.Context) []string { return nil }
+	b.rbLinkARPCandidates = func(context.Context) []string { return nil }
+	b.setCachedLinkPeer(ownerUUID, host, time.Now()) // from the load before
+	b.shadow.mu.Lock()
+	b.shadow.peerPort, _ = strconv.Atoi(port)
+	b.shadow.peerDecks[1] = peerDeck{deckState: deckState{Deck: 1, Link: ownerUUID}, ip: host, at: time.Now()}
+	b.shadow.mu.Unlock()
+
+	body, _ := json.Marshal(rbOnDemandRequest{DB: "net://" + ownerUUID + "/SLOW/Engine Library/Database2/m.db", UUID: libUUID, Path: "../" + tr.Rel, ID: tr.EngineID, ImportKey: importKey})
+	req := httptest.NewRequest(http.MethodPost, RekordboxOnDemandRoute, bytes.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:6100"
+	rec := httptest.NewRecorder()
+	began := time.Now()
+	b.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a slow stick of a player that is heard: (%d, %q) after %v, want its row", rec.Code, rec.Header().Get("X-RB-Status"), time.Since(began))
+	}
+	assertValidOnDemandResponse(t, rec.Header(), rec.Body.Bytes(), tr)
+}
+
+// The hook waits a little longer for a row than stream-sync does for the other player, and both as long as for a stick in this player.
+func TestRekordboxLinkRowBudgetFitsTheHook(t *testing.T) {
+	src, err := os.ReadFile("../../tools/ui-mod/rekordbox_stage.h")
+	if err != nil {
+		t.Skip(err)
+	}
+	ms := func(name string) time.Duration {
+		m := regexp.MustCompile(`(?m)^#define ` + name + ` (\d+)`).FindSubmatch(src)
+		if m == nil {
+			t.Fatalf("%s is not in rekordbox_stage.h", name)
+		}
+		n, _ := strconv.Atoi(string(m[1]))
+		return time.Duration(n) * time.Millisecond
+	}
+	link, local := ms("SC_RBS_LINK_TIMEOUT_DEFAULT_MS"), ms("SC_RBS_ONDEMAND_TIMEOUT_DEFAULT_MS")
+	if link != local {
+		t.Errorf("the hook waits %v for a row over Engine Link and %v for one from its own stick", link, local)
+	}
+	if rbLinkRowBudgetDefault >= link || rbLinkRowBudgetDefault < link-200*time.Millisecond {
+		t.Errorf("stream-sync waits %v for the other player, the hook %v for the answer", rbLinkRowBudgetDefault, link)
+	}
+}
+
 // Fails on 91c54855: a refused, timed-out, or reassigned cached owner address returned
 // 404 peer_unsupported / 504 without clearing the stale cache and rediscovering the moved owner.
 func TestRekordboxLinkOnDemandCachedOwnerMovedRefusedAndTimeout(t *testing.T) {
@@ -953,7 +1020,7 @@ func TestRekordboxLinkOnDemandDiscoveryRequiresOwnerHeaders(t *testing.T) {
 }
 
 // Fails on 91c54855: owner LAN endpoints did not set a socket read deadline on request body
-// decoding, so a stalled body blocked past the 750 ms server budget.
+// decoding, so a stalled body blocked past the server budget.
 func TestRekordboxLinkOnDemandServerBodyReadDeadline(t *testing.T) {
 	mediaRoot, _, _, _, _ := setupLinkOnDemandStick(t, "BODYDL", 1)
 	srvA := New(Config{StateDir: t.TempDir(), MediaRoot: mediaRoot, RBStageRoot: t.TempDir(), LinkUUID: "f3f30001-1111-2222-3333-444455556666"}, nil)
@@ -1131,6 +1198,44 @@ func TestRekordboxLinkOnDemandAnswerBudgetTimeoutAndNoRedirect(t *testing.T) {
 	if rec2.Code == http.StatusOK || redirTargetHits.Load() != 0 {
 		t.Fatalf("redirect followed: code=%d targetHits=%d", rec2.Code, redirTargetHits.Load())
 	}
+}
+
+func TestDiscoverEngineLinkTCPPeersSkipsFDScanWhenNoCandidates(t *testing.T) {
+	previous := engineSocketInodesFn
+	t.Cleanup(func() { engineSocketInodesFn = previous })
+	var fdScans int
+	engineSocketInodesFn = func(context.Context) map[string]bool {
+		fdScans++
+		return map[string]bool{"42424": true}
+	}
+	ctx := context.Background()
+	s := &Server{}
+	t.Run("no eligible LAN sockets", func(t *testing.T) {
+		s.rbLinkProcReadFile = func(path string) ([]byte, error) {
+			if path != "/proc/net/tcp" {
+				return nil, nil
+			}
+			return []byte("0: 0100007F:6000 0100007F:6001 01 0 0 0 0 0 42424\n" + // loopback
+				"1: 1201EF0A:6000 1301EF0A:6001 0A 0 0 0 0 0 42424\n" + // not established
+				"2: 1201EF0A:1F90 1301EF0A:6001 01 0 0 0 0 0 42424\n"), nil // stream-sync
+		}
+		if got := s.discoverEngineLinkTCPPeers(ctx); len(got) != 0 || fdScans != 0 {
+			t.Fatalf("with no eligible LAN sockets: peers=%v, FD scans=%d; want none", got, fdScans)
+		}
+	})
+	t.Run("eligible LAN sockets still require ownership", func(t *testing.T) {
+		fdScans = 0
+		s.rbLinkProcReadFile = func(path string) ([]byte, error) {
+			if path != "/proc/net/tcp" {
+				return nil, nil
+			}
+			return []byte("0: 1201EF0A:6000 1301EF0A:6001 01 0 0 0 0 0 42424\n" +
+				"1: 1201EF0A:6000 1401EF0A:6002 01 0 0 0 0 0 99999\n"), nil
+		}
+		if got := s.discoverEngineLinkTCPPeers(ctx); len(got) != 1 || got[0] != "10.239.1.19" || fdScans != 1 {
+			t.Fatalf("with eligible LAN sockets: peers=%v, FD scans=%d; want [10.239.1.19] and one scan", got, fdScans)
+		}
+	})
 }
 
 // Fails on c76b2ede: /proc discovery had no ctx deadline check, and owner LAN handler had no server-side deadline.

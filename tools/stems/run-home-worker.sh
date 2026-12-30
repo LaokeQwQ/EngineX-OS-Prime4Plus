@@ -38,6 +38,7 @@ drive_part=
 drive_playlists=
 drive_join=
 drive_list=
+drive_only=0
 given=$#
 
 engine=${ENGINEX_STEMS_ENGINE:-${STEMS_DEMUCS_ENGINE:-auto}}
@@ -54,6 +55,7 @@ while [ "$#" -gt 0 ]; do
       shift ;;
     --better) drive_better=1 ;;
     --list) drive_list=1 ;;
+    --drive-only) drive_only=1 ;;
     --backend) [ "$#" -gt 0 ] || { echo "missing value for --backend" >&2; exit 2; }; backend=$1; shift ;;
     --backend=*) backend=${arg#*=} ;;
     --engine-stems-bin|--official-bin) [ "$#" -gt 0 ] || { echo "missing value for $arg" >&2; exit 2; }; engine_stems_bin=$1; shift ;;
@@ -71,10 +73,13 @@ while [ "$#" -gt 0 ]; do
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
-if [ -z "$drive" ] && [ -t 0 ] && [ -t 2 ] && { [ "$given" = 0 ] || { [ "$given" = 1 ] && [ "$switch_mode" = 1 ]; }; }; then
+if [ -z "$drive" ] && { [ "$drive_only" = 1 ] || { [ -t 0 ] && [ -t 2 ] && { [ "$given" = 0 ] || { [ "$given" = 1 ] && [ "$switch_mode" = 1 ]; }; }; }; }; then
+  offer_args=--offer
+  [ "$drive_only" = 1 ] && offer_args="--offer --drive-only"
   # #576: somebody sits here. A drive with an Engine library is plugged in: its Stems now, or the decks as always? A line each: --drive, its path,
   # --better, --playlists and their numbers. Nothing without such a drive, or when nobody answers.
-  asked=$(python3 "$here/drive_stems.py" --offer) || { [ "$?" != 130 ] || exit 130; asked=; } # 130: Ctrl+C, that is the end of all of it
+  # shellcheck disable=SC2086
+  asked=$(python3 "$here/drive_stems.py" $offer_args) || { [ "$?" != 130 ] || exit 130; asked=; } # 130: Ctrl+C, that is the end of all of it
   case $asked in
     --drive*)
       drive=$(printf '%s\n' "$asked" | sed -n 2p)
@@ -82,6 +87,9 @@ if [ -z "$drive" ] && [ -t 0 ] && [ -t 2 ] && { [ "$given" = 0 ] || { [ "$given"
       [ -z "$(printf '%s\n' "$asked" | sed -n '3,$ {/^--better$/p;}')" ] || drive_better=1
       switch_mode=0 ;;
   esac
+fi
+if [ "$drive_only" = 1 ] && [ -z "$drive" ]; then
+  exit 0
 fi
 if [ -n "$drive" ]; then
   case ${backend:-demucs} in
@@ -212,7 +220,8 @@ other_python() { # $1: what has to be in it besides the basics
   echo "EngineX OS: what the helper needs could not be installed; the lines above say why. If they speak of a version or of building something, install Python 3.13 (on an Intel Mac 3.12) from https://www.python.org beside the Python you have, and start this again." >&2
   return 1
 }
-add_basics || other_python || exit 1
+# What there is to do on a drive is read with Python alone: nothing is fetched for that.
+[ -n "$drive_list" ] || add_basics || other_python || exit 1
 if [ "$backend" = engine ]; then
   if [ -n "$engine_stems_pkg" ]; then
     echo "EngineX OS: extracting official Engine Stems processor into $home_dir/official ..." >&2
@@ -278,7 +287,7 @@ prepare_high() {
   fi
 }
 prepared=
-if [ "$backend" != hpss ] && [ "$backend" != engine ]; then
+if [ -z "$drive_list$drive_join" ] && [ "$backend" != hpss ] && [ "$backend" != engine ]; then
   if [ "$is_apple_silicon" = 1 ] && [ "$engine" != torch ] && prepare_mlx; then
     # Leave auto as auto: a later MLX init failure may use installed Torch.
     prepared=mlx

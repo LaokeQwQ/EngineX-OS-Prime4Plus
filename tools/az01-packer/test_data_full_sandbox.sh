@@ -46,7 +46,7 @@ if [ "${1:-}" != --inner ]; then
     image=$(realpath "$1")
     export W=$(realpath -m "$2")
     [ ! -e "$W" ] || { echo 'Use a new work directory' >&2; exit 2; }
-    case $(basename "$image") in *-JP07-Update.img) export PRODUCT=JP07 ;; *) echo 'a JP07 image please' >&2; exit 2 ;; esac
+    case $(basename "$image") in *-JP07-Update.img|*-JP07-r??-Update.img) export PRODUCT=JP07 ;; *) echo 'a JP07 image please' >&2; exit 2 ;; esac
     mkdir -p "$W"
     python3 -I "$REPO/tools/az01-packer/az01_packer.py" unpack "$image" --output "$W/image" > "$W/unpack.json"
     ssh-keygen -q -t ed25519 -N '' -f "$W/id" -C data-full-test
@@ -488,7 +488,9 @@ prolink_disabled_clean() {
 in_root $(unit_exec stream-sync.service) > "$C/stream-sync.log" 2>&1 & ss_pid=$! pids+=("$ss_pid")
 in_root ENGINEX_BOOT_POLL_INTERVAL=1 /etc/enginex/engine-ui-guard watch > "$C/guardian.log" 2>&1 & guard=$! pids+=($!)
 if wait_for 25 curl -sf -o /dev/null http://127.0.0.1:8080/boot-status; then up web-console up; else up web-console DOWN "$(tail -1 "$C/stream-sync.log" | cut -c1-120)"; fi
-if wait_for 10 deemixd_healthy; then up embedded-deemixd up; else up embedded-deemixd DOWN "$(tail -1 "$C/stream-sync.log" | cut -c1-120)"; fi
+# The Deezer helper lives inside stream-sync and starts with the first download, not with the unit: at the start its port is closed.
+if deemixd_healthy; then up embedded-deemixd DOWN 'runs although nothing was downloaded'; elif kill -0 "$ss_pid" 2>/dev/null; then up embedded-deemixd up 'starts at first use'
+else up embedded-deemixd DOWN "$(tail -1 "$C/stream-sync.log" | cut -c1-120)"; fi
 sleep 1
 if kill -0 "$ss_pid" 2>/dev/null && ! udp_prolink_open; then up prolink-gated up; else up prolink-gated DOWN "udp 50000-50002 open while prolink_share=0 or stream-sync exited"; fi
 if [ "$SCEN" = normal ]; then
@@ -535,7 +537,7 @@ sync
 }
 # --- what must hold after the boot order: every scenario starts everything, with or without room
 check "$SCEN: prepare ends with success" test "$RC_prepare" = 0
-check "$SCEN: our target, our SSH unit and its key login, the web console, embedded deemixd, feature-gated Pro DJ Link and the boot watch are up" \
+check "$SCEN: our target, our SSH unit and its key login, the web console, feature-gated Pro DJ Link and the boot watch are up, the Deezer helper waits for its first use" \
     awk -F '\t' -v s="$SCEN" '$1 == s && $3 == "DOWN" { bad = 1 } END { exit bad }' "$W/up.tsv"
 lines=$(grep -c '^enginex-prepare: internal storage is full' "$C/prepare.log" || :)
 case $SCEN in

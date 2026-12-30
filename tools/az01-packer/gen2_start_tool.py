@@ -20,12 +20,12 @@ def cmd_activate(a):
     spec = importlib.util.spec_from_file_location("bdb", repo / "tools/az01-packer/build-data-bundle.py")
     bdb = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bdb)
-    ntp = (repo / "rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf").read_text()
-    text = (bdb.BOOT_ACTIVATE.replace("@SWAP_UNDO@", bdb.SWAP_UNDO).replace("@MIGRATE_IF_DEFAULT@", bdb.MIGRATE_IF_DEFAULT)
-            .replace("@SETTINGS_SCHEMA@", bdb.SETTINGS_SCHEMA).replace("@TIMESYNCD_DROPIN@", ntp))
-    left = re.findall(r"@[A-Z_]{4,}@", text)
-    if left:
-        sys.exit(f"boot-activate.sh of {repo} has places this tool does not fill: {left}")
+    if hasattr(bdb, "boot_activate"):
+        text = bdb.boot_activate()
+    else:  # an older checkout, to measure against
+        ntp = (repo / "rootfs-overlay/etc/systemd/timesyncd.conf.d/10-enginex-ntp.conf").read_text()
+        text = (bdb.BOOT_ACTIVATE.replace("@SWAP_UNDO@", bdb.SWAP_UNDO).replace("@MIGRATE_IF_DEFAULT@", bdb.MIGRATE_IF_DEFAULT)
+                .replace("@SETTINGS_SCHEMA@", bdb.SETTINGS_SCHEMA).replace("@TIMESYNCD_DROPIN@", ntp))
     sys.stdout.write(text)
 
 

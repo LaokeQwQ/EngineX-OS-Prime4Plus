@@ -111,6 +111,16 @@ class LauncherDrive(unittest.TestCase):
             self.assertEqual((rc, self.got()), (0, None), out)
         self.assertFalse((self.home / 'asked').exists(), 'nobody is asked')
 
+    def test_drive_only_never_starts_the_network_worker(self):
+        self.program(self.bin / 'enginex-stemsd', 'touch "%s/service"' % self.home)
+        self.env['ENGINEX_STEMSD'] = str(self.bin / 'enginex-stemsd')
+        self.program(self.home / 'first' / 'python3', 'echo "$*" >> "%s/asked"\necho "Every song on STICK already has Stems." >&2\n' % self.home)
+        rc, out = self.run_it('--drive-only', keys='\n')
+        self.assertEqual((rc, self.got(), (self.home / 'service').exists()), (0, None, False), out)
+        self.assertIn('already has Stems', out)
+        self.assertNotIn('Choose Stems mode', out)
+        self.assertIn('--offer --drive-only', (self.home / 'asked').read_text())
+
 
 if __name__ == '__main__':
     unittest.main()

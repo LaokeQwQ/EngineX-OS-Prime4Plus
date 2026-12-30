@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 const (
@@ -885,9 +887,9 @@ func (b *BPMStore) viaDeezer(ctx context.Context, t Track) BPMInfo {
 }
 
 var (
-	bpmEdition = regexp.MustCompile(`(?i)\(original( mix)?\)|\boriginal mix\b|\[original( mix)?\]`)
+	bpmEdition = lazyre.New(`(?i)\(original( mix)?\)|\boriginal mix\b|\[original( mix)?\]`)
 	// Everything after the song's own name: "(Club Mix)", "[Live]", ", av mix", " - Edit".
-	bpmSuffix = regexp.MustCompile(`\s*[(\[].*$|\s*,.*$|\s+-\s+.*$`)
+	bpmSuffix = lazyre.New(`\s*[(\[].*$|\s*,.*$|\s+-\s+.*$`)
 )
 
 func bpmWords(s string) string {

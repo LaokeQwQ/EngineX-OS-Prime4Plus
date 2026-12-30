@@ -92,7 +92,7 @@ static void test_space_table_impulses(void) {
             memset(zin, 0, sizeof zin);
             const float *ip[2] = {zin[0], zin[1]};
             float *op[2] = {zout[0], zout[1]};
-            cfx_process(p, ip, op, 1u); /* wakes the processor and designs the coefficients */
+            cfx_process(p, ip, op, rate / 500u + 1u); /* wakes the processor, designs the coefficients and lets the 2 ms pass in which it starts */
             CFX_T_CHECK(s->idle == 0u, "space %u Hz: the processor did not wake", rate);
             for (unsigned ch = 0; ch < 2u; ++ch)
                 for (unsigned i = 0; i < 8u; ++i) {
@@ -102,7 +102,7 @@ static void test_space_table_impulses(void) {
             s->a_hp = 0.0f;
             s->depth = 0.0f;
             memset(zin, 0, sizeof zin);
-            zin[0][0] = zin[1][0] = 1.0f; /* (stream position 1) both channels, so both sides carry the same unit pulse (the send gain is a common factor) */
+            zin[0][0] = zin[1][0] = 1.0f; /* (behind the first 2 ms) both channels, so both sides carry the same unit pulse (the send gain is a common factor) */
             cfx_process(p, ip, op, NIR);
             for (unsigned ch = 0; ch < 2u; ++ch) {
                 float *y = zout[ch];
@@ -139,8 +139,10 @@ static void test_space_table_impulses(void) {
 
 /* fingerprints of the renders in cfx_rs_testkit.h (rs_gold_cases order), measured on aarch64 and armhf (equal); CFX_PRINT_GOLDEN=1 prints new ones */
 static const unsigned long long golden[RS_GOLDEN_N] = {
-    0xf26821b711d52a79ull, 0x5f2b813bbbed0e65ull, 0xed06c694af07a804ull, 0xbb4b3e7ae5ad6597ull, 0x8a0625a65d84222full, 0x1920239e896b345full,
-    0xce07170fdea46655ull, 0xd0dfb87978522041ull, 0x7a21781a11b34452ull, 0xc026c6da87edc329ull, 0x12e0803de91af415ull, 0xa992e84f11841ae4ull, 0x64fd51f972ff0ff0ull, 0x94c3f87f708aad0dull, 0xf6630ea9a4f6c264ull};
+    0x6c49b9b8916c5d90ull, 0xdc6fb04fd1a85a60ull, 0x47f1398707366928ull, 0xd3c03de135a256b1ull, 0x69f0822655453a2bull, 0xef79d8eccb4c58d9ull,
+    0xe708469686d83f0eull, 0x844a1ca3fb1ce6e4ull, 0xc25e7cd403f0e509ull, 0x6c70ecaa55a12e7eull, 0xe45ca84586b36899ull, 0x6100bf190aa25421ull,
+    0x8dd34c700498b861ull, 0x6dd31b00e4f8c824ull, 0xe823c6ba55c6e9c5ull,
+};
 
 static uint32_t wk_idle(const struct cfx_processor *p) { return ((const struct cfx_space *)p)->idle; }
 static uint32_t wk_filled(const struct cfx_processor *p) { return ((const struct cfx_space *)p)->fill == CFX_RS_FILLED; }

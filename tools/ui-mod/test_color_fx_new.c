@@ -61,19 +61,27 @@ static float stock_g_slot(int i) { /* where the stand-in settles for the knob of
     memcpy(&v, &bits, sizeof v);
     return cfx_amount(v) == 0.0f ? 1.0f : stock_gain;
 }
+/* The main node of the real software comes back with what it held when it was not asked for a while: a short burst that dies away (measured on
+ * SC LIVE 4: 5.6 times the song's own step at Dub Echo's way back). Its spare node is a plain copy and has nothing to hold: there the same jump
+ * is clean. Only where a test sets stock_holds; the plain stand-in has no memory. cycle_no counts the audio cycles. */
+static int stock_holds;
+static unsigned cycle_no, stock_bursts, asked_in[8], burst_at[8];
 static void stock_process(void *node, int ins, float **in, int outs, float **out, int frames, void *a, void *b) {
     (void)a; (void)b;
     ++stock_calls;
     const long ni = (char *)node - nodes;
     const int k = slot_of(node);
     const float target = (ni & 1) ? 1.0f : stock_g_slot(k);
+    if (cycle_no - asked_in[ni] > 1u) { burst_at[ni] = 0; stock_bursts += stock_holds && !(ni & 1); }
+    asked_in[ni] = cycle_no;
     for (int i = 0; i < frames; ++i) {
         if (!(ni & 1) && k >= 0) {
             if (sg[k] < target) { sg[k] += 1.0f / 960.0f; if (sg[k] > target) sg[k] = target; }
             else if (sg[k] > target) { sg[k] -= 1.0f / 960.0f; if (sg[k] < target) sg[k] = target; }
         }
         const float g = (ni & 1) ? 1.0f : (k >= 0 ? sg[k] : 1.0f);
-        for (int ch = 0; ch < outs; ++ch) out[ch][i] = (ch < ins ? in[ch][i] : 0.0f) * g;
+        const float held = stock_holds && !(ni & 1) && burst_at[ni] < 1000u ? 0.3f * expf(-(float)burst_at[ni]++ / 60.0f) : 0.0f;
+        for (int ch = 0; ch < outs; ++ch) out[ch][i] = (ch < ins ? in[ch][i] : 0.0f) * g + held;
     }
 }
 #if defined(__aarch64__)
@@ -141,6 +149,7 @@ static float in_l[MAXB], in_r[MAXB], mid_l[MAXB], mid_r[MAXB], out_l[MAXB], out_
 static void fill7(float *a, float *b, int n) { for (int i = 0; i < n; ++i) a[i] = b[i] = 7.0f; }
 static void cycle_in(int k, int frames, int inplace) {
     float *in[2] = {in_l, in_r}, *mid[2] = {mid_l, mid_r}, *out[2] = {out_l, out_r};
+    ++cycle_no;
     if (inplace) {
         cfx_audio = cfx_bound_enabled; cfx_audio_copy_bytes = 0; cfx_audio_copy_over = 0; cfx_audio_copy_ra = NULL;
         hook_cfx_process(ctl[k].node, 2, in, 2, in, frames, NULL, NULL);
@@ -290,11 +299,11 @@ static uint32_t classic_run(int style, float knob_pos, unsigned rate) {
     return h;
 }
 /* Pinned from the base commit (armhf, -O2); aarch64 fuses multiply-adds, so there the comparison is against a run of the base
- * (see the header). Index: [style 1,2,3,4,5,7][knob 0.8, 0.2][rate 0, 44100]. */
+ * (see the header). Index: [style 1,2,3,4,5,7][knob 0.8, 0.2][rate 0, 44100]. Slip Roll (3) again when its first round came to be faded in over the track. */
 static const uint32_t classic_hash[6][2][2] __attribute__((unused)) = {
     {{0x084a36a2, 0x14f330eb}, {0x48e68946, 0x873f1152}},
     {{0xa1e5f901, 0xddf52d71}, {0x3258ea01, 0xe4b96be9}},
-    {{0x22c31b00, 0x9068e5f0}, {0x6927b645, 0xc06332a9}},
+    {{0xa40c145f, 0x60321e66}, {0x443c3bae, 0x2c7749ef}},
     {{0xe8528c50, 0x5c9be5da}, {0x7fd128c6, 0x8fac2bc5}},
     {{0x035b6ac3, 0x934cbf7b}, {0x54479e9a, 0x60ae760b}},
     {{0x7332156e, 0x6f3a41b5}, {0x529c36c2, 0x4f75c8c3}},
@@ -315,7 +324,7 @@ static void test_classic_unchanged(void) {
                 static const uint32_t classic_hash_a64[6][2][2] = {
                     {{0x084a36a2, 0x14f330eb}, {0x48e68946, 0x873f1152}},
                     {{0xa1e5f901, 0xddf52d71}, {0x3258ea01, 0xe4b96be9}},
-                    {{0x22c31b00, 0x9068e5f0}, {0x6927b645, 0xc06332a9}},
+                    {{0xa40c145f, 0x60321e66}, {0x443c3bae, 0x2c7749ef}},
                     {{0xe8528c50, 0x5c9be5da}, {0x7fd128c6, 0x8fac2bc5}},
                     {{0x035b6ac3, 0x934cbf7b}, {0x54479e9a, 0x60ae760b}},
                     {{0x7332156e, 0x6f3a41b5}, {0x529c36c2, 0x4f75c8c3}},
@@ -498,6 +507,48 @@ static void test_every_style(void) {
             assert(until_live(0, 60, NULL) >= 0);
         }
     }
+}
+
+/* ---- 5b. the knob jumps back to the middle: the official effect was not asked while the style played, and comes back with what it held then. It is
+ * transparent in the middle, but what it held must not be heard as a click: not at the first way back, not when the knob jumps to and fro at once, and
+ * not when the style hands the sound back at its end. */
+static void test_way_back_in_one_jump(void) {
+    static const unsigned waits[] = {40, 3, 2, 40, 1, 7, 5, 60, 9, 12, 25, 40}; /* blocks in the middle, off centre, in the middle, ... */
+    int failed = 0;
+    for (unsigned i = 0; i < CFX_EFFECT_COUNT; ++i)
+        for (int side = 0; side < 2; ++side) {
+            const float kv = side ? 0.93f : 0.07f;
+            world_reset();
+            claim(0);
+            publish(1, STY[i].style, CFX_SLOT_ALL, 0);
+            run(0, 40, NULL);
+            knob(0, kv);
+            assert(until_live(0, 200, NULL) >= 0);
+            run(0, 60, NULL);
+            struct meter steady = {{0, 0}, 0, 0, 0, 0, 0, 0};
+            run(0, 120, &steady);
+            stock_holds = 1;
+            const unsigned bursts = stock_bursts;
+            struct meter back = steady; /* the step from the last sample of steady play counts too */
+            back.maxstep = 0;
+            back.n = 0;
+            for (unsigned w = 0; w < sizeof waits / sizeof *waits; ++w) {
+                knob(0, w & 1 ? kv : 0.5f);
+                run(0, waits[w], &back);
+            }
+            knob(0, 0.5f);
+            assert(until_handed_back(0, 8000, &back) >= 0);
+            run(0, 20, &back);
+            stock_holds = 0;
+            assert(stock_bursts > bursts); /* it really was asked again after a rest, and really held something */
+            const float ref = steady.maxstep > dry_step() ? steady.maxstep : dry_step();
+            PR("  back in one jump: %-12s knob %.2f max step %.5f (reference %.5f), %u times\n", STY[i].name, kv, back.maxstep, ref, stock_bursts - bursts);
+            if (!(back.maxstep <= 1.5f * ref + 0.004f)) {
+                ++failed;
+                fprintf(stderr, "FAIL back in one jump %s knob %.2f: step %.5f (at sample %u) > 1.5 x steady %.5f + 0.004\n", STY[i].name, kv, back.maxstep, back.at, ref);
+            }
+        }
+    assert(!failed);
 }
 
 /* ---- 6. style changes: crossfade on the same side, hand-over across the fader, to a classic style and to off ---- */
@@ -1379,7 +1430,7 @@ int main(void) {
         static const struct { const char *name; void (*fn)(void); } one[] = {
             {"pending_and_retain", test_pending_and_retain}, {"unprepared_knob_is_dry", test_unprepared_knob_is_dry},
             {"held_stock_not_cut", test_held_stock_not_cut}, {"stalled_worker_returns_stock", test_stalled_worker_returns_stock},
-            {"classic_defer_stays_dry", test_classic_defer_stays_dry},
+            {"classic_defer_stays_dry", test_classic_defer_stays_dry}, {"way_back_in_one_jump", test_way_back_in_one_jump},
 #ifndef CFXN_NO_POLL_TIMEOUT
             {"poll_cadence", test_poll_cadence},
 #endif
@@ -1396,6 +1447,7 @@ int main(void) {
     test_sizes_and_map();
     test_centre_is_stock();
     test_every_style();
+    test_way_back_in_one_jump();
     test_style_changes();
     test_crossfade_length();
     test_hold_is_not_handed_back();

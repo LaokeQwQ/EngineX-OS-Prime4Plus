@@ -24,7 +24,8 @@
  *      early /dev/fb0 player exits cleanly before Engine takes the display.
  *   7. 32-bit second-generation units: the ALSA hook has started the film long before our Engine (bv_film_start), on the screen
  *      itself (tools/bootvid/start_film.h). It has a shared memory and a sentinel of the same kind, so our Engine's splash
- *      goes on with it where it is (bv_film_goes_on) in place of a film of its own.
+ *      goes on with it where it is (bv_film_goes_on) in place of a film of its own. First-generation units have only this film:
+ *      enginex-start-film.service starts it, before Engine. Where it does not run (after a crash, or it cannot) the still picture stands.
  */
 #ifndef ENGINEX_BOOTVID_HOOK_H
 #define ENGINEX_BOOTVID_HOOK_H
@@ -366,7 +367,7 @@ static const unsigned char bv_film_runs_png[] = {
     0x54, 0x78, 0xda, 0x63, 0x60, 0x60, 0x60, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0xc8, 0xea, 0xeb, 0xf9, 0x00, 0x00, 0x00,
     0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
 
-/* 2x2: a first-generation deck, the film from its main scene, for a moment (splash_anim.py scBootAnimFirst). */
+/* 2x2: the film runs already and may come to its end, for it is nearly over when Engine is ready: a first-generation deck (splash_anim.py filmLeft). */
 static const unsigned char bv_film_first_png[] = {
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02,
     0x00, 0x00, 0x00, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x57, 0xdd, 0x52, 0xf8, 0x00, 0x00, 0x00, 0x0b, 0x49, 0x44, 0x41,
@@ -404,12 +405,9 @@ static int bv_first_generation(const char *ui_root) {
     return 0;
 #endif
 }
-/* There the boot loader has shown the logo for twenty seconds, and from Engine's first picture to "ready" are two or three more. So the film begins
- * where the car comes: the road at 7.0 s, 2 s into the clip, a quarter of a second before the bonnet. */
-#define BV_FIRST_FROM_MS "2000"
 
 /* Spawn enginex-bootvid asynchronously (<1 ms). Safe to call multiple times; runs once. */
-static __attribute__((unused)) int bootvid_start(const char *ui_root, int enabled, int first) {
+static __attribute__((unused)) int bootvid_start(const char *ui_root, int enabled) {
     pthread_mutex_lock(&g_bv_mu);
     if (g_bv.init_done != 0) {
         int ok = (g_bv.init_done > 0);
@@ -448,7 +446,7 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     if (!max_sec_arg || !max_sec_arg[0]) max_sec_arg = "30";
 
     const char *delay_arg = getenv("ENGINEX_BOOTVID_START_DELAY_MS");
-    if (!delay_arg || !delay_arg[0]) delay_arg = first ? "0" : "5000"; /* else Engine's splash draws the first 5 s itself */
+    if (!delay_arg || !delay_arg[0]) delay_arg = "5000"; /* Engine's splash draws the first 5 s itself */
 
     const char *no_wait_env = getenv("ENGINEX_BOOTVID_NO_WAIT");
     int no_wait = (no_wait_env && no_wait_env[0] == '1');
@@ -467,10 +465,6 @@ static __attribute__((unused)) int bootvid_start(const char *ui_root, int enable
     argv_spawn[argc_spawn++] = (char *)max_sec_arg;
     argv_spawn[argc_spawn++] = (char *)"--start-delay-ms";
     argv_spawn[argc_spawn++] = (char *)delay_arg;
-    if (first) {
-        argv_spawn[argc_spawn++] = (char *)"--from-ms";
-        argv_spawn[argc_spawn++] = (char *)BV_FIRST_FROM_MS;
-    }
     if (no_wait) argv_spawn[argc_spawn++] = (char *)"--no-wait-start";
     argv_spawn[argc_spawn] = NULL;
 
@@ -508,9 +502,11 @@ static const char *bv_start_shm(void) {
 
 static int bv_ensure_shm_mapped_locked(void);
 
-/* Is the start film on? Then this Engine shows it on from where it is: its player is alive, its picture memory and its sentinel are there. */
-static int bv_film_goes_on(void) {
+/* Is the start film on? Then this Engine shows it on from where it is: its player is alive, its picture memory and its sentinel are there.
+ * first: a first-generation deck, where the film starts again with an Engine that starts again, so its player may need a moment yet. */
+static int bv_film_goes_on(int first) {
     int ok = 0;
+    for (int i = 0; first && i < 100 && access(bv_start_shm(), F_OK) == 0 && access(bv_sentinel_path(), R_OK) != 0; i++) nanosleep(&(struct timespec){0, 5000000L}, NULL);
     pthread_mutex_lock(&g_bv_mu);
     snprintf(g_bv.shm_path, sizeof(g_bv.shm_path), "%s", bv_start_shm());
     if (access(bv_sentinel_path(), R_OK) == 0 && bv_ensure_shm_mapped_locked()) {
@@ -537,15 +533,15 @@ static int bv_film_goes_on(void) {
  * start: the hook comes here for every resource tree it replaces. */
 static __attribute__((unused)) int bootvid_boot(const char *ui_root, int enabled) {
     if (g_bv.init_done) return g_bv.init_done > 0;
-    const int on = bv_film_on(ui_root);
-    if (on && bv_film_goes_on()) {
-        bv_write_film_switch(BV_FILM_RUNS);
+    const int on = bv_film_on(ui_root), first = bv_first_generation(ui_root);
+    if (on && bv_film_goes_on(first)) {
+        bv_write_film_switch(first ? BV_FILM_FIRST : BV_FILM_RUNS);
         return 1;
     }
-    const int first = on && enabled && bv_first_generation(ui_root);
-    bv_write_film_switch(!on ? BV_FILM_OFF : first ? BV_FILM_FIRST : BV_FILM_PLAY);
+    bv_write_film_switch(on && !first ? BV_FILM_PLAY : BV_FILM_OFF);
     if (!on) fprintf(stderr, "engine-ui-hook: start-up film off (settings)\n");
-    return bootvid_start(ui_root, on && enabled, first);
+    else if (first) fprintf(stderr, "engine-ui-hook: start: no film runs, the still start picture stays\n");
+    return bootvid_start(ui_root, on && enabled && !first);
 }
 
 /* The display's device as the official Engine has it open, and the buffer that is on the screen (64-bit models: the start picture's, see

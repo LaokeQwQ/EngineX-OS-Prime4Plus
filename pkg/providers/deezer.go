@@ -11,11 +11,11 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/internal/redirect"
 )
 
@@ -37,15 +37,15 @@ type Deezer struct {
 }
 
 var (
-	deezerUserRefs = []*regexp.Regexp{
-		regexp.MustCompile(`/profile/(\d{1,20})`),
-		regexp.MustCompile(`\buser-(\d{1,20})`),
-		regexp.MustCompile(`[?&]host=(\d{1,20})`),
+	deezerUserRefs = []*lazyre.Regexp{
+		lazyre.New(`/profile/(\d{1,20})`),
+		lazyre.New(`\buser-(\d{1,20})`),
+		lazyre.New(`[?&]host=(\d{1,20})`),
 	}
-	deezerPlaylistRef = regexp.MustCompile(`/playlist/(\d{1,20})`)
-	deezerUserID      = regexp.MustCompile(`^\d{1,20}$`)
-	deezerARL         = regexp.MustCompile(`^[0-9A-Za-z]{32,512}$`)
-	deezerPictureHash = regexp.MustCompile(`^[0-9A-Za-z_-]{8,128}$`)
+	deezerPlaylistRef = lazyre.New(`/playlist/(\d{1,20})`)
+	deezerUserID      = lazyre.New(`^\d{1,20}$`)
+	deezerARL         = lazyre.New(`^[0-9A-Za-z]{32,512}$`)
+	deezerPictureHash = lazyre.New(`^[0-9A-Za-z_-]{8,128}$`)
 )
 
 // Short links only ever lead here; nothing else is fetched on a phone's say-so.

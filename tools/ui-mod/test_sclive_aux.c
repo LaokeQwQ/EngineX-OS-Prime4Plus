@@ -233,6 +233,9 @@ static void test_image(const char *path, int sclive) {
         if (build->bt_send) expected[3] = 1; // Config.audio.hasBluetoothOutput: Engine's own A2DP source
         uint32_t zoom = 30; memcpy(expected + build->config_zoom, &zoom, 4);
         if (enabled) expected[0x26] = expected[0x501] = 1;
+        static const char *const censor[2][7] = {{"JC11", "JC16", "JP07", "JP08", "JP13", "JP14"}, {"JC11S", "JP20", "JP21"}};
+        for (unsigned c = 0; c < 7 && censor[sclive ? 1 : 0][c]; c++)
+            if (!strcmp(boards[b], censor[sclive ? 1 : 0][c])) expected[0x2b2] = 1; // Config.device.hasSilentCue: the models with a Censor button
         ((void (*)(void *))(uintptr_t)config_jump[1])(config);
         assert(!memcmp(config, expected, sizeof config));
         memcpy(image + build->config_site + 8, stock + build->config_site + 8, 4);

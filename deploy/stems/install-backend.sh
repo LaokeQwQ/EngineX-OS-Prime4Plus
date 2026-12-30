@@ -36,6 +36,8 @@ install -m 755 "$staging/enginex-stemsd" /opt/enginex-stems/enginex-stemsd
 install -m 644 "$staging/worker.py" /opt/enginex-stems/worker.py
 # #197: Engine's stems encode on this host when a deck asks; without it (or PyAV) the deck encodes as before.
 [ ! -f "$staging/engine_aac.py" ] || install -m 644 "$staging/engine_aac.py" /opt/enginex-stems/engine_aac.py
+# #548: whole songs that a unit hands out from a list; without it the service only makes pieces while a song plays.
+[ ! -f "$staging/drive_stems.py" ] || install -m 644 "$staging/drive_stems.py" /opt/enginex-stems/drive_stems.py
 [ ! -f "$staging/official.py" ] || install -m 644 "$staging/official.py" /opt/enginex-stems/official.py
 install -d -m 700 /etc/enginex-stems
 /usr/bin/python3 - <<'PY'

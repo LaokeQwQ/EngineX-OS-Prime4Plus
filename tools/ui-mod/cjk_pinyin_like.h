@@ -527,23 +527,10 @@ static int sc_pl_extract_tokens(const unsigned char *pat, size_t pat_len,
     return 1;
 }
 
-/* Main matcher entry point: stock SQLite LIKE first, then fast-gated Pinyin search. */
-static int sc_pinyin_like_match(const unsigned char *pat, size_t pat_len,
-                                const unsigned char *txt, size_t txt_len,
-                                int has_esc, const unsigned char *esc, size_t esc_len) {
-    uint32_t esc_cp = 0;
-    if (has_esc) {
-        if (!esc || esc_len == 0) return 0;
-        size_t epos = 0;
-        esc_cp = sc_pl_utf8_next(esc, esc_len, &epos);
-        if (epos != esc_len) return 0; /* SQLite ESCAPE must be a single character */
-    }
-
-    /* 1. 100% SQLite-compatible LIKE first. */
-    if (sc_pl_sqlite_like(pat, pat_len, txt, txt_len, has_esc, esc_cp)) {
-        return 1;
-    }
-
+/* After ordinary LIKE (or the Unicode-folded version) has already missed. */
+static inline int sc_pinyin_like_fallback(const unsigned char *pat, size_t pat_len,
+                                          const unsigned char *txt, size_t txt_len,
+                                          int has_esc, uint32_t esc_cp) {
     /* 2. ~5 ns fast bypass when haystack contains no CJK UTF-8 bytes (0xE4..0xE9). */
     if (!sc_pl_has_cjk_utf8(txt, txt_len)) {
         return 0;
@@ -605,6 +592,25 @@ static int sc_pinyin_like_match(const unsigned char *pat, size_t pat_len,
         }
     }
     return 1;
+}
+
+/* Main matcher entry point: stock SQLite LIKE first, then fast-gated Pinyin search. */
+static int sc_pinyin_like_match(const unsigned char *pat, size_t pat_len,
+                                const unsigned char *txt, size_t txt_len,
+                                int has_esc, const unsigned char *esc, size_t esc_len) {
+    uint32_t esc_cp = 0;
+    if (has_esc) {
+        if (!esc || esc_len == 0) return 0;
+        size_t epos = 0;
+        esc_cp = sc_pl_utf8_next(esc, esc_len, &epos);
+        if (epos != esc_len) return 0; /* SQLite ESCAPE must be a single character */
+    }
+
+    /* 1. 100% SQLite-compatible LIKE first. */
+    if (sc_pl_sqlite_like(pat, pat_len, txt, txt_len, has_esc, esc_cp)) {
+        return 1;
+    }
+    return sc_pinyin_like_fallback(pat, pat_len, txt, txt_len, has_esc, esc_cp);
 }
 
 /* SQLite scalar function callback body for both like(Y, X) and like(Y, X, Z). */

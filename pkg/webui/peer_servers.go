@@ -899,6 +899,18 @@ func (s *Server) handlePeerServerTrack(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadGateway, errors.New("peer track unavailable"))
 		return
 	}
+	if s.jobs != nil && s.jobs.p.Deemix != nil {
+		dl, ferr := s.jobs.finishDownloadedTrack(p)
+		if ferr != nil || dl == nil {
+			fail(w, http.StatusBadGateway, errors.New("peer track is not a song"))
+			return
+		}
+		p = dl.Path
+	} else if providers.NotASong(p, filepath.Ext(p)) {
+		_ = os.Remove(p)
+		fail(w, http.StatusBadGateway, errors.New("peer track is not a song"))
+		return
+	}
 	if tempDir == "" && s.jobs != nil && s.jobs.p.Deemix != nil {
 		s.jobs.p.Deemix.Trim(p)
 	}

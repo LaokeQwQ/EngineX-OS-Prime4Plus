@@ -7,10 +7,10 @@ import (
 	"math"
 	"net/http"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/analyzer"
 )
 
@@ -24,7 +24,7 @@ import (
 // so neither the backfill nor the pruning of a library's readings (track_gain_backfill.go) touches the file.
 const streamedGainLib = "streamed-"
 
-var streamedGainSlot = regexp.MustCompile(`^[0-9A-Za-z]{1,40}$`)
+var streamedGainSlot = lazyre.New(`^[0-9A-Za-z]{1,40}$`)
 
 // streamedGainKey is the key of a streamed track in the loudness store, from the uri a deck gives.
 func streamedGainKey(uri string) (trackGainKey, bool) {

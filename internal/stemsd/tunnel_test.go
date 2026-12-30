@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -279,5 +281,65 @@ func TestTheScreenSaysWhereAddressAndPasswordGo(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())
 		}
+	}
+}
+
+// written is a window that the test may read while the program writes to it.
+type written struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (w *written) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.text.Write(b)
+}
+
+func (w *written) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.text.String()
+}
+
+// Cloudflare gave out addresses that it did not know itself, for hours. The window said "your unit reaches this computer at" all the same.
+func TestAnAddressThatNobodyKnowsIsNotCalledAWayToThisComputer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in is a shell script")
+	}
+	again, look, lookup, patience, blocked := tunnelAgain, tunnelLook, tunnelLookup, tunnelPatience, tunnelBlocked
+	defer func() {
+		tunnelAgain, tunnelLook, tunnelLookup, tunnelPatience, tunnelBlocked = again, look, lookup, patience, blocked
+	}()
+	tunnelLook, tunnelPatience, tunnelBlocked = 5*time.Millisecond, 100*time.Millisecond, 30*time.Millisecond
+	for name, c := range map[string]struct {
+		answer error
+		warned bool
+	}{
+		"known":                     {nil, false},
+		"unknown for good":          {&net.DNSError{Err: "no such host", IsNotFound: true}, true},
+		"nobody can be asked about": {errors.New("the network blocks the question"), false},
+	} {
+		bin := t.TempDir()
+		script := "#!/bin/sh\necho '2026-12-29T21:00:01Z INF |  https://some-words-here.trycloudflare.com  |' >&2\nexec sleep 60\n"
+		if err := os.WriteFile(filepath.Join(bin, "cloudflared"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+":/usr/bin:/bin")
+		tunnelLookup = func(context.Context, string) error { return c.answer }
+		ctx, cancel := context.WithCancel(context.Background())
+		var window written
+		if err := openTunnel(ctx, t.TempDir(), homeBackend(), &window, sayTunnel(&window)); err != nil {
+			t.Fatal(err)
+		}
+		for end := time.Now().Add(20 * time.Second); !strings.Contains(window.String(), "some-words-here") && time.Now().Before(end); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond) // the line below it comes right after
+		if got := window.String(); !strings.Contains(got, "some-words-here") || strings.Contains(got, "can't be found yet") != c.warned {
+			t.Errorf("%s: %s", name, got)
+		}
+		cancel()
+		time.Sleep(50 * time.Millisecond) // the stand-in ends
 	}
 }

@@ -38,29 +38,21 @@ static int sc_rbw_on_stick(const char *file) {
     return 0;
 }
 
-// Asks route for file and returns the reply's body (malloc) with its length, or NULL with *status set: the HTTP status,
-// or 0 when nobody answered in time.
-static unsigned char *sc_rbw_ask(const char *route, const char *file, int rgb, int timeout_ms, size_t *len, int *status) {
+// Sends the JSON body to route and returns the reply's body (malloc) with its length, or NULL with *status set: the HTTP
+// status, or 0 when nobody answered in time.
+static unsigned char *sc_rbw_post(const char *route, const char *json, size_t json_len, int timeout_ms, size_t *len, int *status) {
     *status = 0;
     pthread_mutex_lock(&sc_rbs_mu);
     sc_rbs_ondemand_load_env_locked();
     pthread_mutex_unlock(&sc_rbs_mu);
     const long long deadline = sc_rbs_mono_ns() + (long long)timeout_ms * 1000000LL;
-    char *json = NULL, *request = NULL;
-    size_t json_len = 0, request_len = 0;
-    FILE *f = open_memstream(&json, &json_len);
+    char *request = NULL;
+    size_t request_len = 0;
+    FILE *f = open_memstream(&request, &request_len);
     if (!f) return NULL;
-    fputs("{\"file\":", f);
-    sc_rbs_json_text(f, file);
-    fputs(rgb ? ",\"rgb\":true}" : "}", f);
-    if (fclose(f) || !(f = open_memstream(&request, &request_len))) {
-        free(json);
-        return NULL;
-    }
     fprintf(f, "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", route, json_len);
     (void)!fwrite(json, 1, json_len, f);
     const int bad = fclose(f);
-    free(json);
     const char *unused;
     int fd = bad ? -1 : sc_rbs_ondemand_connect(deadline, route, &unused);
     if (fd < 0 || sc_rbs_send_all(fd, request, request_len, deadline)) {
@@ -108,6 +100,25 @@ static unsigned char *sc_rbw_ask(const char *route, const char *file, int rgb, i
     }
     memmove(b, b + head, (size_t)length);
     *len = (size_t)length;
+    return b;
+}
+
+// Asks route for file: the reply as sc_rbw_post returns it.
+static unsigned char *sc_rbw_ask(const char *route, const char *file, int rgb, int timeout_ms, size_t *len, int *status) {
+    *status = 0;
+    char *json = NULL;
+    size_t json_len = 0;
+    FILE *f = open_memstream(&json, &json_len);
+    if (!f) return NULL;
+    fputs("{\"file\":", f);
+    sc_rbs_json_text(f, file);
+    fputs(rgb ? ",\"rgb\":true}" : "}", f);
+    if (fclose(f)) {
+        free(json);
+        return NULL;
+    }
+    unsigned char *b = sc_rbw_post(route, json, json_len, timeout_ms, len, status);
+    free(json);
     return b;
 }
 

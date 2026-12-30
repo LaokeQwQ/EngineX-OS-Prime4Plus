@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net"
 	"net/http/httptest"
@@ -340,5 +341,21 @@ func TestADeckRunsOnUnderABusyScreen(t *testing.T) {
 			t.Fatalf("report %d: known %v, %.0f ms beside the deck", i, l.known, off)
 		}
 		at += 100
+	}
+}
+
+// What Engine draws is heard a little later: a CDJ gets our beats when they are heard, in the four-deck layout too (#579). There they came
+// early by what the sound card takes.
+func TestThePlaceOfADeckIsSentForWhenItIsHeard(t *testing.T) {
+	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	at := time.Now().UnixMilli()
+	w := httptest.NewRecorder()
+	s.decksPost(w, httptest.NewRequest("POST", "/v1/enginex/decks", strings.NewReader(fmt.Sprintf(`[{"deck":1,"playing":true,"master":true,"bpm":120,"beat":1.5,"positionMs":750,"at":%d}]`, at))))
+	if w.Code != 200 || len(s.shadow.ownDecks) != 1 {
+		t.Fatalf("%d %s, %d decks", w.Code, w.Body, len(s.shadow.ownDecks))
+	}
+	if late := s.shadow.ownDecks[0].At.Sub(time.UnixMilli(at)); late != linkSound || late < 3*time.Millisecond || late > 15*time.Millisecond {
+		t.Errorf("a place that Engine draws now is said to be heard after %v", late)
 	}
 }

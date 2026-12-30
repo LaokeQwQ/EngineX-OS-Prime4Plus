@@ -26,6 +26,8 @@ CS = "ControlSurfaceModules/ControlSurfaceModules/"
 PARTS = {"VOCAL": "Vocal", "MELODY": "Melody", "BASS": "Bass", "DRUMS": "Drums"}
 ROLLS = ["1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2"]  # Engine's eight, and those of Hide Roll Triplets
 STRAIGHT = ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4"]
+STEM_ROLL_LENGTHS = ["1/32", "1/16", "1/8", "1/4", "1/2", "1"]
+STEM_ROLL_JOBS = [part + "_ROLL_" + beat for part in ("VOCAL", "DRUM") for beat in STEM_ROLL_LENGTHS]
 
 
 def function(src, name):
@@ -53,7 +55,7 @@ function tr(path) {
         get string() { return this._s }, trigger() { writes.push(path + '!') } });
 }
 const Planck = { getProperty: path => ({ path, get translator() { return tr(path) } }) };
-const Config = { device: { hardwarePadsCount: 8 } };
+const Config = { device: { name: 'JC11S', hardwarePadsCount: 8 } };
 const g = { shift: false, leftParameter: false, scStemsFx: false, scCustomPadDecks: 2, scBeatJumpDecks: 0, scCustomBeatJumpDecks: 0, scHasCustomPads: true, scCustomPads: [], pCustomPads: [], pStemsFxOut: [1, 2, 3, 4].map(n => Planck.getProperty('/GUI/Scripted/EngineXStemsFxOut' + n)), scPadJobAll: eval(IN.all) };
 for (const [name, src] of Object.entries(IN.functions)) g[name] = fn([g, { Planck, Config, scGlobalConfig: g }], src);
 const deckConfig = { name: 'Left', padIndexOffset: 0, activeDeckPath: '/Engine/Deck1/', activeDeckTrackPath: '/Engine/Deck1/Track/' };
@@ -84,6 +86,40 @@ console.log('ok');
 """
 
 
+class StemRollContractTest(unittest.TestCase):
+    def test_job_numbers_and_settings_order(self):
+        # Job numbers are sent over the pad bus. Do not insert new jobs among the original 68.
+        lengths = STRAIGHT + ["8", "16", "32", "64"]
+        original = ["NONE"] + [f"CUE{n}" for n in range(1, 9)] + ["LOOP_" + n for n in lengths]
+        original += ["ROLL_" + n for n in ["1/32", "1/16", *ROLLS, "4"]]
+        original += ["JUMP_BACK", "JUMP_FWD"] + [kind + n for kind in ("JUMP_BACK_", "JUMP_FWD_") for n in lengths]
+        original += ["STEM_" + p for p in [*PARTS, "ACAPELLA", "INSTRUMENTAL"]] + ["STEMFX_" + p for p in PARTS]
+        self.assertEqual(len(original), 68)
+        self.assertEqual(list(bp.PAD_JOBS), original + STEM_ROLL_JOBS)
+
+        go = (REPO / "pkg/webui/ui_settings.go").read_text(encoding="utf-8")
+        beats = re.search(r"uiPadStemRolls\s*=\s*\[\]string\{([^}]+)\}", go).group(1)
+        self.assertEqual(re.findall('"([^"]+)"', beats), STEM_ROLL_LENGTHS)
+        tail = go.split('with("STEMFX_", parts)', 1)[1].split("return jobs", 1)[0]
+        self.assertEqual(re.findall(r'with\("([^"]+)", uiPadStemRolls\)', tail), ["VOCAL_ROLL_", "DRUM_ROLL_"])
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node")
+    def test_editor_names_and_choices(self):
+        page = (REPO / "pkg/webui/index.html").read_text(encoding="utf-8")
+        js = page[page.index("const PAD_LENGTHS="):page.index("const PAD_SETS=")]
+        proc = subprocess.run(["node", "-e", js + "\nconsole.log(JSON.stringify(PAD_KINDS.slice(8)))"],
+                              capture_output=True, text=True, check=True, timeout=10)
+        groups = json.loads(proc.stdout)
+        self.assertEqual([row[0] for row in groups], ["cpVocalRoll", "cpDrumRoll"])
+        self.assertEqual([pair for row in groups for pair in row[2]], [[job, job.split("_")[-1]] for job in STEM_ROLL_JOBS])
+        self.assertEqual([row[3] for row in groups], ["VOCAL_ROLL_1/2", "DRUM_ROLL_1/2"])
+        for row, title in zip(groups, ("Vocal Roll", "Drum Roll")):
+            labels = re.search(r"^" + row[0] + r":\[(.*)\],", page, re.M).group(1)
+            names = re.findall(r"'([^']+)'", labels)
+            self.assertEqual(len(names), 4)
+            self.assertEqual(names[0], title)
+
+
 @unittest.skipUnless((QRC / CS / "ActionPads.qml").is_file(), "requires the official 5.4.0 QML (build host)")
 class CustomPadsTest(unittest.TestCase):
     @classmethod
@@ -101,7 +137,7 @@ class CustomPadsTest(unittest.TestCase):
         official = (QRC / "airAssignments/InputAssignment/ActionOutput.qml").read_text(encoding="utf-8")
         out = (self.pack / CS / pads).read_text(encoding="utf-8")
         given = {"functions": {n: function(self.config, n) for n in names}, "all": re.search(r"scPadJobAll: (.*)", self.config).group(1), "lengths": bp.PAD_LENGTHS, "rolls": ROLLS,
-                 "straight": STRAIGHT, "output": [function(official, n) for n in ("hold", "setValue", "storePropertyPath", "resetStoredPropertyValue")],
+                 "straight": STRAIGHT, "stemRolls": STEM_ROLL_JOBS, "output": [function(official, n) for n in ("hold", "setValue", "storePropertyPath", "resetStoredPropertyValue")],
                  "setValue": function(out[out.index("output: QtObject {"):], "setValue")}
         p = subprocess.run(["node", "-e", SCRIPT % (json.dumps(given), body)], capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -115,6 +151,7 @@ LENGTHS.forEach((x, i) => { own['LOOP_' + x] = [[T + 'SetAutoLoop' + (i + 1) + '
 IN.rolls.forEach((x, i) => { own['ROLL_' + x] = [on(T + 'Loop/QuickLoop' + (i + 1)), on(T + 'Loop/QuickLoop' + (i + 1))] });
 for (const [a, p] of [['VOCAL', 'Vocal'], ['MELODY', 'Melody'], ['BASS', 'Bass'], ['DRUMS', 'Drums'], ['ACAPELLA', 'Acapella'], ['INSTRUMENTAL', 'Instrumental']]) own['STEM_' + a] = [[S + p + '=true'], []];
 own.NONE = [[], []];
+for (const token of IN.stemRolls) own[token] = [[], []]; // Stems FX Pads off, even with Shift
 const B = T + 'BeatJump/';
 tr(B + 'BeatJumpIndex')._i = 7;
 for (const [a, p] of [['JUMP_BACK', 'JumpBack'], ['JUMP_FWD', 'JumpForward']]) {
@@ -156,6 +193,34 @@ for (const p of ['QuickCue6Exists', 'LoopRegionFilled6']) tr(T + p)._v = 1;
 tr(T + 'QuickCue6Position')._v = 90000; tr(T + 'LoopRegionInPosition6')._v = 90100;
 assert.deepEqual(tap(1), [T + 'LoopRegionActivate6!']);
 """)
+
+    def test_stem_roll_jobs_and_tiles(self):
+        tiles = (self.pack / "Skins/Embedded/Items/Pads/Pads.qml").read_text(encoding="utf-8")
+        self.run_js(r"""
+const root = { scT: s => s };
+const tile = fn([{ root, scRightDeck: false, scPadPage: 0, deckIndex: 1, Planck }], %s);
+for (const [board, on] of [['JC11S', false], ['NH08', true], ['JC11S', true]]) {
+    root.scBoard = Config.device.name = board;
+    root.scStemsFxOn = root.scStemsFx = g.scStemsFx = on;
+    for (const token of IN.stemRolls) {
+        put(token);
+        root.scCustomPadsNow = g.scCustomPads;
+        const job = g.scPadJobOf(token, deckConfig.activeDeckPath), pad = tile(0);
+        if (!on || board !== 'JC11S') {
+            assert.deepEqual([job.mode, job.text, pad.text], ['NONE', '', ''], token);
+            assert.deepEqual(tap(1), [], token);
+            assert.deepEqual(tap(1, true), [], 'Shift + ' + token);
+            continue;
+        }
+        const [part, , beat] = token.split('_'), vocal = part === 'VOCAL';
+        const label = part + ' ROLL ' + beat, div = Number(beat.split('/').pop());
+        assert.deepEqual([job.mode, job.part, job.div, job.state],
+                         ['STEM_ROLL', vocal ? 0 : 2, div, S + (vocal ? 'VocalState' : 'DrumsState')], token);
+        assert.deepEqual([job.text, pad.text], [label, label], token);
+        assert.ok(job.light, token);
+    }
+}
+""" % json.dumps(function(tiles, "scPadTile")))
 
     def test_what_is_held_is_let_go(self):
         for pads in ("ActionPads.qml", "private/QuadPadsXYMode.qml"):
@@ -232,6 +297,10 @@ root.scPadModeSlots = ['Default', 'STEMS', 'CUSTOM', 'BEAT_JUMP'];
 assert.equal(runs(), true); assert.deepEqual(did(sync), Array.from({ length: 16 }, (_, i) => '/GUI/Scripted/EngineXCustomPad' + i + '=' + 3 / 128)); assert.equal(runs(), false, 'done');
 root.scPadModeSlots = ['Default', 'STEMS', 'Default', 'BEAT_JUMP']; root.scCustomPadsNow = Array(16).fill('CUE3');
 assert.deepEqual(did(sync), []); assert.equal(runs(), false);
+// Return to Custom. Only the twelve changed pads are written; the other four still hold CUE2.
+root.scPadModeSlots[2] = 'CUSTOM';
+root.scCustomPadsNow = IN.stemRolls.concat(Array(4).fill('CUE2'));
+assert.deepEqual(did(sync), IN.stemRolls.map((_, i) => '/GUI/Scripted/EngineXCustomPad' + i + '=' + (69 + i) / 128));
 """ % (json.dumps(has), json.dumps(function(self.main, "scSyncCustomPads")), json.dumps(running)))
 
     def test_nothing_is_other_while_no_button_has_the_mode(self):

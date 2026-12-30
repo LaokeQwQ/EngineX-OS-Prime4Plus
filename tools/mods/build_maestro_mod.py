@@ -12,8 +12,6 @@ import argparse
 import hashlib
 import tarfile
 import json
-import os
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -74,9 +72,7 @@ def build_helpers(out, version, autostart, fallback_show=None):
     helpers = {}
     for arch, env in b.HELPERS.items():
         target = out / f"enginex-mod-helper-{arch}"
-        subprocess.run(["go", "build", "-tags=maestrohelper", "-trimpath", "-buildvcs=false", f"-ldflags={flags}",
-                        "-o", str(target), "./docs/mods/src/helper"], cwd=b.ROOT, check=True,
-                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOFLAGS="", GOTOOLCHAIN=b.GO_TOOLCHAIN, **env))
+        b.build_go_helper(b.ROOT, "./docs/mods/src/helper", target, env, tags="maestrohelper", ldflags=flags)
         helpers[arch] = target.read_bytes()
     return helpers
 

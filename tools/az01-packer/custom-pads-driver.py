@@ -313,6 +313,11 @@ try:
         name = c[0] + (" with Shift" if c[5] else "")
         same = d1 == d2 and u1 == u2
         check(same, name + ": the deck is told the same as in its own mode", "%s, %s" % (d2, u2) if same else {"own": (d1, u1), "Custom": (d2, u2)})
+        if fours and c[0].startswith("STEMFX_"):  # Shift and a plain Stems pad: there the light says whether the part plays, a Custom pad has the FX pads' own light
+            lit = lambda idle, after: {"idle": {"n": idle}, "down": {"n": [after]}, "up": {"stays": {"n": after}}}
+            check(l1 == lit(127, 1), name + ": with Shift in the Stems mode the pad keeps its own light, bright while the part plays", l1)
+            check(l2 == lit(1, 127), name + ": the Custom pad is dim while it waits and bright while the part is out", l2)
+            continue
         same = l1 == l2
         check(same, name + ": the pad has the same light", l2 if same else {"own": l1, "Custom": l2})
 

@@ -156,6 +156,7 @@ static void one(struct deck *d, const struct input *in, double v) {
     int16_t out[2];
     float fine[2];
     if (d->st.curve && !d->curve.rate) dvs_curve_set(&d->curve, RATE);
+    if (d->curve.rate && d->curve.dull != d->st.dull) dvs_curve_dull(&d->curve, d->st.dull);
     for (int c = 0; c < 2; c++) {
         if (in->bass > 0.0) {
             double y = d->hp * (d->y1[c] + s[c] - d->x1[c]); d->x1[c] = s[c]; d->y1[c] = y; s[c] = y;

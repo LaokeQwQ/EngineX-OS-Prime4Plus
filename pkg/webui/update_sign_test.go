@@ -252,9 +252,10 @@ func TestUpdateRefusesWhatDoesNotVerify(t *testing.T) {
 	}
 }
 
-// A same-version re-release has the same file names as the release before it: only the signed tag
-// entry says which revision a signed list belongs to. A genuine r1 shown under the tag of r3 must
-// not take a deck that runs r2 back to r1 (the review of #239: it did), and r3 itself installs.
+// The file names of a same-version re-release prove nothing (before 5.4.0.6 they were those of the release
+// before it): only the signed tag entry says which revision a signed list belongs to. A genuine r1 shown
+// under the tag of r3 must not take a deck that runs r2 back to r1 (the review of #239: it did), and r3
+// itself installs.
 func TestUpdateRefusesAnEarlierRevisionShownAsALaterOne(t *testing.T) {
 	for _, k := range updateKinds(t) {
 		if !k.gen1 {
@@ -267,7 +268,7 @@ func TestUpdateRefusesAnEarlierRevisionShownAsALaterOne(t *testing.T) {
 				k.content = append(head[:], k.content...)
 			}
 		}
-		t.Run(k.name, func(t *testing.T) {
+		revision := func(t *testing.T) {
 			deck := releaseFault{installed: "5.3.0.5", installTag: "v5.3.0.5-r2"}
 			// Control: the genuine r3 is offered and installs.
 			ok := deck
@@ -292,7 +293,12 @@ func TestUpdateRefusesAnEarlierRevisionShownAsALaterOne(t *testing.T) {
 				t.Fatalf("r1 shown as r3 was not refused: %+v", v)
 			}
 			nothingInstalled(t, k, custom, calls, "5.3.0.5")
-		})
+		}
+		t.Run(k.name, revision)
+		if !strings.HasSuffix(k.asset, bundleSuffix) { // since 5.4.0.6 a file says of which re-release it is (discussion 554)
+			k.asset = strings.Replace(k.asset, "-Update.img", "-r03-Update.img", 1)
+			t.Run(k.name+" named r03", revision)
+		}
 	}
 }
 

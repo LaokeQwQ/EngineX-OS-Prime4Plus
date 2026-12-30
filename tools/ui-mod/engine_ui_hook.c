@@ -56,10 +56,12 @@
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
+#include "unicode_like.h"
 #define SC_HOOK_HAS_THR_EPOCH 1
 #include "rekordbox_rows.h"
 #include "rekordbox_analysis.h"
 #include "rekordbox_stage.h"
+#include "stems_carry.h"
 #include "rekordbox_file.h"
 #include "rekordbox_wave.h"
 #include "wave_share.h"
@@ -94,14 +96,18 @@
 #include "live_tap.h"
 #include "tap4.h"
 #include "reverb_time.h"
+#include "hold_echo_off.h"
+#include "filter_endstop.h"
 #include "jog_nudge.h"
 #include "src_mode.h"
 #include "flac_guard.h"
 #include "hook_features.h"
 #include "drive_protect.h"
+#include "play_along.h"
 #include "stream_overview.h"
 #include "rekordbox_browse.h"
 #include "cjk_pinyin_like.h"
+#include "rekordbox_list_link.h"
 #ifndef SC_TAP_PATH
 #define SC_TAP_PATH "/tmp/enginex-broadcast.pcm" // pkg/broadcast DefaultInputPath
 #endif
@@ -122,9 +128,15 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #include "live_stems.h" /* and song_reader.h */
 #include "song_guard.h"
 #include "sound_gap.h"
+#include "screen_gap.h"
 #include "flush_zero.h"
+#include "field_guard.h"
 #include "lean_mix.h"
 #include "stem_fx.h"
+#if !defined(__aarch64__)
+#include "stem_roll_control.h"
+#include "stem_roll.h"
+#endif
 #include "sync_phase.h"
 #include "stem_solo.h"
 #include "auto_mix.h"
@@ -193,11 +205,12 @@ static void *next_symbol_ver(void **cache, const char *name, const char *ver) {
     return fn;
 }
 
-// Engine Link uses TCP sockets owned by stock gRPC. A cable or address drop can
-// otherwise leave an established socket blackholed until gRPC's callback object
-// is gone, which is the late CallbackWithSuccessTag::Run UAF seen in #360.
-// Bound detection in the kernel, on both armhf and arm64, without running on
-// an audio callback or changing the gRPC object's lifetime.
+// Engine keeps about ten TCP connections to every other player and mixer, and gRPC's own. A peer that loses its power says no goodbye, and a connection
+// on which this side only listens would stay open for good: keepalive ends it after 35 s (#360).
+// No TCP_USER_TIMEOUT here. Linux counts it from retrans_stamp, and a connection can keep that mark from an older loss: from the second hiccup of the
+// network on, the 30 s we had set were over at the second lost packet. In eleven breaks of 3 to 10 s, 100 of 100 connections with the limit ended and
+// none of 100 without it (tools/shadow-twin/tcp_pull_limits.py). Engine builds its connections again only when the whole player was gone. With single
+// ones missing, two players stayed apart until one was restarted: both MASTER, no SYNC between them (5.4.0.3 to 5.4.0.5, #606).
 static int is_engine(void);
 static void *connect_cache;
 static void *accept_cache;
@@ -244,10 +257,6 @@ static void sc_tcp_harden_fd(int fd) {
 #ifdef TCP_KEEPCNT
     int count = 4;
     (void)setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof count);
-#endif
-#ifdef TCP_USER_TIMEOUT
-    int timeout_ms = 30000;
-    (void)setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &timeout_ms, sizeof timeout_ms);
 #endif
     errno = saved;
 }
@@ -296,6 +305,91 @@ int accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags) {
     return out;
 }
 #endif
+
+// #583: a player says that it is there (StageLinQ: a UDP broadcast on 51337, once a second) about twenty seconds before it can answer whoever calls. An
+// X1800 / X1850 that is on calls at once and asks once. Engine drops a question for a value it has not made yet, both tempos among them, and a
+// subscription to its beats that comes before the part that sends them is never switched on. So after a player was restarted beside a running mixer, the
+// mixer's effects did not follow the tempo until the mixer was restarted too. The official software does the same. The four players therefore stay quiet
+// until Engine enters its main loop, when all of it is made: a mixer then calls a player that can answer, and nothing is answered in Engine's place. A
+// mixer that is switched on later sees no difference. If the loop is never entered they speak all the same, after two minutes.
+#define ANNOUNCE_WAIT_S 120
+static void *announce_send_cache, *announce_loop_cache;
+static int announce_ready;       // Engine is in its main loop, or has had its two minutes
+static uint32_t announce_since;  // when the first one was held back: CLOCK_MONOTONIC in seconds plus 1, 0 for none yet
+
+static uint32_t announce_now(void) {
+    struct timespec t = {0, 0};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint32_t)t.tv_sec + 1u;
+}
+
+static void announce_release(const char *why) {
+    if (__atomic_exchange_n(&announce_ready, 1, __ATOMIC_ACQ_REL)) return;
+    const uint32_t since = __atomic_load_n(&announce_since, __ATOMIC_ACQUIRE);
+    if (since) // the log a unit can save keeps this line
+        fprintf(stderr, "engine-ui-hook: EngineX connect: this player announced itself %u s late, %s\n", announce_now() - since, why);
+}
+
+// One string of the announcement, a 32-bit big-endian count of bytes and that many of UTF-16BE: 1 if it reads `want`, -1 if it is not there.
+static int announce_string(const unsigned char *p, size_t len, size_t *at, const char *want) {
+    if (len - *at < 4) return -1;
+    const size_t n = (size_t)p[*at] << 24 | (size_t)p[*at + 1] << 16 | (size_t)p[*at + 2] << 8 | p[*at + 3];
+    *at += 4;
+    if (n > len - *at) return -1;
+    const unsigned char *s = p + *at;
+    *at += n;
+    if (!want || n != 2 * strlen(want)) return 0;
+    for (size_t i = 0; want[i]; i++)
+        if (s[2 * i] || s[2 * i + 1] != (unsigned char)want[i]) return 0;
+    return 1;
+}
+
+// "airD", 16 bytes of id, then the unit's name, what it says, its model, its version and a port. Only a player saying it is there: not its goodbye,
+// not the analyser inside it, and no other model (a console has its mixer built in).
+static int announce_of_a_player(const unsigned char *p, size_t len) {
+    static const char *const players[] = {"JP07", "JP08", "JP13", "JP14"};
+    size_t at = 20;
+    if (len < at || memcmp(p, "airD", 4) || announce_string(p, len, &at, NULL) < 0 || announce_string(p, len, &at, "DISCOVERER_HOWDY_") != 1) return 0;
+    for (size_t i = 0; i < sizeof players / sizeof *players; i++) {
+        size_t model = at;
+        if (announce_string(p, len, &model, players[i]) == 1) return 1;
+    }
+    return 0;
+}
+
+static int announce_too_early(const unsigned char *p, size_t len) {
+    if (!announce_of_a_player(p, len) || !is_engine() || !hf_on(HF_LINK_READY)) return 0;
+    const uint32_t now = announce_now();
+    uint32_t since = 0;
+    if (__atomic_compare_exchange_n(&announce_since, &since, now, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) since = now;
+    if (now - since < ANNOUNCE_WAIT_S) return 1;
+    announce_release("Engine had not started its main loop");
+    return 0;
+}
+
+// Qt sends the announcement with this: on the 32-bit units by the name with 64-bit time, which is spelled out so that no compiler default decides it.
+#ifdef __LP64__
+#define ANNOUNCE_SENDMSG "sendmsg"
+#else
+#define ANNOUNCE_SENDMSG "__sendmsg64"
+#endif
+ssize_t hook_sendmsg(int fd, const struct msghdr *message, int flags) __asm__(ANNOUNCE_SENDMSG);
+HF_INTERPOSE(HF_LINK_READY)
+ssize_t hook_sendmsg(int fd, const struct msghdr *message, int flags) {
+    if (!__atomic_load_n(&announce_ready, __ATOMIC_ACQUIRE) && message && message->msg_iovlen == 1 &&
+        announce_too_early(message->msg_iov[0].iov_base, message->msg_iov[0].iov_len))
+        return (ssize_t)message->msg_iov[0].iov_len; // sent, as far as Engine is concerned
+    ssize_t (*real)(int, const struct msghdr *, int) = next_symbol(&announce_send_cache, ANNOUNCE_SENDMSG);
+    return real ? real(fd, message, flags) : (ssize_t)syscall(SYS_sendmsg, fd, message, flags);
+}
+
+// int QApplication::exec(): everything Engine can be asked for is made when it gets here.
+HF_INTERPOSE(HF_LINK_READY)
+int _ZN12QApplication4execEv(void) {
+    if (is_engine()) announce_release("once Engine could answer");
+    int (*real)(void) = next_symbol(&announce_loop_cache, "_ZN12QApplication4execEv");
+    return real ? real() : -1;
+}
 
 /* Stock Engine derives USBPort from readlink(/sys/class/sound/cardN/device).
  * Keep this adapter on the non-audio MIDI enumeration path and preserve errno. */
@@ -1030,6 +1124,7 @@ enum { DVS_IN_SLIP = 288, DVS_SL_BPM = 48, DVS_SL_NUDGE = 88, DVS_SL_PLAYS = 64,
  * for as long as it holds the key. No other part of Engine learns anything of it. */
 static void (*dvs_ts_start)(void *ts, const void *event), (*dvs_ts_stop)(void *ts, const void *event), (*dvs_ts_nudge)(void *ts, const void *event); /* all or none */
 static struct dvs_run dvs_runs[4];
+static uint32_t dvs_key_again[4];        /* how often a deck that keeps the key was told by Engine that a scratch begins */
 static uint32_t dvs_keys;                /* bit per deck that keeps the key; Engine works on its decks in several threads */
 /* The reader that takes such a deck's sound out of its stretcher, for hook_keylock_read. It is looked up again for every block and only compared, never followed. */
 static uintptr_t dvs_reader_class;       /* its vtable; 0: hook_keylock_read is not there */
@@ -1066,14 +1161,17 @@ static struct dvs_read *dvs_read_of(const void *reader) {
 static void dvs_key_hold(uint32_t d, unsigned char *ts, double speed) {
     const uint32_t bit = UINT32_C(1) << d;
     const void *reader = dvs_reader(ts);
-    if ((__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) & bit) == 0u || dvs_readers[d] != reader) {
+    const int keeps = (__atomic_load_n(&dvs_keys, __ATOMIC_RELAXED) & bit) != 0u;
+    if (!keeps || dvs_readers[d] != reader) {
         dvs_reads[d].shift = 0.0;
         __atomic_store_n(&dvs_readers[d], reader, __ATOMIC_RELAXED);
         __atomic_fetch_or(&dvs_keys, bit, __ATOMIC_RELAXED);
     }
     ts[DVS_TS_PLAYS] = 1;
     dvs_key_speed(ts, speed);
-    if (ts[DVS_TS_HELD]) dvs_ts_stop(ts, NULL);
+    if (!ts[DVS_TS_HELD]) return;
+    if (keeps) __atomic_store_n(&dvs_key_again[d], dvs_key_again[d] + 1u, __ATOMIC_RELAXED);
+    dvs_ts_stop(ts, NULL);
 }
 
 /* held: a scratch goes on for all the others. */
@@ -1591,6 +1689,7 @@ static struct mixer_inputs mi;
 static struct mi_change mi_change; /* the DVS worker's */
 static int mi_wanted;              /* a deck other than Deck 4 uses DVS, on one of these units */
 static int mi_zone;                /* Zone is on: Engine plays Deck 4 on its Zone channels only, and way 1 has no place for them */
+static int mi_unit;                /* one of these units */
 static uint8_t mi_ch3;             /* DVS_CH3_*: why CH3 is not used although it is wanted */
 static int mi_other;               /* the last output Engine opened on the card of the mixer hardware has another form than mi_out needs: channels << 8 | format */
 static int mi_card;                /* the mixer hardware works as a computer's sound card now, and the decks read their inputs there */
@@ -1606,6 +1705,7 @@ static void dvs_refresh_deck_bindings_locked(const char *board_code, uint32_t ob
     uint32_t wants = 0u;
     for (unsigned d = 0u; d < 4u; d++) if (dvs_requested_modes[d]) wants |= UINT32_C(1) << d;
     const int prime4 = board_code && dvs_rt_is_prime4(board_code);
+    if (prime4) __atomic_store_n(&mi_unit, 1, __ATOMIC_RELEASE);
     const int g2 = board_code && dvs_rt_ascii_eq_ci(board_code, "JP24") && capacity >= 3u;
     if (g2 || (prime4 && __atomic_load_n(&mi_card, __ATOMIC_ACQUIRE))) {
         dvs_rt_pairs_for_card(wants, home, order);
@@ -2158,22 +2258,25 @@ static long mi_writei(void *pcm, const int32_t *buffer, unsigned long size, unsi
     unsigned long done = 0;
     while (done < size) {
         const unsigned long left = size - done, n = left < 2 * MI_CHUNK ? left : 2 * MI_CHUNK;
-        const float level = mi.level, rise = mi.rise;
+        const float level = mi.level, rise = mi.rise, cue_rise = mi.cue_rise;
         const int now = mi.now, rising = mi.rising, lower = mi.lower;
         const uint32_t silent = mi.silent, unheard = mi.unheard;
         const struct sc_lim lim[2] = {mi.lim[0], mi.lim[1]};
         const struct sc_room room[2] = {mi.room[0], mi.room[1]};
+        const float more = mi.more;
         mi_play(&mi, buffer + done * MI_CH, out, (uint32_t)n, rate);
         const long rc = alsa_writei_recover(pcm, out, n, real, get_state, do_prepare);
         const unsigned long taken = rc > 0 ? (unsigned long)rc : 0u;
         if (taken < n) {
             mi.level = level;
             mi.rise = rise;
+            mi.cue_rise = cue_rise;
             MI_SET(mi.lower, lower);
             mi.lim[0] = lim[0];
             mi.lim[1] = lim[1];
             mi.room[0] = room[0];
             mi.room[1] = room[1];
+            mi.more = more;
             MI_SET(mi.rising, rising);
             MI_SET(mi.now, now);
             MI_SET(mi.silent, silent);
@@ -2394,6 +2497,16 @@ static struct sc_gap_load sound_gap_load(void) { // one question to the kernel, 
     return (struct sc_gap_load){.work = ((uint64_t)(u.ru_utime.tv_sec + u.ru_stime.tv_sec) * 1000000u + (uint64_t)(u.ru_utime.tv_usec + u.ru_stime.tv_usec)) * 1000u,
                                 .aside = (uint32_t)u.ru_nivcsw, .paused = (uint32_t)u.ru_nvcsw, .pages = (uint32_t)(u.ru_minflt + u.ru_majflt)};
 }
+static uint32_t sound_gap_quick(void) { // about two microseconds; the quickest of three runs, for an interrupt makes one longer
+    uint64_t quick = UINT64_MAX, from = sound_gap_now();
+    for (int i = 0; i < 3; i++) {
+        sc_gap_steps(SC_GAP_STEPS);
+        const uint64_t to = sound_gap_now();
+        if (to > from && to - from < quick) quick = to - from;
+        from = to;
+    }
+    return quick < 1000000u ? (uint32_t)quick : 0u;
+}
 
 HF_INTERPOSE(HF_DSP_GUARDS)
 long snd_pcm_writei(void *pcm, const void *buffer, unsigned long size) {
@@ -2447,7 +2560,9 @@ long snd_pcm_readi(void *pcm, void *buffer, unsigned long size) {
     }
     int dvs_muted = 0;
     if (dvs_ref) {
-        const int card = MI_GET(mi.armed) && mi_block(&dvs_info) && mi_hear(&mi, buffer, (uint32_t)rc) && (MI_GET(mi.want) || MI_GET(mi.now));
+        /* mi_out: only the PRIME 4s have it. They are heard also while CH3 is not wanted, for the journal (mi_watch, mi_silent); nothing else of theirs is touched then. */
+        const int second = (MI_GET(mi.armed) || MI_GET(mi_out)) && mi_block(&dvs_info) && mi_hear(&mi, buffer, (uint32_t)rc);
+        const int card = second && MI_GET(mi.armed) && (MI_GET(mi.want) || MI_GET(mi.now));
         if (card) mi_place(buffer, (uint32_t)rc);
         dvs_muted = dvs_rt_capture_tap_and_mute(&dvs_ring, buffer, (uint32_t)rc,
                                                 dvs_info.format, dvs_info.channels,
@@ -2684,6 +2799,27 @@ void avcodec_free_context(void **avctx) {
 // #58: the toggle is master_limiter=1 in settings.conf, polled once a second
 // off the audio thread; the limiter itself runs in hook_master_output.
 static int lim_enabled, gain_enabled; // gain_enabled: #64 auto_gain=1
+static uint32_t gain_full_bits[8];     // #64: each output pair's full level for Auto-Gain (master_limiter.h), float bits; 0: full scale
+static int gain_knob_pair;             // #64: the pair whose level knob is Engine's own headphone volume, whose full level goes with it; 0: none
+/* #64 Auto-Gain: a level knob that is in the software turns the output ahead of Auto-Gain, so what is a full level on that output goes with it. MASTER,
+ * Booth and the built-in speakers: their faders are found from Engine's mixer (install_gain_knobs); the headphones: Engine's volume as the Mods' sound
+ * knows it (cue_volume). */
+enum { AG_SEEN = 8 }; /* a turned knob counts so many blocks more: one that Engine computed before the turn is not taken for a louder song */
+struct ag_knob { const char *fader; uintptr_t vtable; float top; float seen[AG_SEEN]; unsigned at; };
+struct ag_site {
+    const char *engine;
+    uint32_t ctor, mixer_vt, output_vt, booth_vt, volume_vt, fader_vt, code[4];
+    uint16_t output, booth, output_volume, booth_volume, fader;
+    uint32_t speaker_vt;              // 0: no model of this Engine has speakers with a level of their own
+    uint16_t speaker, speaker_volume;
+};
+static struct ag_knob ag_main, ag_booth, ag_speaker, ag_phones;
+static const struct ag_site *ag_site; // of this Engine, once its mixer's constructor is hooked
+static uintptr_t ag_base;
+static void *ag_mixer;                // Engine's MixerControl, kept by the stub on its constructor
+static int ag_booth_pair;             // 0: this model's Booth knob is not in the software
+static int ag_speaker_pair;           // 0: this model has no speakers, or their level is not in the software
+static const void *ag_seen, *ag_looked; // the mixer the poll thread saw, and the one whose faders it has
 // #511 Output EQ: EngineX's own three-band tone control of Main (and Booth), output_eq*= in settings.conf. The settings thread stores
 // the gains, hook_master_output runs it before the limiter. Never on a player: it has no Main output, its mixer has the EQ.
 static uint32_t oeq_gain_bits[SC_OEQ_BANDS] = {0x3f800000u, 0x3f800000u, 0x3f800000u}; // 1.0
@@ -2723,6 +2859,7 @@ enum {
     SFX_TURN = 6, SFX_TURN_STEP = 8192 // how far back an EQ knob's echo looks for the level the part had: so many steps of so many heard frames, about a second
 };
 static void stem_fx_settings(int on);
+static void stem_roll_settings(int on);
 static unsigned stems_wanted; // #513: decks (bits) where a pad or an EQ knob took a part out; the main thread sees to them (stems_ahead)
 static void stems_ahead(void);
 #endif
@@ -2739,7 +2876,7 @@ static void stem_solo_look(void);
 static int solo_on; // it is on now
 static int solo_late(void);
 static void solo_pads_shown(const void *pads);
-// #493 Mic FX (SC LIVE 2 / 4): mic_fx*= in settings.conf, see mic_fx_process.
+// #493 Mic FX (SC LIVE 2 / 4, and the Mixstreams, #589): mic_fx*= in settings.conf, see mic_fx_process.
 #define SC_MFX_SAME (-1) // mic_fx_2=same, and no mic_fx_2 line: Mic 2 plays what Mic 1 plays
 static int mfx_type[2]; // SC_MFX_* for Mic 1 and Mic 2; "same" is resolved by the settings thread
 static uint32_t mfx_amount_bits[2], mfx_seconds_bits;
@@ -2950,7 +3087,7 @@ static void led_catch_up(int (*real)(void *, void *), void *handle) {
 enum { MI_WAY_ASK = 0, MI_WAY_CARD = 1, MI_WAY_ENGINE = 2, MI_SET_UP_MS = 2600 /* Engine asks every 2.5 s until it is answered */ };
 static const uchar mi_say[9] = {0xF0, 0x00, 0x02, 0x0B, 0x00, 0x08, 0x63, 0x00, 0x01};
 static pthread_mutex_t mi_mu = PTHREAD_MUTEX_INITIALIZER;
-static struct { int known, client, port, direct; uint64_t ms; } mi_engine; /* where Engine says it, and when it did last; under mi_mu */
+static struct { int known, client, port, direct, way; uint64_t ms; } mi_engine; /* where Engine says it, what it said last and when; under mi_mu */
 static int mi_holds; /* way 1 is asked for: Engine's way 2 is answered here; under mi_mu */
 static void *mi_seq, *mi_seq_fn[10];
 static uint64_t mono_ms_now(void);
@@ -2980,19 +3117,27 @@ static int mi_engine_says(void *handle, const uchar *e) {
         mi_engine.client = mi_engine.direct ? e[14] : id ? id(handle) : -1;
         mi_engine.port = mi_engine.direct ? e[15] : e[13];
         mi_engine.known = way != MI_WAY_CARD && mi_engine.client >= 0; /* way 1 is Engine's last word: it hands the unit to a computer */
+        mi_engine.way = way;
         mi_engine.ms = mono_ms_now();
+        MI_SET(mi.still, 0); /* what is captured while it changes over is not counted (mi_silent) */
     }
     pthread_mutex_unlock(&mi_mu);
     if (!hold && way != MI_WAY_CARD) mi_hush();
     return hold;
 }
 
-/* Engine tells the hardware what its Zone socket plays: channel 16, controller 0x65, 4 (CH4) with Zone on and 0 with Zone off. */
-static void mi_engine_zone(const uchar *e) {
+/* Engine tells the hardware what its Zone socket plays: channel 16, controller 0x65, 4 (CH4) with Zone on and 0 with Zone off. And the Headphone Gain of the settings,
+ * controller 0x5F, 0 to 20 for -10 to +10 dB: with CH3 for DVS its last six steps are ours (mixer_inputs.h). */
+static void mi_engine_sets(const uchar *e) {
     uint32_t cc[2]; /* ALSA's snd_seq_ev_ctrl_t: the controller, its value */
     if (e[0] != 10 /* SND_SEQ_EVENT_CONTROLLER */ || e[16] != 15) return;
     memcpy(cc, e + 20, sizeof cc);
-    if (cc[0] == 0x65u) __atomic_store_n(&mi_zone, cc[1] != 0u, __ATOMIC_RELEASE);
+    if (cc[0] == 0x65u && __atomic_exchange_n(&mi_zone, cc[1] != 0u, __ATOMIC_ACQ_REL) != (cc[1] != 0u) && __atomic_load_n(&mi_unit, __ATOMIC_ACQUIRE)) {
+        /* #506: what the ZONE socket plays does not follow the MASTER knob either way. */
+        if (cc[1]) fprintf(stderr, "engine-ui-hook: DVS: Zone is on: the ZONE socket plays CH%u before its fader\n", cc[1]);
+        else fprintf(stderr, "engine-ui-hook: DVS: Zone is off: the ZONE socket plays the main mix\n");
+    }
+    if (cc[0] == 0x5fu && cc[1] <= 20u) MI_SET(mi.phones, mi_phones_more((int)cc[1] - 10));
 }
 
 /* DVS worker: a message to the mixer hardware, from a sequencer client of our own (Engine's is not ours to use from here). It has no port and no name, so
@@ -3078,6 +3223,29 @@ static void mi_lights(int (*real)(void *, void *), void *handle, const uchar *e)
     }
 }
 
+/* #506, for the journal only: how the mixer hardware of a PRIME 4 works while the hook does not change it, and whether its capture 3/4 are silent in Engine's
+ * way. With the settings poll, which runs on every unit and wakes every second or two anyway. */
+static void mi_journal(uint64_t now_ms) {
+    const unsigned rate = MI_GET(mi_out) ? MI_GET(mi_out_rate) : 0u; /* only the PRIME 4s have it */
+    if (!rate || !hf_on(HF_DVS)) return;
+    pthread_mutex_lock(&mi_mu);
+    const int spoken = mi_engine.ms != 0u, engines = mi_engine.way == MI_WAY_ENGINE && (int64_t)(now_ms - mi_engine.ms) >= 500;
+    pthread_mutex_unlock(&mi_mu);
+    const int first_look = !mi.journal.seen;
+    const enum mi_way way = mi_watch(&mi.journal, &mi);
+    static const char *const ways[] = {"", "in Engine's way", "as a computer's sound card", "mixing by itself, as after a reset"};
+    if (way && mi.journal.lines < 12u) {
+        mi.journal.lines++;
+        if (first_look) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware is found working %s (Engine has %s to it)\n", ways[way], spoken ? "spoken" : "not yet spoken");
+        else fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware now works %s, and the hook did not change it\n", ways[way]);
+    }
+    if (mi_silent(&mi.journal, &mi, engines && !MI_GET(mi.want), rate)) {
+        const uint32_t frames = MI_GET(mi.still_frames), most = MI_GET(mi.still_most);
+        if (!most) fprintf(stderr, "engine-ui-hook: DVS: capture 3/4 in the first %u s of Engine's way: exactly silent\n", frames / rate);
+        else fprintf(stderr, "engine-ui-hook: DVS: capture 3/4 in the first %u s of Engine's way: not silent, up to %u of 2147483647 (the hook takes up to 8192 for silence)\n", frames / rate, most);
+    }
+}
+
 HF_INTERPOSE(HF_UI_PACKS)
 int snd_seq_close(void *handle) {
     int (*real)(void *) = next_symbol(&seq_close_cache, "snd_seq_close");
@@ -3093,7 +3261,7 @@ int snd_seq_event_output_direct(void *handle, void *ev) {
     if (!real) return -ENOSYS;
     if (ev && is_engine() && hf_on(HF_DVS)) {
         if (mi_engine_says(handle, ev)) return SEQ_EV_SIZE;
-        mi_engine_zone(ev);
+        mi_engine_sets(ev);
         mi_lights(real, handle, ev);
     }
     if (!ev || !is_engine() || !hf_on(HF_UI_PACKS)) return real(handle, ev);
@@ -3729,10 +3897,12 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
             if (out[ch] != in[ch]) memmove(out[ch], in[ch], (size_t)frames * sizeof(float));
         return 1;
     }
-    if (main && !owner_main && amount > 0.0f && to_stock) {
-        /* A post-fader style handed back to stock with the knob still off centre (Off, or a failed bank): the processor on the spare
-         * node takes in what this node puts out, so stock's pre-fader effect must ease in over the same 30 ms as the processor eases
-         * out. Playing it at once would step the processor's own input (the mirror of the engage above). */
+    if (main && !owner_main && n->sk < 1.0f) {
+        /* A post-fader style gives the sound back to stock: with the knob still off centre (Off, or a failed bank), or because the knob is in the middle
+         * again while the style's tail rings out. The processor on the spare node takes in what this node puts out, so stock's pre-fader effect must ease
+         * in over the same 30 ms as the processor eases out. Playing it at once would step the processor's own input (the mirror of the engage above). In
+         * the middle it is transparent, but not at once: it was not asked while the style played, and comes back with what it held then. A knob that
+         * jumped back made a click of that, 10 to 12 dB under the song's peak. */
         float *x[2] = {n->z[0], n->z[1]};
         for (int ch = 0; ch < 2; ++ch) memcpy(x[ch], in[ch], (size_t)frames * sizeof(float));
         ((cfx_process_fn)cfx_process_original)(node, ins, in, outs, out, frames, a, b);
@@ -3745,7 +3915,7 @@ static int cfxn_run(struct cfx_channel *c, unsigned ci, int main, void *node, in
         n->sk = sk;
         return 1;
     }
-    return 0; /* stock runs here: in the centre band, and on the way back to it (stock's own effect eases in under the fade) */
+    return 0; /* stock runs here, whole again and bit for bit: in the centre band */
 }
 
 /* Audio thread. No lock, allocation or I/O; banks are cleared by the poll worker. */
@@ -4120,6 +4290,25 @@ __attribute__((unused)) static void fx_selector_poll(void) {
     fx_selector_poll_mode(1);
 }
 
+/* The clock of a core as the system has it set just now, for the lines about gaps: "; its clock: 1200 to 1608 MHz, ondemand". "" where there is none (a build host). */
+static const char *cpu_clock_dir = "/sys/devices/system/cpu";
+static void cpu_clock_says(unsigned core, char *out, size_t size) {
+    static const char *const names[3] = {"scaling_min_freq", "scaling_max_freq", "scaling_governor"};
+    char value[3][24] = {"", "", ""}, path[256];
+    *out = 0;
+    for (int i = 0; i < 3; i++) {
+        snprintf(path, sizeof path, "%s/cpu%u/cpufreq/%s", cpu_clock_dir, core, names[i]);
+        const int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) return;
+        const ssize_t n = read(fd, value[i], sizeof value[i] - 1);
+        close(fd);
+        if (n <= 0) return;
+        value[i][strcspn(value[i], "\n")] = 0;
+    }
+    const long low = strtol(value[0], NULL, 10) / 1000, high = strtol(value[1], NULL, 10) / 1000;
+    if (low > 0 && high > 0) snprintf(out, size, "; its clock: %ld to %ld MHz, %s", low, high, value[2]);
+}
+
 static void xrun_publish_once(void) {
     if (!is_engine() || !hf_on(HF_DSP_GUARDS)) return;
     uint64_t xruns = __atomic_load_n(&alsa_xrun_count, __ATOMIC_RELAXED);
@@ -4146,11 +4335,13 @@ static void xrun_publish_once(void) {
         while (sc_gap_read(&sound_gap, &told, &t)) {
             if (said >= 200) continue; // a card that fails at every block would push everything else out of the log
             said++;
-            char before[48] = "";
+            char before[48] = "", speed[32] = "", clock[96];
             if (t.before && t.before < 60000000u) snprintf(before, sizeof before, "; %.1f ms after the one before", t.before / 1e3);
+            if (t.speed) snprintf(speed, sizeof speed, " at %u %% of its speed", t.speed);
+            cpu_clock_says(t.core, clock, sizeof clock);
             fprintf(stderr, "engine-ui-hook: that gap: the card took %.1f ms, then %.1f ms until the sound was begun, %.1f ms for it (%.1f ms of work, pushed aside %u times, "
-                    "waited %u times, %u pages), %.1f ms to the card; a block lasts %.1f ms; core %u; the last input came %.1f ms before, %u gaps there%s\n",
-                    t.card / 1e3, t.wait / 1e3, t.sound / 1e3, t.work / 1e3, t.aside, t.paused, t.pages, t.way / 1e3, t.lasts / 1e3, t.core, t.input / 1e3, t.inputs, before);
+                    "waited %u times, %u pages), %.1f ms to the card; a block lasts %.1f ms; core %u%s%s; the last input came %.1f ms before, %u gaps there%s\n",
+                    t.card / 1e3, t.wait / 1e3, t.sound / 1e3, t.work / 1e3, t.aside, t.paused, t.pages, t.way / 1e3, t.lasts / 1e3, t.core, speed, clock, t.input / 1e3, t.inputs, before);
         }
     }
     char text[256], tmp[272], dir[256];
@@ -4214,6 +4405,142 @@ static void dp_read_initial_setting(void) {
 static int dp_active(void) {
     return is_engine() && __atomic_load_n(&drive_protect_installed, __ATOMIC_ACQUIRE) && hf_on(HF_DRIVE_PROTECT) &&
            __atomic_load_n(&drive_protect_enabled, __ATOMIC_ACQUIRE);
+}
+
+/* When the screen stood still (#506, screen_gap.h). */
+static struct sc_screen screen_gap;
+static int screen_threads[2]; /* ids: Engine's main thread, and the one that draws */
+static void screen_who(int which) {
+    if (!__atomic_load_n(&screen_threads[which], __ATOMIC_RELAXED)) __atomic_store_n(&screen_threads[which], (int)syscall(SYS_gettid), __ATOMIC_RELEASE);
+}
+static void screen_asked(void) { /* the main thread */
+    screen_who(0);
+    sc_screen_ask(&screen_gap, sound_gap_now());
+}
+static void screen_shown(void) { /* the thread that draws */
+    screen_who(1);
+    sc_screen_shown(&screen_gap, sound_gap_now());
+}
+static ssize_t screen_read(const char *path, char *to, size_t size) {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    const ssize_t n = fd < 0 ? -1 : read(fd, to, size - 1u);
+    if (fd >= 0) close(fd);
+    to[n > 0 ? n : 0] = '\0';
+    return n;
+}
+/* All threads of the unit that run at this moment, or wait for a drive: " name/core" each. Once for a gap, some hundreds of small files. */
+static void screen_busy(char *out, size_t size) {
+    static char path[96], line[512];
+    size_t used = 0u;
+    out[0] = '\0';
+    DIR *all = opendir("/proc");
+    for (const struct dirent *p; all && (p = readdir(all));) {
+        if (p->d_name[0] < '1' || p->d_name[0] > '9' || snprintf(path, sizeof path, "/proc/%.12s/task", p->d_name) < 0) continue;
+        DIR *tasks = opendir(path);
+        for (const struct dirent *t; tasks && (t = readdir(tasks));) {
+            if (t->d_name[0] < '1' || t->d_name[0] > '9' || snprintf(path, sizeof path, "/proc/%.12s/task/%.12s/stat", p->d_name, t->d_name) < 0 || screen_read(path, line, sizeof line) <= 0) continue;
+            const char *name = strchr(line, '('), *end = strrchr(line, ')');
+            if (!name || !end || end[1] != ' ' || (end[2] != 'R' && end[2] != 'D') || !strncmp(name, "(enginex-screen", 15)) continue;
+            const char *core = end + 2;
+            for (int field = 3; core && field < 39; field++) core = strchr(core + 1, ' ');
+            const int n = snprintf(out + used, size - used, " %.*s/%s%.*s", (int)(end - name - 1), name + 1, end[2] == 'D' ? "D" : "", core ? (int)strcspn(core + 1, " \n") : 0, core ? core + 1 : "");
+            if (n < 0 || (size_t)n >= size - used) { out[used] = '\0'; break; }
+            used += (size_t)n;
+        }
+        if (tasks) closedir(tasks);
+    }
+    if (all) closedir(all);
+}
+/* What Engine's main thread is in: 1 for anything but the wait of its event loop. call: the number of the system call, for the log. */
+static int screen_main_busy(int thread, char call[12]) {
+    char path[64], text[64];
+    snprintf(path, sizeof path, "/proc/self/task/%d/syscall", thread);
+    if (screen_read(path, text, sizeof text) <= 0) return -1;
+    snprintf(call, 12, "%.*s", (int)strcspn(text, " \n"), text);
+    static const char *const waits[] = {
+#if defined(__aarch64__)
+        "73", "22", "441" /* ppoll, epoll_pwait, epoll_pwait2 */
+#else
+        "168", "336", "414", "252", "346", "441" /* poll, ppoll and with 64 bits, epoll_wait, epoll_pwait, epoll_pwait2 */
+#endif
+    };
+    for (unsigned i = 0; i < sizeof waits / sizeof *waits; i++) if (!strcmp(call, waits[i])) return 0;
+    return 1;
+}
+static void screen_times(uint64_t v[2][2]) {
+    char path[64], text[96];
+    for (int k = 0; k < 2; k++) {
+        snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", __atomic_load_n(&screen_threads[k], __ATOMIC_ACQUIRE));
+        if (screen_read(path, text, sizeof text) <= 0 || !sc_screen_times(text, v[k])) v[k][0] = v[k][1] = 0u;
+    }
+}
+struct screen_look { uint64_t before[2][2]; int looked, main; char call[12], busy[400]; uint32_t told, omitted; uint64_t said, searched, longest; unsigned lines; };
+/* One look, twenty times a second. Returns what it printed. */
+static int screen_look(struct screen_look *w, uint64_t now) {
+    const uint32_t number = __atomic_load_n(&screen_gap.gap.number, __ATOMIC_ACQUIRE);
+    const int stands = sc_screen_stands(&screen_gap, now), main = __atomic_load_n(&screen_threads[0], __ATOMIC_ACQUIRE);
+    if (number == w->told) {
+        if (stands) {
+            char call[12] = "";
+            const int busy = main ? screen_main_busy(main, call) : -1;
+            if (busy > w->main) {
+                w->main = busy;
+                memcpy(w->call, call, sizeof call);
+            }
+            /* Another page opens, and the main thread sleeps again: nothing is late. */
+            if (!w->looked && (busy || __atomic_load_n(&screen_gap.first, __ATOMIC_RELAXED)) && (!w->searched || now - w->searched >= UINT64_C(10000000000))) {
+                screen_busy(w->busy, sizeof w->busy);
+                w->searched = now;
+                w->looked = 1;
+            }
+        } else if (__atomic_load_n(&screen_gap.run, __ATOMIC_RELAXED) >= SC_SCREEN_RUNS) { /* all is well: the deck view is drawn */
+            screen_times(w->before);
+            w->looked = 0;
+            w->main = -1;
+            w->busy[0] = w->call[0] = '\0';
+        }
+        return 0;
+    }
+    const struct sc_screen_gap g = {__atomic_load_n(&screen_gap.gap.from, __ATOMIC_RELAXED), __atomic_load_n(&screen_gap.gap.to, __ATOMIC_RELAXED), __atomic_load_n(&screen_gap.gap.asked, __ATOMIC_RELAXED), number};
+    uint64_t after[2][2];
+    screen_times(after);
+    for (int k = 0; k < 2; k++) for (int i = 0; i < 2; i++) after[k][i] = after[k][i] > w->before[k][i] ? (after[k][i] - w->before[k][i]) / 1000000u : 0u;
+    const uint64_t lasted = (g.to - g.from) / 1000000u;
+    const enum sc_screen_say what = sc_screen_judge(&screen_gap, &g, now, (after[0][0] + after[0][1]) * 2u > lasted ? 1 : w->main);
+    if (what == SC_SCREEN_LATER) return 0;
+    w->told = number;
+    int said = 0;
+    if (what != SC_SCREEN_NOTHING) {
+        if (lasted > w->longest) w->longest = lasted;
+        if ((!w->said || now - w->said >= UINT64_C(10000000000)) && w->lines < 200u) { /* a unit that hangs all the time must not push everything else out of the log */
+            char more[64] = "", asked[64] = "Engine's main thread did not ask for a picture";
+            if (what == SC_SCREEN_DRAWING) snprintf(asked, sizeof asked, "a picture was asked for after %u ms", (unsigned)((g.asked - g.from) / 1000000u));
+            if (w->omitted) snprintf(more, sizeof more, "; %u more since the last line, up to %u ms", w->omitted, (unsigned)w->longest);
+            fprintf(stderr, "engine-ui-hook: the screen stood still for %u ms: %s; drawing: %u ms of work, %u ms ready for a core; main thread: %u ms of work, %u ms ready, in call %s; busy then:%s%s\n",
+                    (unsigned)lasted, asked, (unsigned)after[1][0], (unsigned)after[1][1], (unsigned)after[0][0], (unsigned)after[0][1], w->call[0] ? w->call : "?", w->looked ? w->busy[0] ? w->busy : " nobody" : " ?", more);
+            w->said = now;
+            w->omitted = 0u;
+            w->longest = 0u;
+            w->lines++;
+            said = 1;
+        } else {
+            w->omitted++;
+        }
+    }
+    w->looked = 0;
+    w->main = -1;
+    w->busy[0] = w->call[0] = '\0';
+    return said;
+}
+static void *screen_watch(void *arg) {
+    static struct screen_look look = {.main = -1};
+    (void)arg;
+    prctl(PR_SET_NAME, "enginex-screen", 0, 0, 0);
+    for (;;) {
+        usleep(50000);
+        (void)screen_look(&look, sound_gap_now());
+    }
+    return NULL;
 }
 
 /* Perf wave 2, Web Console switch "Rest the screen while the deck view is hidden" (settings.conf
@@ -4334,7 +4661,11 @@ static int rest_hidden_drop(void *item) {
     if (!item || !is_engine() || !rest_is_waveform(item)) return 0;
     int (*is_visible)(const void *) =
         (int (*)(const void *))next_symbol_ver(&qqi_visible_cache, "_ZNK10QQuickItem9isVisibleEv", "Qt_6");
-    if (!is_visible || is_visible(item)) return 0;
+    if (!is_visible) return 0;
+    if (is_visible(item)) {
+        screen_asked();
+        return 0;
+    }
     int index = rest_mark_index(item);
     if (index < 0 || !rest_still(item, index)) return 0;
     rest_hidden_poll(mono_ms_now());
@@ -4396,6 +4727,7 @@ static int tg_applied_stale_gone;                  /* the applied file of an ear
 static int tg_status_fd = -1;                      /* the applied-gain file for the deck badge; poll thread only */
 static struct sc_tg_applied tg_status[SC_TG_CHANNELS]; /* what the file holds (seq: the last even one written) */
 static uint32_t tg_player_target_bits[SC_TG_CHANNELS] = {0x3f800000u, 0x3f800000u, 0x3f800000u, 0x3f800000u};
+static int tg_gave;                                /* a channel has a gain of Track Gain's, which may be some time after the setting */
 static struct sc_tg_player_smoother tg_player_smooth[2];
 
 /* Called by the stub right after Engine built a TrimControl for mixer channel mcc+mcc_index. */
@@ -4489,7 +4821,7 @@ static void track_gain_poll(void) {
         tg_applied_stale_gone = 1;
         unlink(SC_TG_APPLIED_PATH);
     }
-    int level = __atomic_load_n(&tg_level, __ATOMIC_RELAXED);
+    int level = __atomic_load_n(&tg_level, __ATOMIC_RELAXED), gave = 0;
     const uint64_t epoch = __atomic_load_n(&tg_epoch_ns, __ATOMIC_RELAXED);
     if (level != SC_TG_OFF) track_gain_map_feed();
     for (unsigned ch = 0; ch < SC_TG_CHANNELS; ch++) {
@@ -4508,7 +4840,10 @@ static void track_gain_poll(void) {
         /* A gain applies only to the track loaded now in this Engine process: a record posted before the process
          * started (the file outlives it) counts as "no record" until stream-sync posts again. */
         int usable = have && sc_tg_fresh(&r, epoch);
-        if (usable && sc_tg_gain_db(&r, level, tg.ceiling_db, &db)) want = sc_tg_db_to_lin(db);
+        if (usable && sc_tg_gain_db(&r, level, tg.ceiling_db, &db)) {
+            want = sc_tg_db_to_lin(db);
+            gave = 1;
+        }
         if (tg.player_mode) {
             uint32_t bits;
             memcpy(&bits, &want, sizeof bits);
@@ -4519,6 +4854,7 @@ static void track_gain_poll(void) {
         sc_tg_applied_make(ch, usable ? &r : NULL, level, tg.ceiling_db, &ap);
         if (level == SC_TG_OFF || have || !tg_feed) track_gain_publish(ch, &ap); /* a torn read keeps the last record */
     }
+    __atomic_store_n(&tg_gave, gave, __ATOMIC_RELEASE);
 }
 
 /* How often the poll thread must wake to follow loads: 0 while the feature has nothing to do. */
@@ -4735,6 +5071,22 @@ static int headphone_pair_of(const char *code) {
     return 0;
 }
 
+/* #64 Auto-Gain: where a full-level song comes out on an output pair (sc_gain.full), 1 being full scale. One number for each model that takes its output
+ * down, measured in its real 5.4.0 Engine with a full-level tone, the trim at its 0 mark, fader and MASTER up; a model that is not listed has nothing to
+ * spare. PRIME GO, GO+ and SYSTEM ONE take the Main output down but not the headphones: there the headphones stay against full scale. The Mixstream Pro Go
+ * takes only its speakers down, which are its third pair. SYSTEM ONE's number is a song's, not a tone's: a tone comes out at 0.349, but the mixer turns the
+ * phases of the bands against each other, and a mastered song's peaks come out 4.5 dB higher than that against its average (official software alike; 1.2 dB
+ * on the PRIME 2). Auto-Gain goes by peaks: with the tone's number a quiet song came up by 1 dB where the others give it 4. */
+static float auto_gain_full_of(const char *code, int pair) {
+    static const struct { char code[6]; float full; char phones_too; } boards[] = {
+        {"JC11", 0.1810f, 1}, {"JC11S", 0.1810f, 1}, {"JC16", 0.4006f, 1}, {"JP11", 0.4006f, 0}, {"JP11S", 0.4006f, 0}, {"RMZ2", 0.5000f, 0},
+    };
+    if (!strcmp(code, "NH10")) return pair == 2 ? 0.4006f : 1.0f;
+    for (unsigned i = 0; i < sizeof boards / sizeof *boards; i++)
+        if (!strcmp(code, boards[i].code)) return !boards[i].phones_too && pair == headphone_pair_of(code) ? 1.0f : boards[i].full;
+    return 1.0f;
+}
+
 /* #534: the headphone pair of every model that has a headphone socket, for the sound of a Mod: with the PRIME 4 and PRIME 4+, whose mixer chip plays the
  * software's third pair and has the knob. full: how loud a song at full level comes out there with the knob at full, measured in each model's real 5.4.0
  * Engine with the channel's CUE on: a Mod at full is as loud as that. knob: Engine's own volume is the knob. */
@@ -4747,6 +5099,49 @@ static const struct mod_sound_board *mod_sound_board(const char *code) {
     return NULL;
 }
 
+/* A member of one of Engine's objects, only when it is the class expected there. */
+static const char *ag_member(const char *object, size_t at, uintptr_t vtable) {
+    const char *m = NULL;
+    uintptr_t is = 0;
+    memcpy(&m, object + at, sizeof m);
+    if (m) memcpy(&is, m, sizeof is);
+    return is == vtable ? m : NULL;
+}
+static int ag_knob_take(struct ag_knob *k, const char *mixer, size_t channel, uint32_t channel_vt, size_t volume) {
+    const char *c = ag_member(mixer, channel, ag_base + channel_vt);
+    const char *v = c ? ag_member(c, volume, ag_base + ag_site->volume_vt) : NULL;
+    const char *f = v ? ag_member(v, ag_site->fader, ag_base + ag_site->fader_vt) : NULL;
+    if (!f || !(k->top > 0.0f)) return 0;
+    k->vtable = ag_base + ag_site->fader_vt;
+    __atomic_store_n(&k->fader, f, __ATOMIC_RELEASE);
+    return 1;
+}
+/* #64, poll thread: Engine's MASTER, Booth and speaker faders. Not before the sound runs: then the mixer is built. */
+static void ag_knobs_look(void) {
+    if (!ag_site || __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED) < 200) return;
+    const char *mixer = __atomic_load_n(&ag_mixer, __ATOMIC_ACQUIRE);
+    if (!mixer || mixer == ag_looked) return;
+    if (mixer != ag_seen) { /* one round later: its constructor has returned by then */
+        ag_seen = mixer;
+        return;
+    }
+    ag_looked = mixer;
+    uintptr_t is = 0;
+    memcpy(&is, mixer, sizeof is);
+    int main_found = 0, booth_found = 0, speaker_found = 0;
+    __atomic_store_n(&ag_main.fader, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&ag_booth.fader, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&ag_speaker.fader, NULL, __ATOMIC_RELEASE);
+    if (is == ag_base + ag_site->mixer_vt) {
+        main_found = ag_knob_take(&ag_main, mixer, ag_site->output, ag_site->output_vt, ag_site->output_volume);
+        booth_found = ag_booth_pair && ag_knob_take(&ag_booth, mixer, ag_site->booth, ag_site->booth_vt, ag_site->booth_volume);
+        speaker_found = ag_speaker_pair && ag_site->speaker_vt &&
+                        ag_knob_take(&ag_speaker, mixer, ag_site->speaker, ag_site->speaker_vt, ag_site->speaker_volume);
+    }
+    fprintf(stderr, "engine-ui-hook: Auto-Gain goes with%s%s%s%s\n", main_found ? " MASTER" : "", booth_found ? " and Booth" : "",
+            speaker_found ? " and the speakers" : "", main_found ? "" : " no MASTER knob: the mixer is not what it was");
+}
+
 static void lim_poll_step(int fs_event, int inotify_active) {
     fx_selector_poll_mode(fs_event || !inotify_active);
     cfx_poll();
@@ -4756,11 +5151,13 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     track_gain_poll();
     song_sound_poll();
     mod_sound_poll();
+    ag_knobs_look();
     xrun_publish_once();
     uint64_t now_ms = mono_ms_now();
     int audio_busy = audio_activity_update(now_ms);
     (void)audio_activity_publish_at(now_ms, audio_busy);
     (void)trim_check_at(now_ms, fs_event || !inotify_active);
+    mi_journal(now_ms); /* #506 */
     static struct stat previous;
     static int had_settings;
     static char last_settings_path[PATH_MAX];
@@ -4799,6 +5196,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int song_sound = 1;
     float mic_beats = 0.5f, mic_echo = 0.0f;
 #if !defined(__aarch64__)
+    int roll_pads = 0;
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
     uint32_t j_curve = SC_JOG_CURVE_STOCK, j_max = SC_JOG_MAX_100;
 #endif
@@ -4821,6 +5219,10 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "output_eq_mid=", 14)) eq_db[1] = atoi(line + 14);
             else if (!strncmp(line, "output_eq_high=", 15)) eq_db[2] = atoi(line + 15);
             else if (!strncmp(line, "stems_fx=1", 10)) stems_fx = 1;
+#if !defined(__aarch64__)
+            else if (!strncmp(line, "custom_pads=", 12))
+                roll_pads = strstr(line + 12, "VOCAL_ROLL_") || strstr(line + 12, "DRUM_ROLL_");
+#endif
             else if (!strncmp(line, "stems_eq_past=only", 18)) stems_solo = 1;
             else if (!strcmp(line, "auto_mix=1\n") || !strcmp(line, "auto_mix=1")) auto_mix = 1;
             else if (!strncmp(line, "track_sound=", 12)) song_sound = song_sound_of(line + 12);
@@ -4895,8 +5297,20 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     int phono_ok = player_bypass && hf_on(HF_DSP_GUARDS) && hf_on(HF_PHONO_OUT);
     int eff_phono_a = phono_ok ? phono_a : SC_PHONO_LINE;
     int eff_phono_b = phono_ok ? phono_b : SC_PHONO_LINE;
+    {
+        char code[16] = "";
+        if (alsa_read_trimmed_line(product_code_path, code, sizeof code))
+            for (int p = 0; p < 8; p++) {
+                const float full = auto_gain_full_of(code, p);
+                uint32_t bits;
+                memcpy(&bits, &full, sizeof bits);
+                __atomic_store_n(&gain_full_bits[p], bits, __ATOMIC_RELAXED);
+            }
+        const struct mod_sound_board *knob = mod_sound_board(code);
+        __atomic_store_n(&gain_knob_pair, knob && knob->knob ? knob->pair : 0, __ATOMIC_RELAXED);
+    }
     __atomic_store_n(&lim_enabled, on, __ATOMIC_RELAXED);
-    __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELAXED);
+    __atomic_store_n(&gain_enabled, gain, __ATOMIC_RELEASE);
     {
         char code[16] = "";
         // Hardware reason: only the PRIME 4's second output pair is measured to be Booth; on others it can be the headphones.
@@ -4930,6 +5344,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         mic_echo_settings(mic_echo);
 #if !defined(__aarch64__)
         stem_fx_settings(stems_fx);
+        stem_roll_settings(stems_fx && roll_pads);
 #endif
         stem_solo_settings(stems_solo);
         song_sound_settings(song_sound);
@@ -5222,7 +5637,8 @@ struct dvs_inputs {
     uint64_t turned_ms[4];   /* and when its record last turned */
     int32_t reply[4];        /* enginex-dvsd's last answer: carrier, */
     uint8_t reply_pair[4];   /* and the pair it is about (1..4) */
-    uint8_t reply_curve;     /* bit per deck: its record comes without a phono preamp */
+    uint8_t reply_curve;     /* bit per deck: its record comes without a phono preamp, */
+    uint16_t reply_dull;     /* four bits per deck: and so much of its treble is missing */
     unsigned char rx[sizeof(struct dvs_ipc_reply)];
     size_t rx_len;
 };
@@ -5273,9 +5689,13 @@ static void dvs_inputs_listen(struct dvs_inputs *in, int16_t pcm[4][DVS_RT_MAX_F
 
 /* Lets the audio thread move a deck only while its record is known and was heard in the last 2 s. */
 static void dvs_inputs_publish(const struct dvs_inputs *in, uint64_t now) {
-    uint32_t curve = 0u;
+    uint32_t curve = 0u, dull = 0u;
     for (unsigned d = 0u; d < 4u; d++)
-        if ((in->reply_curve >> d & 1u) && in->reply_pair[d] == dvs_rt_deck_pair(&dvs_ring, d) + 1u) curve |= UINT32_C(1) << d;
+        if ((in->reply_curve >> d & 1u) && in->reply_pair[d] == dvs_rt_deck_pair(&dvs_ring, d) + 1u) {
+            curve |= UINT32_C(1) << d;
+            dull |= in->reply_dull & UINT32_C(15) << 4u * d;
+        }
+    if (__atomic_load_n(&dvs_ring.dull, __ATOMIC_RELAXED) != dull) __atomic_store_n(&dvs_ring.dull, dull, __ATOMIC_RELAXED);
     if (__atomic_load_n(&dvs_ring.curve, __ATOMIC_RELAXED) != curve) __atomic_store_n(&dvs_ring.curve, curve, __ATOMIC_RELEASE);
     for (unsigned d = 0u; d < 4u; d++) {
         unsigned p = dvs_rt_deck_pair(&dvs_ring, d);
@@ -5299,13 +5719,14 @@ static void dvs_inputs_hear_daemon(struct dvs_inputs *in, int fd) {
         memcpy(in->reply, r.carrier, sizeof in->reply);
         memcpy(in->reply_pair, r.pair, sizeof in->reply_pair);
         in->reply_curve = r.curve;
+        in->reply_dull = r.dull;
     }
 }
 
 static void dvs_inputs_forget_daemon(struct dvs_inputs *in) {
     memset(in->reply, 0, sizeof in->reply);
     memset(in->reply_pair, 0, sizeof in->reply_pair);
-    in->reply_curve = 0;
+    in->reply_curve = in->reply_dull = 0;
     in->rx_len = 0;
 }
 
@@ -5356,6 +5777,49 @@ static int dvs_ipc_send_packet(int fd, const struct dvs_ipc_hdr *h, int16_t pcm[
     return 0;
 }
 
+/* How Key Lock fared on the decks that a record drives (#506): one line, and the next no sooner than a minute later, for whoever hears a song change its pitch for a
+ * moment. DVS worker. */
+static int dvs_key_tell(uint64_t now, char *line, size_t size) {
+    static uint64_t told;
+    static uint32_t before[4][5];
+    int used = 0;
+    if (told && now - told < 60000u) return 0;
+    for (unsigned d = 0u; d < 4u; d++) {
+        const struct dvs_run *r = &dvs_runs[d];
+        const uint32_t *const from[5] = {&r->hand.clicks, &r->hands, &r->wrong, &r->gone, &dvs_key_again[d]};
+        uint32_t n[5], any = 0u;
+        for (unsigned k = 0u; k < 5u; k++) {
+            const uint32_t is = __atomic_load_n(from[k], __ATOMIC_RELAXED);
+            any |= n[k] = is - before[d][k];
+            before[d][k] = is;
+        }
+        if (!any || used < 0 || (size_t)used >= size) continue;
+        if (n[2] > n[1]) n[1] = n[2]; /* it was let go of before the last line */
+        used += snprintf(line + used, size - (size_t)used, "%s deck %u let go of it for a hand %u, for a click %u, without its record %u; kept it over a click %u, over a scratch of Engine's %u",
+                         used ? ";" : "", d + 1u, n[1] - n[2], n[2], n[3], n[0], n[4]);
+    }
+    if (used) told = now;
+    return used;
+}
+
+/* #506: what arrives on each input of a PRIME 4, as the decks read it: the loudest of each minute of DVS, for whoever reads the journal afterwards. DVS worker. */
+static int dvs_levels_tell(uint64_t now, const uint16_t chan[DVS_RT_MAX_CHANNELS], char *line, size_t size) {
+    static uint64_t since, last;
+    static unsigned most[DVS_RT_MAX_CHANNELS];
+    if (!last || now - last > 2000u) { /* DVS has just come on */
+        since = now;
+        memset(most, 0, sizeof most);
+    }
+    last = now;
+    for (unsigned c = 0u; c < DVS_RT_MAX_CHANNELS; c++)
+        if (chan[c] > most[c]) most[c] = chan[c];
+    if (now - since < 60000u) return 0;
+    snprintf(line, size, "1/2 %u/%u, 3/4 %u/%u, 5/6 %u/%u, 7/8 %u/%u", most[0], most[1], most[2], most[3], most[4], most[5], most[6], most[7]);
+    since = now;
+    memset(most, 0, sizeof most);
+    return 1;
+}
+
 /* PRIME 4 / PRIME 4+: hands CH3 over while a deck needs it (mixer_inputs.h). DVS worker. */
 static void mi_tick(uint64_t now_ms) {
     struct alsa_pcm_info take;
@@ -5376,7 +5840,7 @@ static void mi_tick(uint64_t now_ms) {
         __atomic_store_n(&mi_card, card, __ATOMIC_RELEASE);
         dvs_refresh_deck_bindings_locked(dvs_bind_board, __atomic_load_n(&dvs_capture_pair_count, __ATOMIC_ACQUIRE));
         pthread_mutex_unlock(&dvs_bind_mu);
-        if (card) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now (%u ms); the master is 6 dB quieter\n", (unsigned)(now_ms - mi_change.since));
+        if (card) fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware sends CH3 and CH4 now (%u ms); the master is 10 dB quieter\n", (unsigned)(now_ms - mi_change.since));
     }
     if (mi_change.state != before && (mi_change.state == MI_SECOND || mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED)) {
         /* The hardware is seen to have changed over, and has sent its idea of the CUE and the FX select lights, going there and coming back. */
@@ -5384,11 +5848,16 @@ static void mi_tick(uint64_t now_ms) {
         __atomic_store_n(&mi_relight, 15u, __ATOMIC_RELEASE);
     }
     if (mi_change.state != before && (mi_change.state == MI_FIRST || mi_change.state == MI_REFUSED) && before != MI_REFUSED)
-        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up%s\n", MI_GET(mi.lower) || MI_GET(mi.rising) ? "; the decks come up by 6 dB in 4 s of music" : "");
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware works as Engine set it up%s\n", MI_GET(mi.lower) || MI_GET(mi.rising) ? "; the decks come up by 10 dB in 6 s of music" : "");
     if (before == MI_ASKED2 && mi_change.state == MI_SECOND && mi_change.stays == MI_BACKS)
-        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 6 dB quieter, and it is asked again\n");
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware does not go back: the decks stay 10 dB quieter, and it is asked again\n");
     if (mi_change.state != before && mi_change.state == MI_REFUSED)
         fprintf(stderr, "engine-ui-hook: DVS: asked for CH3, the mixer hardware %s: CH4 is the only input\n", mi_change.why);
+    if (mi_change.left && mi_change.odd < 12u) { /* #506 */
+        mi_change.odd++;
+        fprintf(stderr, "engine-ui-hook: DVS: the mixer hardware went back to Engine's way by itself\n");
+    }
+    mi_change.left = 0;
     const int other = MI_GET(mi_other), taken = in && !(alsa_meta_unpack((const void *)in, __atomic_load_n(&dvs_capture_meta, __ATOMIC_ACQUIRE), &take) && mi_block(&take));
     const uint8_t ch3 = !wanted ? DVS_CH3_USED : zone ? DVS_CH3_ZONE : mi_change.state == MI_REFUSED ? DVS_CH3_REFUSED
                       : mi_change.state != MI_FIRST || (streams && set_up) ? DVS_CH3_USED : other || taken ? DVS_CH3_FORMAT : DVS_CH3_SETUP;
@@ -5495,6 +5964,9 @@ static void *dvs_worker_thread(void *arg) {
             if (nf > DVS_IPC_MAX_FRAMES) nf = DVS_IPC_MAX_FRAMES;
             dvs_inputs_listen(&in, pcm, nf, cur_rate, now_ms);
             dvs_missing_listen(chan_peaks, nf, cur_rate);
+            char levels[96];
+            if (__atomic_load_n(&mi_unit, __ATOMIC_ACQUIRE) && dvs_levels_tell(now_ms, chan_peaks, levels, sizeof levels))
+                fprintf(stderr, "engine-ui-hook: DVS: loudest on each input in the last minute, of 32767: %s\n", levels);
             if (sock_fd >= 0) {
                 dvs_fill_ipc_hdr(&hdr, cur_rate, bound, want, pair_peaks, chan_peaks, &in, now_ms);
                 hdr.frames = (uint16_t)nf;
@@ -5531,6 +6003,8 @@ static void *dvs_worker_thread(void *arg) {
         if (!got_any) dvs_hush_tick(0u, now_ms);
         if (in.reply[1] && dvs_turned_within(&in, 1u, now_ms, DVS_HEARD_MS)) dvs_deck2_settle(in.reply_pair[1], now_ms);
 
+        char keys[600];
+        if (dvs_key_tell(now_ms, keys, sizeof keys)) fprintf(stderr, "engine-ui-hook: DVS: Key Lock:%s\n", keys);
         uint32_t driven = __atomic_load_n(&dvs_scratch_decks, __ATOMIC_RELAXED);
         if (driven != logged_decks) {
             for (unsigned d = 0u; d < 4u; d++)
@@ -5570,6 +6044,7 @@ static void start_feature_workers(int dsp_ready) {
     else if (hf_on(HF_UI_PACKS) || hf_on(HF_DSP_GUARDS) || hf_on(HF_DRIVE_PROTECT) || hf_on(HF_SONG_SOUND) ||
              __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) start_thread(lim_poll);
     if (ls_hooks_installed) start_thread(ls_poll_thread);
+    if (hf_on(HF_UI_PACKS)) start_thread(screen_watch);
 #if !defined(__aarch64__) && !defined(ENGINE_UI_HOOK_TEST)
     if ((shadow_regrid_enabled || stream_ov_replay_enabled) && shadow_regrid_sock_fd >= 0) start_thread(shadow_regrid_listener);
     start_shadow_line();
@@ -5711,6 +6186,10 @@ struct engine_build {
     // The official microphone echo (mic_echo_beat.h): the vtable of its class, what stands in slots 2 and 3, one block of sound with the effect on and
     // with it off (an echo rings out), and the vtables of the echo inside it and of that one's list of beats. 0: not verified, not installed.
     uint32_t mic_echo_vtable, mic_echo_on_fn, mic_echo_off_fn, mic_echo_inner_vtable, mic_echo_list_vtable;
+    uint32_t djdelay_mix_gains_fn;
+    uint32_t djdelay_mix_gains_prefix[4];
+    uint32_t dual_filter_vtable, dual_filter_set_target_fn;
+    uint32_t dual_filter_set_target_prefix[4];
     // #336 S5: zoomed waveform builder & tile render guards (HF_DSP_GUARDS).
     // LibrarianTrackData::startWaveformBuilder and RMSNodeCache::populateNode vtable
     // slots, target function offsets, and 8-byte code prefixes.
@@ -5792,6 +6271,8 @@ struct engine_build {
     uint32_t tt_bpm_slot, tt_bpm_fn, tt_task_slot, tt_task_fn, tt_save[2];
     uint16_t tt_invoker;
     uint32_t tt_cover_slot, tt_cover_fn; // the same for ReimportTrackMetadataJob, which makes a new song's cover (#584)
+    // field_guard.h: the functions that decode a library row's beatData and its overview from the uncompressed bytes. 0: not verified.
+    uint32_t beat_decode_fn, overview_decode_fn;
 };
 static const struct engine_build *build;
 
@@ -7052,6 +7533,8 @@ static void hook_flanger(void *self, float *const *input, float *const *output, 
 typedef uint32_t (*audio_callback_fn)(void *, void *, int, const float *const *, int, float *const *, int);
 static struct sc_lim master_lim[8];
 static struct sc_gain master_gain[8];
+static uint8_t gain_heard[8]; // Auto-Gain is in this pair's sound: switched on, or on its way back to unity
+static int gain_handed;       // the block before was one of a mixer's hand-over
 // #49: in the 4-deck layout a player's 4-channel device (two stereo pairs) leaves
 // decks 3 and 4 without output buffers, and Engine skips rendering them ("Mixer
 // skipped ... unassigned output buffer"): their playheads stand still. All four
@@ -7545,6 +8028,38 @@ static float mod_sound_cue(void) {
     }
     return hp_smooth.init && __atomic_load_n(&hp_pair, __ATOMIC_RELAXED) ? gain * (float)hp_smooth.cur : gain;
 }
+/* #64 Auto-Gain: how far a level knob in the software is open, 1 at its top. A shut knob is -60 dB, so that nothing is divided by it. The largest of the
+ * last blocks: what Engine had computed before a turn is not taken for a louder song. Audio thread only. */
+static float ag_open(struct ag_knob *k, const char *fader) {
+    float open = 1.0f, now = 0.0f;
+    if (fader) {
+        uintptr_t is;
+        memcpy(&is, fader, sizeof is);
+        memcpy(&now, fader + CUE_FADER_NOW, sizeof now);
+        if (is == k->vtable && now >= 0.0f && now < k->top) open = now / k->top; /* not that object any more: as with the knob at its top */
+    }
+    if (open < 0.001f) open = 0.001f;
+    k->seen[k->at++ % AG_SEEN] = open;
+    for (unsigned i = 0; i < AG_SEEN; i++)
+        if (k->seen[i] > open) open = k->seen[i];
+    return open;
+}
+/* Each output pair's knob, read in every block, so that a turn while Auto-Gain rests is not old news when it comes back. */
+static void auto_gain_knobs(float open[8], int phones_pair) {
+    for (int p = 0; p < 8; p++) open[p] = 1.0f;
+    open[0] = ag_open(&ag_main, __atomic_load_n(&ag_main.fader, __ATOMIC_ACQUIRE));
+    if (ag_booth_pair > 0 && ag_booth_pair < 8) open[ag_booth_pair] = ag_open(&ag_booth, __atomic_load_n(&ag_booth.fader, __ATOMIC_ACQUIRE));
+    if (ag_speaker_pair > 0 && ag_speaker_pair < 8) open[ag_speaker_pair] = ag_open(&ag_speaker, __atomic_load_n(&ag_speaker.fader, __ATOMIC_ACQUIRE));
+    if (phones_pair > 0 && phones_pair < 8) {
+        const char *cue = __atomic_load_n(&cue_volume, __ATOMIC_ACQUIRE);
+        float extra = 0.0f;
+        if (cue) memcpy(&extra, cue + CUE_FADER_EXTRA, sizeof extra);
+        ag_phones.vtable = cue_volume_vtable;
+        ag_phones.top = CUE_FULL;
+        open[phones_pair] = ag_open(&ag_phones, extra == CUE_FULL ? cue : NULL);
+    }
+}
+
 /* The Mods into the headphone pair. Only there: a unit whose output has no such pair, or gives one buffer to two outputs, plays none. While a PRIME 4 hands
  * its CH3 over (mixer_inputs.h) they rest: its hardware then has the headphones where Booth is otherwise, and changes over by itself when it is lost. */
 static void mod_sound_play(struct ms_sound *s, int channels, float *const *out, int frames, unsigned rate) {
@@ -7562,6 +8077,9 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     struct timespec began, done; // what the whole block takes, for song_guard.h
     flush_zero_block();
     clock_gettime(CLOCK_MONOTONIC, &began);
+#if !defined(__aarch64__)
+    sc_roll_clock(&began);
+#endif
     const int gap_host = out && out_channels > 0 && frames > 0 && host == bt_key; // the output whose blocks are counted: a second one has a clock of its own
     if (gap_host)
         sc_gap_begin(&sound_gap, (uint64_t)began.tv_sec * 1000000000u + (uint64_t)began.tv_nsec, sound_gap_load());
@@ -7627,23 +8145,37 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
     int tg_active = tg_inst && __atomic_load_n(&tg_level, __ATOMIC_RELAXED) != SC_TG_OFF;
     // While a PRIME 4 hands CH3 over (mixer_inputs.h) the master gets 14 dB on its way out. Auto-Gain ahead of that would only press it into the
     // limiter there: 7 dB of it, all the time. It rests, and changes over in the same silence.
-    int gain = !tg_active && __atomic_load_n(&gain_enabled, __ATOMIC_RELAXED) && !MI_GET(mi.now);
+    const int handed = MI_GET(mi.now) != 0;
+    int gain = !tg_active && __atomic_load_n(&gain_enabled, __ATOMIC_ACQUIRE) && !handed;
     // Auto-Gain (#64) always runs into the limiter, so a boost never clips.
     // So does the Output EQ, on the pairs it plays on.
     int lim_all = gain || __atomic_load_n(&lim_enabled, __ATOMIC_RELAXED);
+    float knob_open[8];
+    auto_gain_knobs(knob_open, __atomic_load_n(&gain_knob_pair, __ATOMIC_RELAXED));
     const int phones = __atomic_load_n(&hp_pair, __ATOMIC_ACQUIRE); // never the first pair, which is Main
     if (out && frames > 0)
         for (int ch = 0; ch < out_channels && ch < 16; ch += 2) {
             float *r = ch + 1 < out_channels ? out[ch + 1] : NULL;
-            if (gain) {
-                sc_gain_set_rate(&master_gain[ch / 2], rate);
-                sc_gain_planar(&master_gain[ch / 2], out[ch], r, (unsigned)frames);
+            struct sc_gain *g = &master_gain[ch / 2];
+            // Its switch in the middle of a song: up to 9 dB would come or go from one sample to the next. Switched on it begins at unity and rises as
+            // for any quiet song; switched off it goes back as for a louder one. So it does when Track Gain is switched on, until that one has a gain for a
+            // song: from then on it is out of the way before that one is there. Not across a mixer's hand-over, which has its own silence.
+            if (gain && !gain_heard[ch / 2] && !gain_handed) g->gain = 0.0f;
+            const int boosted = gain_heard[ch / 2] = gain || (gain_heard[ch / 2] && !handed && g->gain > 1.0f);
+            if (boosted) {
+                const uint32_t full = __atomic_load_n(&gain_full_bits[ch / 2], __ATOMIC_RELAXED);
+                memcpy(&g->full, &full, sizeof full);
+                g->full *= knob_open[ch / 2];
+                g->leaving = gain ? 0 : tg_active && __atomic_load_n(&tg_gave, __ATOMIC_ACQUIRE) ? 2 : 1;
+                sc_gain_set_rate(g, rate);
+                sc_gain_planar(g, out[ch], r, (unsigned)frames);
             }
             const int loud = phones && ch == phones * 2 && hp_gain_block(phones, out[ch], r, (unsigned)frames, rate);
-            if (!lim_all && !loud && !(ch < 4 && oeq_limit[ch / 2])) continue;
+            if (!lim_all && !boosted && !loud && !(ch < 4 && oeq_limit[ch / 2])) continue;
             sc_lim_set_rate(&master_lim[ch / 2], rate);
             sc_lim_planar(&master_lim[ch / 2], out[ch], r, (unsigned)frames);
         }
+    gain_handed = handed;
     // Final master-bus finiteness barrier before live tap, BT capture, and DAC.
     if (out && frames > 0) sc_dsp_sanitize_master_planar(out, out_channels, frames);
     uint64_t callback_generation = __atomic_add_fetch(&live_capture_callback_generation, 1u, __ATOMIC_RELAXED);
@@ -7684,8 +8216,10 @@ static uint32_t hook_master_output(void *host, void *context, int in_channels, c
         song_guard_look((uint64_t)((int64_t)(done.tv_sec - began.tv_sec) * 1000000000 + done.tv_nsec - began.tv_nsec), (unsigned)frames, render ? render : rate);
         if (gap_host) {
             const unsigned heard_at = render ? render : rate;
-            sc_gap_done(&sound_gap, (uint64_t)done.tv_sec * 1000000000u + (uint64_t)done.tv_nsec, sound_gap_load(),
-                        heard_at ? (uint32_t)((uint64_t)frames * 1000000u / heard_at) : 0, (uint32_t)sched_getcpu());
+            const uint32_t lasts = heard_at ? (uint32_t)((uint64_t)frames * 1000000u / heard_at) : 0;
+            const uint64_t end = (uint64_t)done.tv_sec * 1000000000u + (uint64_t)done.tv_nsec;
+            const struct sc_gap_load load = sound_gap_load();
+            sc_gap_done(&sound_gap, end, load, lasts, (uint32_t)sched_getcpu(), sc_gap_due(&sound_gap, end, lasts) ? sound_gap_quick() : 0);
             if (!__atomic_load_n(&sound_gap_on, __ATOMIC_RELAXED) || !pthread_equal(sound_gap_thread, pthread_self())) { // the first block, or Engine has begun a new thread
                 __atomic_store_n(&sound_gap_on, 0, __ATOMIC_RELEASE);
                 sound_gap_thread = pthread_self();
@@ -7743,6 +8277,26 @@ static int dsp_buffers_overlap(const float *a, const float *b, uint32_t frames) 
     return (uint64_t)(x > y ? x - y : y - x) < (uint64_t)frames * sizeof(float);
 }
 
+static uintptr_t filter_endstop_vtable;
+static sc_smoother_set_target_fn filter_endstop_set_target;
+static dsp_process_fn filter_endstop_standalone_orig;
+#if defined(__aarch64__)
+static const struct sc_filter_endstop_layout filter_endstop_layout = SC_FILTER_ENDSTOP_ARM64;
+#else
+static const struct sc_filter_endstop_layout filter_endstop_layout = SC_FILTER_ENDSTOP_ARMHF;
+#endif
+
+static inline int filter_endstop_before(void *common, uint32_t frames) {
+    return frames && filter_endstop_set_target && common && *(const uintptr_t *)common == filter_endstop_vtable
+        ? sc_filter_endstop_before(common, &filter_endstop_layout, filter_endstop_set_target) : 0;
+}
+
+static void hook_filter_endstop_only(void *common, float *const *input, float *const *output, uint32_t frames) {
+    const int restore_bypass = filter_endstop_before(common, frames);
+    filter_endstop_standalone_orig(common, input, output, frames);
+    sc_filter_endstop_after(common, &filter_endstop_layout, restore_bypass);
+}
+
 static void hook_fx_common_chain(void *common, float *const *input, float *const *output, uint32_t frames) {
     // This runs on several RR49 render threads, one common per effect. Each has
     // its own ramp slot, owned (try-acquire only, never waiting) from enter to
@@ -7766,7 +8320,9 @@ static void hook_fx_common_chain(void *common, float *const *input, float *const
         memcpy(dry_r, input[1], (size_t)snap * sizeof(float));
         saved_dry = 1;
     }
+    const int restore_bypass = filter_endstop_before(common, frames);
     ((dsp_process_fn)dsp_originals[DSP_COMMON])(common, input, output, frames);
+    sc_filter_endstop_after(common, &filter_endstop_layout, restore_bypass);
     // This is the input to the common tail; upstream FX may already have changed
     // it. An aliased block with nothing saved has no dry source.
     float *const *dry = saved_dry ? dry_pair : (aliases ? NULL : input);
@@ -8216,6 +8772,7 @@ static void ls_rt_clear(struct ls_hook_deck *d) {
     d->rt.next_frame = -1;
     d->rt.mode = 0;
     d->rt.remaining = 0;
+    d->rt.wet = 0.f;
     d->rt.fade_frames = 0;
 }
 
@@ -8238,11 +8795,12 @@ static const struct ls_map_slot *ls_hold(struct ls_hook_deck *d, const void *sas
 static struct ls_single ls_singles[LS_INDEX_DECKS]; // the decks' render threads: without key lock (hook_ls_single)
 static void ls_release(struct ls_hook_deck *d) { __atomic_store_n(&d->rt_busy_slot, 0, __ATOMIC_RELEASE); }
 
-// Whether the deck runs in reverse: the places it asks for are not those of the track then.
+// Whether the deck runs in reverse, in a scratch as well: the places it asks for go on all the same then, and are not those of the track.
 static int ls_in_reverse(const void *sas) {
     void *pb = *(void *const *)((const char *)sas + build->ls_sas_playback_state_off);
     return pb && *(const uint32_t *)((const char *)pb + build->ls_sas_direction_off);
 }
+static int ls_turned(const void *sas, double at, double *place); // the place of the track for one of them, below
 
 static void ls_here(struct ls_hook_deck *d, int64_t place) {
     __atomic_store_n(&d->place, (int32_t)place, __ATOMIC_RELAXED);
@@ -8250,16 +8808,18 @@ static void ls_here(struct ls_hook_deck *d, int64_t place) {
 }
 
 // #578: the last thing that is done to a deck's sound here, behind its Stems and their echo.
-static void auto_mix_piece(const void *sas, float *const *channels, uint32_t num_channels, uint32_t frames) {
+// start: the first frame of the piece, as Engine numbers them; its own start of the song is taken off, so the EQ knows the place in the song.
+static void auto_mix_piece(const void *sas, float *const *channels, uint32_t num_channels, uint32_t frames, int64_t start) {
     if (!channels || !__atomic_load_n(&am_ready, __ATOMIC_ACQUIRE)) return;
     for (unsigned i = 0; i < LS_INDEX_DECKS && i < SC_AM_DECKS; i++)
         if (__atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE) == sas) {
-            sc_am_planar(&am_decks[i], channels, num_channels, frames);
+            const int64_t first = *(const int64_t *)((const char *)sas + build->ls_sas_start_sample_off);
+            sc_am_planar_at(&am_decks[i], channels, num_channels, frames, (double)(int64_t)((uint64_t)start - (uint64_t)first));
             return;
         }
 }
-static void auto_mix_one(unsigned deck, float *out, uint32_t channels) { // the same without Key Lock: one output frame
-    if (deck < SC_AM_DECKS && __atomic_load_n(&am_ready, __ATOMIC_ACQUIRE)) sc_am_frame(&am_decks[deck], out, channels);
+static void auto_mix_one(unsigned deck, float *out, uint32_t channels, double at) { // the same without Key Lock: one output frame
+    if (deck < SC_AM_DECKS && __atomic_load_n(&am_ready, __ATOMIC_ACQUIRE)) sc_am_frame_at(&am_decks[deck], out, channels, at);
 }
 
 static int ls_read_sound(void *self, float *const *channels, uint32_t num_channels,
@@ -8288,12 +8848,10 @@ static int ls_read_sound(void *self, float *const *channels, uint32_t num_channe
 
     int64_t start0 = *(const int64_t *)((const char *)self + build->ls_sas_start_sample_off);
     float gains[4];
-    if (ls_in_reverse(self)) {
-        gains[0] = gains[1] = gains[2] = gains[3] = 1.f;
-    } else {
-        for (unsigned k = 0; k < 4; k++)
-            gains[k] = *(const float *)((const char *)self + build->ls_sas_gain_off[k]);
-    }
+    double turned = 0.0;
+    const int reverse = ls_in_reverse(self), known = reverse && ls_turned(self, (double)start_sample, &turned);
+    for (unsigned k = 0; k < 4; k++)
+        gains[k] = reverse && !known ? 1.f : *(const float *)((const char *)self + build->ls_sas_gain_off[k]);
 
     if (d->rt.bound != slot->shm || d->rt.bytes != slot->bytes) {
         ls_rt_clear(d);
@@ -8303,20 +8861,32 @@ static int ls_read_sound(void *self, float *const *channels, uint32_t num_channe
         }
     }
 
-    ls_to_blocks(&ls_singles[d - ls_hook_decks], &d->rt);
-
+    struct ls_single *single = &ls_singles[d - ls_hook_decks];
     int64_t base_frame = (int64_t)((uint64_t)start_sample - (uint64_t)start0);
     float *ch_l = channels[0];
     float *ch_r = num_channels >= 2 ? channels[1] : d->mono_scratch;
     const float *in_r = num_channels >= 2 ? channels[1] : ch_l;
 
-    uint32_t off = 0;
-    while (off < num_frames) {
-        uint32_t chunk = num_frames - off;
-        if (chunk > LS_MAX_BLOCK) chunk = LS_MAX_BLOCK;
-        (void)ls_mix_block(slot->shm, &d->rt, (int64_t)((uint64_t)base_frame + (uint64_t)off),
-                           chunk, ch_l + off, in_r + off, ch_l + off, ch_r + off, gains);
-        off += chunk;
+    if (known) { // the track goes back: one frame after the other, as without key lock
+        ls_to_single(single, &d->rt, gains);
+        single->tables = NULL;
+        turned = (double)(int64_t)turned; // a block begins at a whole frame, as Engine's own read of it does: between two the part would not go away whole
+        for (uint32_t i = 0; i < num_frames; i++) {
+            float two[2] = {ch_l[i], in_r[i]};
+            ls_single_frame(single, slot->shm, slot->bytes, turned - (double)start0 - (double)i, gains, two);
+            ch_l[i] = two[0];
+            if (num_channels >= 2) ch_r[i] = two[1];
+        }
+    } else {
+        ls_to_blocks(single, &d->rt);
+        uint32_t off = 0;
+        while (off < num_frames) {
+            uint32_t chunk = num_frames - off;
+            if (chunk > LS_MAX_BLOCK) chunk = LS_MAX_BLOCK;
+            (void)ls_mix_block(slot->shm, &d->rt, (int64_t)((uint64_t)base_frame + (uint64_t)off),
+                               chunk, ch_l + off, in_r + off, ch_l + off, ch_r + off, gains);
+            off += chunk;
+        }
     }
 #if !defined(__aarch64__)
     if (num_channels >= 2) sfx_live(self, slot, ch_l, ch_r, num_frames);
@@ -8327,7 +8897,7 @@ static int ls_read_sound(void *self, float *const *channels, uint32_t num_channe
 }
 static int hook_ls_stem_read(void *self, float *const *channels, uint32_t num_channels, int64_t start_sample, uint32_t num_frames) {
     int ret = ls_read_sound(self, channels, num_channels, start_sample, num_frames);
-    if (ret) auto_mix_piece(self, channels, num_channels, num_frames);
+    if (ret) auto_mix_piece(self, channels, num_channels, num_frames, start_sample);
     return ret;
 }
 
@@ -8391,6 +8961,17 @@ static double song_spot(const void *self, double at) {
     spot += adjust >> 1;
     if (adjust & 1) fn = SONG_FIELD(*(const char *const *)spot, fn, uintptr_t);
     return ((double (*)(const void *, double))fn)(spot, at);
+}
+
+/* The same for a deck with Live Stems that runs in reverse: Engine turns its places round in the object that also says which way it runs. Without it a
+ * part that was taken out came back for the way back of every scratch, and for REVERSE (#606). 0: Engine does not say, and the mix plays. */
+static int ls_turned(const void *sas, double at, double *place) {
+    const char *spot = SONG_FIELD(sas, build->ls_sas_playback_state_off, const char *);
+    if (build->ls_sas_playback_state_off != SONG_SPOT || !spot || (!SONG_FIELD(spot, SPOT_FN, uintptr_t) && !(SONG_FIELD(spot, SPOT_ADJUST, intptr_t) & 1))) return 0;
+    const double here = song_spot(sas, at), way = song_spot(sas, at + 1.0) - here;
+    if (!(way > -1.001 && way < -0.999)) return 0;
+    *place = here;
+    return 1;
 }
 
 /* Frames of the song by the same function that reads a deck without key lock anyway, each at a whole place, where it gives the frame as it is. Not
@@ -8479,11 +9060,17 @@ static ls_single_fn ls_single_original; // NULL: not this Engine
 static uintptr_t *ls_single_slot;
 #if !defined(__aarch64__)
 static void sfx_one(const void *sas, const struct ls_map_slot *slot, double at, float *out); // #511, below
+static void sfx_roll_missed(const void *sas);
 #endif
 
 static uint32_t hook_ls_single(double at, void *self, uint32_t channels, float *out) {
     uint32_t ret = ls_single_original(at, self, channels, out);
-    if (!ret || channels < 2 || !(at > -1e12 && at < 1e12)) return ret;
+    if (!ret || channels < 2 || !(at > -1e12 && at < 1e12)) {
+#if !defined(__aarch64__)
+        sfx_roll_missed(self);
+#endif
+        return ret;
+    }
     unsigned i = 0;
     while (i < LS_INDEX_DECKS && __atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE) != self) i++;
     if (i == LS_INDEX_DECKS) return ret;
@@ -8493,18 +9080,19 @@ static uint32_t hook_ls_single(double at, void *self, uint32_t channels, float *
         const int64_t start = *(const int64_t *)((const char *)self + build->ls_sas_start_sample_off);
         float gains[4];
         for (unsigned k = 0; k < 4; k++) gains[k] = *(const float *)((const char *)self + build->ls_sas_gain_off[k]);
-        const int now = slot && !ls_in_reverse(self);
+        double place = at;
+        const int now = slot && (!ls_in_reverse(self) || ls_turned(self, at, &place));
         const struct song_tables *clean = __atomic_load_n(&song_on, __ATOMIC_RELAXED) ? __atomic_load_n(&song_plays, __ATOMIC_ACQUIRE) : NULL; // #464
         ls_singles[i].tables = clean ? clean->parts : NULL;
         ls_singles[i].reader = clean ? &song_decks[SONG_DECKS + i].reader : NULL;
         ls_to_single(&ls_singles[i], &ls_hook_decks[i].rt, gains);
-        ls_single_frame(&ls_singles[i], now ? slot->shm : NULL, now ? slot->bytes : 0, at - (double)start, gains, out);
+        ls_single_frame(&ls_singles[i], now ? slot->shm : NULL, now ? slot->bytes : 0, place - (double)start, gains, out);
     }
 #if !defined(__aarch64__)
     sfx_one(self, slot, at, out);
 #endif
     if (slot) ls_release(&ls_hook_decks[i]);
-    auto_mix_one(i, out, channels);
+    if (__atomic_load_n(&am_ready, __ATOMIC_ACQUIRE)) auto_mix_one(i, out, channels, at - (double)*(const int64_t *)((const char *)self + build->ls_sas_start_sample_off));
     return ret;
 }
 
@@ -8561,6 +9149,11 @@ static uint64_t stems_test_ms = 1000; // the tests' own clock: a busy host does 
  * got there first or went somewhere else. Main thread only. rate: of the track, 0: not known. */
 static struct { int asked; int32_t place; } stems_next[LS_INDEX_DECKS]; // the main thread's
 static void ls_take_single(size_t page);
+static int32_t stems_track_place(const void *sas, int32_t raw, int back) {
+    double place;
+    return back && ls_turned(sas, raw, &place) && place >= INT32_MIN && place <= INT32_MAX ? (int32_t)place : raw;
+}
+
 static void stems_ask(unsigned i, void *sas, double rate, size_t page) {
     const struct ls_hook_deck *d = &ls_hook_decks[i];
     const unsigned seen = __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE), ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED); // in this order: seen <= ticks
@@ -8568,8 +9161,9 @@ static void stems_ask(unsigned i, void *sas, double rate, size_t page) {
         ls_take_single(page); // it stands, or it runs without key lock and was never asked where it is: it is, from now on
         return;
     }
-    const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100, place = __atomic_load_n(&d->place, __ATOMIC_RELAXED);
+    const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100;
     const int back = ls_in_reverse(sas);
+    const int32_t place = stems_track_place(sas, __atomic_load_n(&d->place, __ATOMIC_RELAXED), back);
     const int64_t left = back ? (int64_t)place - stems_next[i].place : (int64_t)stems_next[i].place - place;
     if (stems_next[i].asked && left > 0 && left <= second) return; // on its way there
     stems_next[i].place = place + (back ? -second : second);
@@ -8612,6 +9206,26 @@ static int stems_output_runs(void) {
 #define SFX_FIELD(self, off, type) (*(type const *)((const char *)(self) + (off)))
 static void *(*sfx_attach_original)(void *reader, void *source); // DirectAccessSource's slot 11: a load gives a deck's reader its source
 #if !defined(__aarch64__)
+struct sfx_roll {
+    struct sc_roll_voice voice[2]; /* Vocal and Drums */
+    int on, is_live;
+    unsigned ready, checked; /* cached voices and the last output block checked */
+    uint64_t generation; /* the same Live Stems mapping may get another song */
+    /* Without key lock, the next 64 source frames are rendered before Echo
+     * needs them. Hand those same frames to its tape, never read them twice. */
+    int64_t at;
+    uint32_t count;
+    unsigned got;
+    float plane[2 * SC_SFX_PARTS][SFX_SINGLE];
+    struct {
+        float add[2][SFX_SINGLE + 1]; /* unscaled, so a mute never waits for another read */
+        float gain;
+        unsigned fade; /* release deadline in OUTPUT frames, also when scratching very slowly */
+    } output[2];
+    struct sc_roll_storage store[2];
+};
+_Static_assert(SC_SFX_PIECE <= SC_ROLL_PIECE && SFX_SINGLE <= SC_ROLL_PIECE, "Roll piece size");
+static struct sfx_roll *sfx_roll_banks; /* allocated once, published by sc_roll_settings */
 struct sfx_source { /* where a deck's separated parts are */
     const void *track, *id;          /* what is loaded, and where its parts come from; NULL: it has none */
     int64_t zero;                    /* the deck position of their first frame */
@@ -8619,6 +9233,8 @@ struct sfx_source { /* where a deck's separated parts are */
     const struct ls_shm_region *shm; /* the Live Stems */
     size_t bytes;
     struct sfx_deck *deck;
+    const void *roll_sas; /* only a successful stereo block read */
+    float *roll_l, *roll_r;
 };
 struct sfx_deck {
     unsigned want;      /* bit k: part k is about to go out and its echo is wanted; bit k + 4 too: by an EQ knob, bit k + 8 too: with others, by an
@@ -8631,6 +9247,7 @@ struct sfx_deck {
     /* the deck's render thread only */
     struct sc_sfx_part part[SC_SFX_PARTS], sum; /* sum: the echo of the parts that went out together */
     struct sc_sfx_tape tape;
+    struct sfx_roll *roll;
     float level[SC_SFX_PARTS]; /* the last gain a part was heard at */
     float most[SFX_TURN][SC_SFX_PARTS]; /* and the highest one in each of the last steps of what was heard; `turn`: the step that runs */
     int64_t turn;
@@ -8705,7 +9322,18 @@ static uint32_t sfx_count_back(const struct sfx_deck *d, const void *sas, int64_
     return off > -300.0 && off < 300.0 ? (uint32_t)(whole - moved + 0.5) : about;
 }
 
+static void sfx_roll_drop(struct sfx_deck *d) {
+    struct sfx_roll *r = d->roll;
+    if (!r || !r->on) return;
+    for (unsigned i = 0; i < 2; i++)
+        sc_roll_forget(&r->voice[i], sc_roll_command_for((unsigned)(d - sfx_decks), i * 2).serial);
+    r->output[0].fade = r->output[1].fade = 0;
+    r->ready = 0;
+}
+
 static void sfx_stopped(struct sfx_deck *d) { // nothing old may go on ringing, or be repeated
+    sfx_roll_drop(d);
+    if (d->roll) d->roll->count = 0;
     d->tape.total += d->pending;
     d->pending = 0;
     sc_sfx_forget(&d->tape);
@@ -8716,6 +9344,13 @@ static void sfx_stopped(struct sfx_deck *d) { // nothing old may go on ringing, 
 
 // Before every block: did the deck stand still, and how loud is each part.
 static void sfx_block(struct sfx_deck *d, const void *sas) {
+    if (sc_roll_ready() && sfx_roll_banks && __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE)) {
+        d->roll = &sfx_roll_banks[d - sfx_decks];
+        d->roll->on = 1;
+    } else if (d->roll && d->roll->on) {
+        sfx_roll_drop(d);
+        d->roll->on = 0;
+    }
     const unsigned ticks = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED);
     if (ticks - d->ticks > SFX_STOOD_STILL) sfx_stopped(d);
     d->ticks = ticks;
@@ -8738,7 +9373,7 @@ static uint32_t sfx_beyond(const struct sfx_deck *d, int64_t at, uint32_t most) 
 }
 
 // The parts that are wanted, by the deck's position (stem_fx.h). One that is not in memory now is missing.
-static unsigned sfx_fetch(void *from, int64_t at, uint32_t n, float *const to[2 * SC_SFX_PARTS]) {
+static unsigned sfx_fetch_raw(void *from, int64_t at, uint32_t n, float *const to[2 * SC_SFX_PARTS]) {
     const struct sfx_source *src = from;
     struct sfx_deck *d = src->deck;
     float *ch[2 * SC_SFX_PARTS];
@@ -8761,6 +9396,83 @@ static unsigned sfx_fetch(void *from, int64_t at, uint32_t n, float *const to[2 
             ch[2 * k + 1][i] = d->pair[i][1];
         }
         got |= 1u << k;
+    }
+    return got;
+}
+
+// The source frame from QML is relative to the track, not Engine's leading
+// padding or the separately encoded Stems. Do not touch Echo's input planes.
+static void sfx_roll_mix(struct sfx_deck *d, const void *sas, int64_t at, uint32_t n, unsigned got,
+                         float *const part[2 * SC_SFX_PARTS], float *l, float *r) {
+    const int64_t start = SFX_FIELD(sas, build->ls_sas_start_sample_off, int64_t);
+    const int64_t frame = (int64_t)((uint64_t)at - (uint64_t)start);
+    const double bpm = sfx_bpm(d), rate = sfx_rate(sas);
+    if (d->loads_seen != __atomic_load_n(&d->loads, __ATOMIC_ACQUIRE)) {
+        sfx_roll_drop(d);
+        return;
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        const unsigned k = i * 2;
+        struct sc_roll_command cmd = sc_roll_command_for((unsigned)(d - sfx_decks), k);
+        float gain = SFX_FIELD(sas, build->ls_sas_gain_off[k], float);
+        struct sfx_roll *bank = d->roll;
+        struct sc_roll_voice *v = &bank->voice[i];
+        // The published level is a target, not a hard cut. On a mute,
+        // retire only an already-wet correction over the part's short ramp.
+        if (gain == 0.0f && v->wet) {
+            cmd.div = 0;
+            gain = bank->output[i].gain;
+        }
+        if (!(got & (1u << k)) || !part[2 * k] || !part[2 * k + 1] || !(gain > 0.0f && gain <= 4.0f)) {
+            sc_roll_forget(v, cmd.serial);
+            bank->ready &= ~(1u << i);
+            bank->output[i].fade = 0;
+        } else if (l) {
+            bank->output[i].gain = gain;
+            sc_roll_render(v, &bank->store[i], cmd, frame, n, bpm, rate, gain, part[2 * k], part[2 * k + 1], l, r);
+        } else {
+            // Two independent interpolation pairs: releasing one voice must
+            // never silence or keep alive the other.
+            float (*a)[SFX_SINGLE + 1] = bank->output[i].add;
+            const int was_wet = v->wet || v->bridge;
+            bank->output[i].gain = gain;
+            if (cmd.div && cmd.serial != v->serial) bank->output[i].fade = 0;
+            for (unsigned c = 0; c < 2; c++) {
+                a[c][0] = bank->ready & (1u << i) ? a[c][SFX_SINGLE] : 0.0f;
+                memset(a[c] + 1, 0, SFX_SINGLE * sizeof(float));
+            }
+            sc_roll_render(v, &bank->store[i], cmd, frame, n, bpm, rate, 1.0f,
+                           part[2 * k], part[2 * k + 1], a[0] + 1, a[1] + 1);
+            if (v->history && (was_wet || v->wet || v->bridge)) bank->ready |= 1u << i;
+            else {
+                bank->ready &= ~(1u << i);
+                bank->output[i].fade = 0;
+            }
+        }
+    }
+}
+
+static unsigned sfx_fetch(void *from, int64_t at, uint32_t n, float *const to[2 * SC_SFX_PARTS]) {
+    struct sfx_source *src = from;
+    struct sfx_deck *d = src->deck;
+    const struct sfx_roll *r = d->roll;
+    /* A partial flush can also happen at a seek or when key lock changes.
+     * Copy the cached prefix, then request only the not-yet-read tail. */
+    if (r && r->count && at >= r->at && at < r->at + r->count) {
+        const uint32_t off = (uint32_t)(at - r->at);
+        const uint32_t have = n < r->count - off ? n : r->count - off;
+        float *rest[2 * SC_SFX_PARTS];
+        for (unsigned c = 0; c < 2 * SC_SFX_PARTS; c++) {
+            if (to[c] && (r->got & (1u << (c / 2)))) memcpy(to[c], r->plane[c] + off, have * sizeof(float));
+            rest[c] = to[c] ? to[c] + have : NULL;
+        }
+        if (have == n) return r->got;
+        return r->got & sfx_fetch_raw(src, at + have, n - have, rest);
+    }
+    const unsigned got = sfx_fetch_raw(src, at, n, to);
+    if (src->roll_sas) {
+        const uint32_t offset = (uint32_t)(at - d->start);
+        sfx_roll_mix(d, src->roll_sas, at, n, got, to, src->roll_l + offset, src->roll_r + offset);
     }
     return got;
 }
@@ -8799,7 +9511,26 @@ static int sfx_parts(const struct sfx_deck *d, const void *sas, struct sfx_sourc
 // The deck plays these frames of the track: its parts go on the tape.
 static void sfx_tape(struct sfx_deck *d, struct sfx_source *src, int64_t at, uint32_t frames) {
     const unsigned loads = __atomic_load_n(&d->loads, __ATOMIC_ACQUIRE);
+    if (d->roll && d->roll->on && !d->single) {
+        // Echo can freeze every tape and skip the fetch entirely. A muted
+        // part must not start an old Roll when that tape finally restarts.
+        for (unsigned i = 0; i < 2; i++) {
+            const unsigned k = 2 * i;
+            if (d->part[k].beat)
+                sc_roll_forget(&d->roll->voice[i], sc_roll_command_for((unsigned)(d - sfx_decks), k).serial);
+        }
+    }
+    if (d->roll && d->roll->on && src->shm) {
+        const uint64_t generation = __atomic_load_n(&src->shm->header.generation, __ATOMIC_ACQUIRE);
+        if (generation != d->roll->generation) {
+            sfx_roll_drop(d);
+            d->roll->count = 0;
+            d->roll->generation = generation;
+        }
+    }
     if (loads != d->loads_seen || src->id != d->id || src->track != d->track) { // another track
+        sfx_roll_drop(d);
+        if (d->roll) d->roll->count = 0;
         for (unsigned k = 0; k < SC_SFX_PARTS; k++) sc_sfx_drop(&d->part[k]);
         sc_sfx_forget(&d->tape);
     }
@@ -8808,6 +9539,10 @@ static void sfx_tape(struct sfx_deck *d, struct sfx_source *src, int64_t at, uin
     d->track = src->track;
     d->taped = 1;
     src->deck = d;
+    if (d->roll && d->roll->on && (!src->id || !src->track || at == SC_SFX_NOWHERE || (!d->single && !src->roll_sas))) {
+        sfx_roll_drop(d);
+        src->roll_sas = NULL;
+    }
     sc_sfx_hear(&d->tape, d->part, at, frames, src->id && __atomic_load_n(&sfx_enabled, __ATOMIC_RELAXED) ? sfx_fetch : NULL, src);
 }
 
@@ -8820,6 +9555,7 @@ static void sfx_flush(struct sfx_deck *d, const void *sas) {
     if (!n) return;
     (void)sfx_parts(d, sas, &src, &mixing);
     sfx_tape(d, &src, d->pending_at, n);
+    if (d->roll) d->roll->count = 0;
 }
 
 // Engine is about to read a block for its time stretcher.
@@ -8827,9 +9563,12 @@ static void sfx_read_begin(struct sfx_deck *d, const void *sas, int64_t start, u
     const void *pb = SFX_FIELD(sas, build->ls_sas_playback_state_off, void *);
     const int backwards = pb && SFX_FIELD(pb, build->ls_sas_direction_off, uint32_t);
     sfx_block(d, sas);
+    if (d->roll && d->roll->on && (d->single || backwards || d->backwards || start != d->tape.next))
+        sfx_roll_drop(d);
     if (d->single) { // key lock was off: this starts a little before the place that is heard
         d->single = d->refilling = 0;
         sfx_flush(d, sas);
+        if (d->roll) d->roll->count = 0;
         const uint32_t again = sfx_beyond(d, start, 2 * SFX_REFILL_BEFORE);
         if (d->tape.next != SC_SFX_NOWHERE && !backwards) sc_sfx_unhear(&d->tape, d->part, again ? again : SFX_REFILL_BEFORE);
     } else {
@@ -8865,7 +9604,8 @@ static void sfx_read_begin(struct sfx_deck *d, const void *sas, int64_t start, u
 static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now, float *l, float *r, uint32_t frames) {
     const unsigned cuts = __atomic_load_n(&d->cuts, __ATOMIC_ACQUIRE);
     unsigned want = __atomic_load_n(&d->want, __ATOMIC_ACQUIRE);
-    if (want && d->ticks - __atomic_load_n(&d->want_tick, __ATOMIC_RELAXED) > 2 * SFX_STOOD_STILL) { // that press never took the part out
+    // Below 0: the press came after this block had begun, and another block was counted in between (a second sound device has a thread of its own).
+    if (want && (int)(d->ticks - __atomic_load_n(&d->want_tick, __ATOMIC_RELAXED)) > 2 * SFX_STOOD_STILL) { // that press never took the part out
         __atomic_fetch_and(&d->want, ~want, __ATOMIC_ACQ_REL);
         want = 0;
     }
@@ -8897,10 +9637,15 @@ static int hook_sfx_read(void *self, float *const *channels, uint32_t num_channe
         struct sfx_source src;
         int mixing;
         const int stems = sfx_stems(self, &src, &mixing);
+        if (d->roll && d->roll->on && stems && ret && num_channels >= 2 && channels && channels[0] && channels[1]) {
+            src.roll_sas = self;
+            src.roll_l = channels[0];
+            src.roll_r = channels[1];
+        }
         sfx_tape(d, &src, d->start, frames);
         if (stems && ret && num_channels >= 2 && channels && channels[0] && channels[1]) sfx_run(d, self, mixing, d->tape.total - frames, channels[0], channels[1], frames);
     }
-    if (ret) auto_mix_piece(self, channels, num_channels, frames);
+    if (ret) auto_mix_piece(self, channels, num_channels, frames, start);
     return ret;
 }
 
@@ -8910,8 +9655,28 @@ static void sfx_live(const void *sas, const struct ls_map_slot *slot, float *l, 
     int mixing;
     if (!d || sfx_stems(sas, &src, &mixing)) return; // Engine has the track's Stems by now: hook_sfx_read
     src = sfx_live_source(sas, slot);
+    if (d->roll && d->roll->on) {
+        src.roll_sas = sas;
+        src.roll_l = l;
+        src.roll_r = r;
+    }
     sfx_tape(d, &src, d->start, frames);
     sfx_run(d, sas, 1, d->tape.total - frames, l, r, frames);
+}
+
+// Without key lock: prepare a correction in source time and interpolate it
+// like Engine's direct read. Keep it separate from Echo so a seek or a load
+// can discard the correction immediately without cutting a ringing Echo.
+static void sfx_roll_ahead(struct sfx_deck *d, const void *sas, struct sfx_source *src) {
+    struct sfx_roll *r = d->roll;
+    float *to[2 * SC_SFX_PARTS];
+    for (unsigned c = 0; c < 2 * SC_SFX_PARTS; c++) to[c] = r->plane[c];
+    r->at = d->tape.next;
+    r->is_live = src->shm != NULL;
+    r->count = SFX_SINGLE;
+    src->deck = d;
+    r->got = sfx_fetch_raw(src, r->at, SFX_SINGLE, to);
+    sfx_roll_mix(d, sas, r->at, SFX_SINGLE, r->got, to, NULL, NULL);
 }
 
 /* Without key lock Engine asks for one output frame after the other, anywhere between two frames of the track. The echo is rendered SFX_SINGLE
@@ -8923,8 +9688,23 @@ static void sfx_render(struct sfx_deck *d, const void *sas) {
     d->ready[0][0] = d->ready[SFX_SINGLE][0];
     d->ready[0][1] = d->ready[SFX_SINGLE][1];
     sfx_block(d, sas);
+    // Pitch up can cross a 64-frame boundary by more than one frame. Keep
+    // that excess pending, so the next read starts exactly at the boundary.
+    const int64_t excess = d->tape.total + d->pending - d->ready_at;
+    const int roll = d->roll && d->roll->on && !d->backwards && !ls_in_reverse(sas) &&
+                     excess >= 0 && excess < SFX_SINGLE && excess < d->pending;
+    if (roll) d->pending -= (uint32_t)excess;
     sfx_flush(d, sas);
-    if (sfx_parts(d, sas, &src, &mixing)) sfx_run(d, sas, mixing, d->ready_at, l, r, SFX_SINGLE);
+    if (roll) {
+        d->pending_at = d->tape.next;
+        d->pending = (uint32_t)excess;
+    }
+    const int parts = sfx_parts(d, sas, &src, &mixing);
+    if (parts) sfx_run(d, sas, mixing, d->ready_at, l, r, SFX_SINGLE);
+    if (roll && parts && src.id == d->id && src.track && src.track == d->track && d->tape.next != SC_SFX_NOWHERE)
+        sfx_roll_ahead(d, sas, &src);
+    else if (d->roll && d->roll->on)
+        sfx_roll_drop(d);
     for (unsigned i = 0; i < SFX_SINGLE; i++) {
         d->ready[i + 1][0] = l[i];
         d->ready[i + 1][1] = r[i];
@@ -8937,11 +9717,69 @@ static void sfx_passed(struct sfx_deck *d, const void *sas, int64_t at, uint32_t
     d->pending += n;
 }
 
+// The source may move by much less than one frame per output frame. Refresh
+// each active voice once per output block even if a 64-frame piece lasts
+// seconds. Never let its cached correction outlive a mute or a lost release.
+static void sfx_roll_single(struct sfx_deck *d, const void *sas, unsigned j, float t, float *out) {
+    struct sfx_roll *r = d->roll;
+    const unsigned tick = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED);
+    if (tick != r->checked) {
+        r->checked = tick;
+        const double rate = sfx_rate(sas), bpm = sfx_bpm(d);
+        if (!sc_roll_ready() || !__atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE) ||
+            !(rate >= 8000 && rate <= 192000 && bpm >= 20 && bpm <= 400) ||
+            (r->is_live && (!d->live || d->live->shm != d->id ||
+                         __atomic_load_n(&d->live->shm->header.active, __ATOMIC_ACQUIRE) != 1 ||
+                         __atomic_load_n(&d->live->shm->header.generation, __ATOMIC_ACQUIRE) != r->generation))) {
+            sfx_roll_drop(d);
+            return;
+        }
+        for (unsigned i = 0; i < 2; i++) {
+            struct sc_roll_voice *v = &r->voice[i];
+            if (!v->period && !(r->ready & (1u << i))) continue;
+            const struct sc_roll_command cmd = sc_roll_command_for((unsigned)(d - sfx_decks), i * 2);
+            const float gain = SFX_FIELD(sas, build->ls_sas_gain_off[i * 2], float);
+            if (!(gain >= 0.0f && gain <= 4.0f)) {
+                sc_roll_forget(v, cmd.serial);
+                r->ready &= ~(1u << i);
+                r->output[i].fade = 0;
+            } else if (gain == 0.0f || !cmd.div || cmd.serial != v->serial) {
+                if (!(r->ready & (1u << i))) v->period = v->div = 0;
+                else if (!r->output[i].fade) r->output[i].fade = SC_ROLL_FADE;
+            } else r->output[i].gain = gain;
+        }
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        if (!(r->ready & (1u << i))) continue;
+        float g = r->output[i].gain;
+        if (r->output[i].fade) {
+            if (!--r->output[i].fade) {
+                struct sc_roll_voice *v = &r->voice[i];
+                v->period = v->div = v->wet = v->bridge = 0;
+                r->ready &= ~(1u << i);
+                continue;
+            }
+            g *= sc_roll_curve((float)r->output[i].fade * (1.0f / SC_ROLL_FADE));
+        }
+        for (unsigned c = 0; c < 2; c++) {
+            const float *a = r->output[i].add[c];
+            out[c] += g * (a[j] + (a[j + 1] - a[j]) * t);
+        }
+    }
+}
+
 static void sfx_single(struct sfx_deck *d, const void *sas, double at, float *out) {
     int64_t place = (int64_t)at, last = (int64_t)d->was;
     place -= at < (double)place;
     last -= d->was < (double)last;
     const int64_t step = place - last;
+    if (d->roll && d->roll->on) {
+        // Check transitions even between two renders, before an old sample
+        // can be read from the interpolation pair.
+        if (!d->single || (at == d->was ? !d->still : d->still || (at < d->was) != d->backwards || step >= SFX_SINGLE) ||
+            (d->roll->ready && (ls_in_reverse(sas) || d->loads_seen != __atomic_load_n(&d->loads, __ATOMIC_ACQUIRE))))
+            sfx_roll_drop(d);
+    }
     if (!d->single) { // key lock was on, and read ahead of this
         const uint32_t ahead = sfx_beyond(d, place, 2 * SFX_REFILL);
         if (ahead) sc_sfx_unhear(&d->tape, d->part, ahead);
@@ -8972,11 +9810,32 @@ static void sfx_single(struct sfx_deck *d, const void *sas, double at, float *ou
     const float t = (float)(at - (double)place);
     out[0] += d->ready[i][0] + (d->ready[i + 1][0] - d->ready[i][0]) * t;
     out[1] += d->ready[i][1] + (d->ready[i + 1][1] - d->ready[i][1]) * t;
+    if (d->roll && (d->roll->ready || d->roll->voice[0].period || d->roll->voice[1].period))
+        sfx_roll_single(d, sas, i, t, out);
+}
+
+// A failed native single read returns before sfx_one. Even a one-frame
+// outage can otherwise replay the rest of an old interpolated correction.
+// Leave the raw forward-read cache for Echo; never request its frames again.
+static void sfx_roll_missed(const void *sas) {
+    if (!sc_roll_ready()) return;
+    struct sfx_deck *d = sfx_deck_of(sas);
+    if (!d || !d->roll || !d->roll->on) return;
+    struct sfx_roll *r = d->roll;
+    const unsigned tick = __atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED);
+    if (r->checked != tick || r->ready || r->voice[0].history || r->voice[1].history) {
+        sfx_roll_drop(d);
+        r->checked = tick;
+    }
 }
 
 static void sfx_one(const void *sas, const struct ls_map_slot *slot, double at, float *out) {
     struct sfx_deck *d = sfx_deck_of(sas);
-    if (!d || (!slot && !SFX_FIELD(sas, build->ls_sas_active_src_off + 12, void *))) return;
+    if (!d) return;
+    if (!slot && !SFX_FIELD(sas, build->ls_sas_active_src_off + 12, void *)) {
+        if (d->roll && d->roll->on) sfx_roll_missed(sas);
+        return;
+    }
     d->live = slot;
     sfx_single(d, sas, at, out);
     d->live = NULL;
@@ -9042,7 +9901,9 @@ static void stems_ahead(void) {
         if (__atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED) - __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE) > SFX_STOOD_STILL) continue; // it stands
         const double rate = sfx_rate(sas);
         const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100;
-        stems_keep(sas, __atomic_load_n(&d->place, __ATOMIC_RELAXED) + (ls_in_reverse(sas) ? -second : second), STEMS_COMING);
+        const int back = ls_in_reverse(sas);
+        const int32_t place = stems_track_place(sas, __atomic_load_n(&d->place, __ATOMIC_RELAXED), back);
+        stems_keep(sas, place + (back ? -second : second), STEMS_COMING);
     }
 }
 
@@ -9176,6 +10037,23 @@ static void stem_fx_settings(int on) {
     }
     if (__atomic_exchange_n(&sfx_enabled, on, __ATOMIC_ACQ_REL) && !on)
         for (unsigned i = 0; i < LS_INDEX_DECKS; i++) __atomic_fetch_add(&sfx_decks[i].cuts, 1, __ATOMIC_ACQ_REL);
+}
+
+// Settings thread only. Like Echo, storage stays resident across toggles;
+// a deck may still be finishing its last block. No work on the pad thread.
+static void stem_roll_settings(int on) {
+    // No master clock means no way to expire a lost pad release safely.
+    on = on && dsp_originals[DSP_MASTER] && __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE);
+    if (on && !sfx_roll_banks) {
+        const size_t bytes = LS_INDEX_DECKS * sizeof *sfx_roll_banks;
+        struct sfx_roll *banks = calloc(1, bytes);
+        if (banks) {
+            for (size_t i = 0; i < bytes; i += 4096) ((volatile unsigned char *)banks)[i] = 0;
+            ((volatile unsigned char *)banks)[bytes - 1] = 0;
+            sfx_roll_banks = banks;
+        }
+    }
+    sc_roll_settings(on && sfx_roll_banks);
 }
 
 AZ04_EXEMPT("stock AZ04: Engine's own Stems FX pads")
@@ -10074,9 +10952,9 @@ static void sclive_aux_changed(void *control, void *property, uintptr_t a, uintp
     }
 }
 
-// #493 Mic FX: EngineX's own Reverb and beat Echo (mic_fx.h) on SC LIVE 2 / SC LIVE 4. Mixer::process of this Engine reads every
-// input from MixerBuffers: Mic 1 at +0xb0, Mic 2 at +0xb8 (left and right float *), +0x140 frames. The effect is written into our own
-// buffers and those two pairs point at them for this one call, so Engine's microphone level, EQ, talkover, on/off and routing follow
+// #493 Mic FX: EngineX's own Reverb and beat Echo (mic_fx.h) on SC LIVE 2 / SC LIVE 4 and, #589, on the Mixstream Pro, Pro+ and
+// Pro Go (mic_fx_site). Mixer::process of both 32-bit Engines reads every input from MixerBuffers: Mic 1 at +0xb0, Mic 2 at +0xb8
+// (left and right float *), +0x140 frames. The effect is written into our own buffers and those two pairs point at them for this one call, so Engine's microphone level, EQ, talkover, on/off and routing follow
 // as always, nothing else is touched, and the capture buffers stay as they were. Each microphone has its own effect, amount and delay
 // memory, so changing one never touches the other's tail. Mic 2 is left alone while its input is switched to AUX. Engine's own
 // licensed Mic FX is neither used nor changed.
@@ -10104,6 +10982,13 @@ static void mic_fx_process(void *mixer, void *buffers) {
     memcpy(&seconds, &bits, sizeof bits);
     for (unsigned i = 0; i < 4; i++) saved[i] = io[0x2c + i];
     for (unsigned m = 0; m < 2; m++) {
+        if (m && mixer) {
+            // Engine reads Mic 2 only where its mixer has an object for it (+0x9c, which Mixer::process asks too). The Mixstreams (#589)
+            // and SC LIVE 2 have the buffers and no second microphone: an effect there would run for nobody.
+            void *second;
+            memcpy(&second, (const char *)mixer + 0x9c, sizeof second);
+            if (!second) break;
+        }
         if (m && __atomic_load_n(&aux_input_select, __ATOMIC_ACQUIRE) != 0) {
             // What was said before the input went to AUX must not come back with it: forget it (cleared over the next blocks).
             if (mfx[m].type != SC_MFX_OFF) {
@@ -10299,14 +11184,24 @@ A32_ONLY static void prepare_aux(uintptr_t base, size_t page) {
     aux_ready = 1;
 }
 
-// After prepare_aux: on SC LIVE 4 the Mic FX sits in front of the AUX routing on the same site, on SC LIVE 2 (and with the AUX
-// input feature switched off) it has the site to itself.
-AZ04_EXEMPT("hardware N/A: SC LIVE 2 / SC LIVE 4 microphones only")
+static int mixstream_board(void);
+// Where Mixer::process of this Engine starts on a unit that gets the Mic FX, or 0. SC LIVE 2 / 4 and the Mixstream Pro+ / Pro Go
+// (NH08S, NH10) run 5.4.0-sclive4. The Mixstream Pro (NH08) runs the first-generation 5.4.0: its Mixer::process is the same
+// instruction for instruction, the microphones at the same places of MixerBuffers (#589). PRIME 4, PRIME 2 and PRIME GO run that
+// program too and get nothing.
+static uint32_t mic_fx_site(void) {
+    if (!strcmp(build->name, "5.4.0-sclive4")) return sclive_board() || mixstream_board() ? 0xd7334cu : 0;
+    return !strcmp(build->name, "5.4.0") && mixstream_board() ? 0xd6d9fcu : 0;
+}
+
+// After prepare_aux: on SC LIVE 4 the Mic FX sits in front of the AUX routing on the same site; on SC LIVE 2, on the Mixstreams and
+// with the AUX input feature switched off it has its site to itself.
+AZ04_EXEMPT("hardware N/A: SC LIVE 2 / SC LIVE 4 and Mixstream microphones only; the 64-bit Engine has its own Mic FX")
 A32_ONLY static void prepare_mic_fx(uintptr_t base, size_t page) {
     static const uint32_t stock[2] = {0xe16d42f4, 0xe1cd60f8}; // strd r4,[sp,#-36]!; strd r6,[sp,#8]
-    const uint32_t site = 0xd7334cu;
     micfx_next = NULL;
-    if (strcmp(build->name, "5.4.0-sclive4") || !sclive_board() || !hf_on(HF_DSP_GUARDS)) return;
+    const uint32_t site = mic_fx_site();
+    if (!site || !hf_on(HF_DSP_GUARDS)) return;
     if (aux_ready) {
         micfx_next = sclive_aux_process;
         aux_process_jump[1] = (uint32_t)(uintptr_t)mic_fx_process;
@@ -10345,6 +11240,20 @@ static int mixstream_board(void) {
     char code[16] = "";
     if (!build || !alsa_read_trimmed_line(product_code_path, code, sizeof code)) return 0;
     return mixstream_board_for(code, build->name);
+}
+// Engine builds a deck's muting part, Silent Cue, only where Config.device.hasSilentCue is set, and sets it for SYSTEM ONE alone. These models have
+// the Censor button and the same code in their Engine. PRIME GO, PRIME GO+ and the Mixstreams have no such button: there the choice stays hidden.
+// PRIME 4 G2 is set in sc_jp24_config.
+static int silent_cue_board_for(const char *code, const char *profile) {
+    static const char *const gen1[] = {"JC11", "JC16", "JP07", "JP08", "JP13", "JP14", NULL}, *const gen2[] = {"JC11S", "JP20", "JP21", NULL};
+    if (!code || !profile || (strcmp(profile, "5.4.0") && strcmp(profile, "5.4.0-sclive4"))) return 0;
+    for (const char *const *b = strcmp(profile, "5.4.0") ? gen2 : gen1; *b; b++)
+        if (!strcmp(code, *b)) return 1;
+    return 0;
+}
+static int silent_cue_board(void) {
+    char code[16] = "";
+    return build && alsa_read_trimmed_line(product_code_path, code, sizeof code) && silent_cue_board_for(code, build->name);
 }
 // The all-in-ones whose sound card gives its input as a device of its own (the finished mix for the recorder, on PRIME 4 and 4+ the turntables
 // too): only there the start waits for the input. The others open both together, the players have none.
@@ -10782,6 +11691,8 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
         HF_CONFIG(HF_SWEEP_FX, 0xe320f000),
         HF_CONFIG(HF_SWEEP_FX, 0xe320f000),
         HF_CONFIG(HF_SWEEP_FX, 0xe320f000),
+        HF_CONFIG(HF_SILENT_CUE, 0xe320f000), // Silent Cue: mov r2, #1
+        HF_CONFIG(HF_SILENT_CUE, 0xe320f000), // strb r2, [r0, #0x2b2] (Config.device.hasSilentCue)
         HF_CONFIG(HF_ALWAYS, 0xe59f2004), // replay the two displaced literal loads
         HF_CONFIG(HF_ALWAYS, 0xe59f3004),
         HF_CONFIG(HF_ALWAYS, 0xe59ff004),
@@ -10815,6 +11726,11 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
         code[27] = HF_CONFIG(HF_SWEEP_FX, 0xe3520000); // cmp r2, #0
         code[28] = HF_CONFIG(HF_SWEEP_FX, 0x13a02000); // movne r2, #0
         code[29] = HF_CONFIG(HF_SWEEP_FX, 0x15c0212d); // strbne r2, [r0, #0x12d] (hasLimitedTouchFx = false)
+    }
+    if (silent_cue_board() && hf_on(HF_SILENT_CUE)) {
+        // Asked in the deck's constructor (0xe00400, 0xe00578, 0xe0078c of the first generation) and by the page of the Censor button.
+        code[30] = HF_CONFIG(HF_SILENT_CUE, 0xe3a02001);
+        code[31] = HF_CONFIG(HF_SILENT_CUE, 0xe5c022b2u);
     }
     if (build->config_zoom && hf_on(HF_ZOOM30)) {
         // #77: the players' 30 s zoom-out limit on every model (same SoC; Engine
@@ -10853,7 +11769,7 @@ A32_ONLY static void prepare_config(uintptr_t base, size_t page) {
             HF_CONFIG(HF_SRC_MODE, (uint32_t)(base + build->config_site + 8)),
         };
         _Static_assert(SC_SRC_DIRECT_FRAMES == 256u, "the mov above");
-        code[35] = HF_CONFIG(HF_SRC_MODE, (uint32_t)(uintptr_t)rx_code(direct, sizeof direct, page));
+        code[37] = HF_CONFIG(HF_SRC_MODE, (uint32_t)(uintptr_t)rx_code(direct, sizeof direct, page));
         fprintf(stderr, "engine-ui-hook: outputs at Engine's own 48 kHz, no resampler (#464)\n");
     }
     config_jump[0] = 0xe51ff004;
@@ -10937,6 +11853,8 @@ static const struct engine_edit edits_az04[] = {
     // #336 S17 InstantDoubleControl::doLoad() and doPositionSync()
     {0xe7a9a4u, "\x01\x00\x80\x52", "\x01\x00\x80\x12", 4, EDIT_ONE, HF_INSTANT_DOUBLE},
     {0xe77008u, "\x62\x0d\xf8\x37\x1f\xc0\x22\xeb", "\x5f\x00\x00\x71\x04\xc0\x42\xfa", 8, EDIT_ONE, HF_INSTANT_DOUBLE},
+    // No notes for a crash reporter that does not run (see edits_540): paciasp -> ret
+    {0x1ad9a80u, "\x3f\x23\x03\xd5\xfd\x7b\xba\xa9", "\xc0\x03\x5f\xd6\xfd\x7b\xba\xa9", 8, EDIT_ONE, HF_TELEMETRY_BLOCK},
     // #206 Recording with streaming tracks (all-in-ones only). All 8 sites or none.
     {0x86d358u, "\x00\x00\x7b\xb2", "\x1f\x20\x03\xd5", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
     {0x90c1acu, "\x76\x06\x47\x39", "\x16\x00\x80\x52", 4, EDIT_REC_STREAM, HF_REC_STREAMING},
@@ -10965,6 +11883,9 @@ static const int az04_exempt_features[] __attribute__((unused)) = {
 static const struct engine_build engine_builds[] = {
     {.name = "5.4.0-az04",
      .id = "\xaa\x7f\x6c\xc4\xb0\x63\x96\xd6\x9a\x49\x8e\x5e\x02\x28\x64\x9a\xd5\x8f\x97\x29",
+     .djdelay_mix_gains_fn = 0x18998a0, .djdelay_mix_gains_prefix = {0xd503233f, 0xa9bc7bfd, 0x910003fd, 0xa90153f3},
+     .dual_filter_vtable = 0x2e61ad0, .dual_filter_set_target_fn = 0x18624ec,
+     .dual_filter_set_target_prefix = {0xd503233f, 0xa9bd7bfd, 0x910003fd, 0xa90153f3},
      .dsp = {0xfea9d0, 0xfeaa00, 0xfeaaa8, 0xfeaad0, 0xfeab00, 0xfeaa28, 0xfeaa80, 0x18ba4f0, 0x18bc860,
              0x18bc6e0, 0x18bae68, 0xf737b0, 0xecd3f0, 0xecd420, 0xecd448, 0x10c30a0, 0x1861ce0, 0x109ad90,
              0x10aa02c, 0x10a6c28, 0xddf900},
@@ -10987,6 +11908,7 @@ static const struct engine_build engine_builds[] = {
      .dvs_scratch_slot = 0x2e2d460 + 0xc8, .dvs_scratch_fn = 0x10a1310, .dvs_ts_start_fn = 0x18dca60, .dvs_ts_stop_fn = 0x18dcb84, .dvs_ts_nudge_fn = 0x18bc340, .dvs_slip_vtable = 0x2e654f0, .dvs_touch_fn = 0x109f784, .dvs_join_fn = 0xf851e0, .dvs_deck_slot = 0x2e1cd18, .dvs_deck_fn = 0xf765c4,
      .tt_bpm_slot = 0x2eaeab0 + 0xd8, .tt_bpm_fn = 0xced5b0, .tt_task_slot = 0x2e76d38 + 0xa0, .tt_task_fn = 0x1279ce0,
      .tt_save = {0xff2fe0, 0x9c50a0}, .tt_invoker = 0x138, .tt_cover_slot = 0x2eadbb0 + 0xa0, .tt_cover_fn = 0xcafa10,
+     .beat_decode_fn = 0x192d0e0, .overview_decode_fn = 0xdc51d0,
      .recorder_writer_slot = 0x2edd728, .recorder_writer_fn = 0xe29cc0, .recorder_wav_write_fn = 0xe45c20,
      .recorder_wav_write_prefix_size = 16,
      .recorder_wav_write_prefix = {0x3f, 0x23, 0x03, 0xd5, 0xfd, 0x7b, 0xba, 0xa9,
@@ -11081,6 +12003,10 @@ static const struct engine_edit edits_540[] = {
     {0xca3a40u, "\x01\x00\x20\xe2", "\x00\x00\xa0\xe3", 4, EDIT_ONE, HF_SSO},
     // #49 SamplerOutput non-console fallback keeps Layer A / Layer B when isPlayer (+0x23d) is cleared
     {0x1a4ca28u, "\x4e\x01\x00\x1a", "\x4e\x01\x00\xea", 4, EDIT_ONE, HF_FOUR_DECK},
+    // Engine writes notes for its crash reporter (which card, how much memory; about 1.6 a second while it plays) into a queue that the thread
+    // "CrashHandler" empties. We do not let the reporter start (crashpad()), so that thread never runs, and the queue grew for as long as the unit was
+    // on: 3 MB an hour. The one function that puts a note into it returns at once now. Its two callers clean up what they made in either case.
+    {0x1a73198u, "\xf4\x42\x6d\xe1\xf0\x81\xcd\xe1", "\x1e\xff\x2f\xe1\xf0\x81\xcd\xe1", 8, EDIT_ONE, HF_TELEMETRY_BLOCK}, // bx lr
     // #583 the colours an X1800 / X1850 asks a player for, in the 4-deck layout too
     {0x1c9e8b0u, "\x08\x21\x1b\xe5\x3e\x22\xd2\xe5", (const char *)layer_colours_jump, 8, EDIT_ONE, HF_FOUR_DECK},
     // #583 what such a mixer asks of Deck1 and Deck2 is told of the player's own two layers
@@ -11186,6 +12112,8 @@ static const struct engine_edit edits_540_sclive[] = {
     // Timeout rides out the few-second receive stalls of the SC LIVE 4 on WLAN:
     // movw r1, #5000 -> movw r1, #<chosen ms> (prepare_stagelinq_timeout).
     {0x191173cu, "\x88\x13\x01\xe3", (const char *)stagelinq_timeout_movw, 4, EDIT_ONE, HF_STAGELINQ_TIMEOUT},
+    // No notes for a crash reporter that does not run (see edits_540).
+    {0x1ad4a88u, "\xf4\x42\x6d\xe1\xf0\x81\xcd\xe1", "\x1e\xff\x2f\xe1\xf0\x81\xcd\xe1", 8, EDIT_ONE, HF_TELEMETRY_BLOCK},
     // The start does not wait for the sound input's five seconds (see edits_540).
     {0x17d9740u, "\xf9\xff\xff\x0a", "\x00\xf0\x20\xe3", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
     {0x17d9788u, "\x03\x00\x00\x0a", "\x03\x00\x00\xea", 4, EDIT_INPUT_WAIT, HF_INPUT_WAIT},
@@ -11202,6 +12130,9 @@ static const struct engine_build engine_builds[] = {
      0x2d0bdf8, 0x1ea2fdc, 0x1e77a64, 0x1eae9fc, 0x1e771ac,
      {"\xf4\x42\x6d\xe1\xf8\x60\xcd\xe1", "\xf4\x42\x6d\xe1\x20\xe0\x8d\xe5", ""}, 0x55c, 0x102d830,
      0x2cd5e40, 0x589b98,
+     .djdelay_mix_gains_fn = 0x1824b54, .djdelay_mix_gains_prefix = {0xe16d41f8, 0xe58db010},
+     .dual_filter_vtable = 0x2ca81d0, .dual_filter_set_target_fn = 0x17d5a9c,
+     .dual_filter_set_target_prefix = {0xe590300c, 0xee073a90, 0xeeb40a67, 0xeef1fa10},
      .shadow_vtable_a = 0x2cbe560, .shadow_vtable_b = 0x2cbf740,
      .shadow_vtable_slot = 0xbc, .shadow_position_fn = 0x4f72dc,
      .shadow_array_offset = 0x248, .shadow_position_prefix_size = 8,
@@ -11217,6 +12148,7 @@ static const struct engine_build engine_builds[] = {
      .dvs_scratch_slot = 0x2c903c0 + 0x64, .dvs_scratch_fn = 0xfe60ec, .dvs_ts_start_fn = 0x185fb38, .dvs_ts_stop_fn = 0x185fc98, .dvs_ts_nudge_fn = 0x183c3c8, .dvs_slip_vtable = 0x2ca7dc4, .dvs_touch_fn = 0xfe3be0, .dvs_join_fn = 0xebe6e0, .dvs_deck_slot = 0x2c8afa4, .dvs_deck_fn = 0xea0b5c,
      .tt_bpm_slot = 0x2cceb84 + 0x6c, .tt_bpm_fn = 0xc3be80, .tt_task_slot = 0x2cb3e5c + 0x50, .tt_task_fn = 0x11de058,
      .tt_save = {0xf11d40, 0x8884cc}, .tt_invoker = 0xac, .tt_cover_slot = 0x2cce010 + 0x50, .tt_cover_fn = 0xbeb774,
+     .beat_decode_fn = 0x18ba8e8, .overview_decode_fn = 0xd11ce4,
      .recorder_writer_slot = 0x2ce5420, .recorder_writer_fn = 0xd84a80, .recorder_wav_write_fn = 0xda21e8,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -11282,6 +12214,9 @@ static const struct engine_build engine_builds[] = {
      {"\xf4\x42\x6d\xe1\xf8\x60\xcd\xe1", "\xf4\x42\x6d\xe1\x20\xe0\x8d\xe5", ""}, 0x55c, 0x103d1d4,
      0x2d579d8, 0x59585c,
      .output_eq_object = 0x2e823a0,
+     .djdelay_mix_gains_fn = 0x189c560, .djdelay_mix_gains_prefix = {0xe16d41f8, 0xe58db010},
+     .dual_filter_vtable = 0x2d29b64, .dual_filter_set_target_fn = 0x186043c,
+     .dual_filter_set_target_prefix = {0xe590300c, 0xee073a90, 0xeeb40a67, 0xeef1fa10},
      .shadow_vtable_a = 0x2d3fe40, .shadow_vtable_b = 0x2d41020,
      .shadow_vtable_slot = 0xbc, .shadow_position_fn = 0x5004f4,
      .shadow_array_offset = 0x248, .shadow_position_prefix_size = 8,
@@ -11295,6 +12230,7 @@ static const struct engine_build engine_builds[] = {
      .dvs_scratch_slot = 0x2d11b18 + 0x64, .dvs_scratch_fn = 0xff70a4, .dvs_ts_start_fn = 0x18b8fc0, .dvs_ts_stop_fn = 0x18b9120, .dvs_ts_nudge_fn = 0x1885c98, .dvs_slip_vtable = 0x2d29758, .dvs_touch_fn = 0xff4b20, .dvs_join_fn = 0xecbfd8, .dvs_deck_slot = 0x2d0c704, .dvs_deck_fn = 0xeb3bfc,
      .tt_bpm_slot = 0x2d505a8 + 0x6c, .tt_bpm_fn = 0xc3ce08, .tt_task_slot = 0x2d3575c + 0x50, .tt_task_fn = 0x11eddf0,
      .tt_save = {0xf23370, 0x87f76c}, .tt_invoker = 0xac, .tt_cover_slot = 0x2d4f840 + 0x50, .tt_cover_fn = 0xbf2c78,
+     .beat_decode_fn = 0x193f5b4, .overview_decode_fn = 0xd18d1c,
      .recorder_writer_slot = 0x2d68644, .recorder_writer_fn = 0xdbcd48, .recorder_wav_write_fn = 0xdac744,
      .recorder_wav_write_prefix_size = 8,
      .recorder_wav_write_prefix = {0xf4, 0x42, 0x6d, 0xe1, 0xf8, 0xa1, 0xcd, 0xe1},
@@ -11404,12 +12340,13 @@ static void install_drive_protect_hook(uintptr_t base, size_t page);
 static int install_jp24_lc6000_hook(uintptr_t base, size_t page);
 #endif
 static void install_recorder_stop_guard(uintptr_t base, size_t page);
+static void install_field_guard(uintptr_t base, size_t page);
 static void install_dvs_scratch(uintptr_t base, size_t page);
 static void install_readonly_media_hooks(uintptr_t base, size_t page);
 static int install_library_analyze(uintptr_t base, size_t page, const char *path);
 static void *la_listener(void *arg);
 static void install_bt_send(uintptr_t base, size_t page);
-static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache;
+static void *dp_fdatasync_cache, *dp_statvfs_cache, *dp_statvfs64_cache, *pal_read_cache;
 static void install_rekordbox_rows(uintptr_t base, size_t page);
 static void install_rekordbox_browse(uintptr_t base, size_t page);
 static void install_stems_folder_row(uintptr_t base, size_t page);
@@ -11805,8 +12742,11 @@ static void install_sync_phase(uintptr_t base, size_t page) {
  * calls its slot 9 for the curve: ours is there instead. Five slots of the outer one are watched: a start, its first samples, the stretch
  * Engine asks for, the place it is told, and the end. While the choice is `stock` the library's curve plays, bit for bit, and ours only keeps up with it, so the choice counts at
  * once and nothing is heard of the change: the same places go on, read in the other way. The memory comes from the settings thread, with that of
- * hook_song_frame, a second or two after the first deck with key lock was started. */
-enum { KEYLOCK_GONE = 1, KEYLOCK_FRONT = 4, KEYLOCK_GIVE = 5, KEYLOCK_CURVE = 9, KEYLOCK_FIRST = 10, KEYLOCK_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
+ * hook_song_frame, a second or two after the first deck with key lock was started.
+ * The key (#464): the library makes exactly the length it is asked for, and Engine asks in a way that keeps the time and cuts that length down to a whole number. So a sixth slot is watched,
+ * the one that says how many frames the next block needs: there the block that comes takes its turn (keylock_turns.h, keylock_turn), and our places go through it at the step of the key.
+ * With `stock`, without memory, when the time guard has stepped all the way back and next to a tempo of 0 there are no turns. */
+enum { KEYLOCK_GONE = 1, KEYLOCK_FRONT = 4, KEYLOCK_GIVE = 5, KEYLOCK_CURVE = 9, KEYLOCK_FIRST = 10, KEYLOCK_NEED = 11, KEYLOCK_STRETCH = 14, KEYLOCK_START = 15, KEYLOCK_PLACE = 16 };
 enum { KEYLOCK_TEMPO = 3, KEYLOCK_READ = 5, KEYLOCK_BEGIN = 9, KEYLOCK_ANEW = 11 }; // slots of the reader, and one of its resampler
 #if defined(__aarch64__)
 enum { READER_STRETCHER = 24, READER_ROOM = 32, READER_LAST = 48, READER_NOW = 72, READER_OTHER = 80, READER_STRETCH = 88, READER_SOURCE = 120, READER_START = 128, READER_RATE = 256, READER_BEFORE = 276, READER_POSITION = 280, READER_RESAMPLER = 288,
@@ -11823,7 +12763,7 @@ static int (*keylock_curve[KEYLOCK_KINDS])(float step, void *core, float *const 
 static int (*keylock_start)(void *self), (*keylock_front)(void *self, float *const *in, int n, float *const *out, int how);
 static int (*keylock_stretch)(float stretch, void *self, float *pitch, int sync);
 static int64_t (*keylock_place)(void *self);
-static int (*keylock_give)(void *self, float *const *in, int n), (*keylock_first)(void *self);
+static int (*keylock_give)(void *self, float *const *in, int n), (*keylock_first)(void *self), (*keylock_need)(void *self);
 static void (*keylock_begin)(void *reader), (*keylock_tempo)(double speed, void *reader), (*keylock_anew)(void *resampler);
 static void (*keylock_read)(double at, void *reader, int channels, float *out);
 static int (*swr_give)(void *context, void *const *out, int most, const void *const *in, int frames); // libswresample's, which Engine has loaded
@@ -11852,19 +12792,37 @@ static int hook_keylock_curve(int kind, float step, void *core, float *const *in
     if (on && t && !__atomic_load_n(&song_used, __ATOMIC_RELAXED)) __atomic_store_n(&song_used, 1, __ATOMIC_RELAXED);
     double ahead = 0;
     const double stretch = k->grid.reader ? SONG_FIELD(k->grid.reader, READER_STRETCH, double) : 0;
+    const struct sr_tables *const filter = on && t && !k->front && guard < SONG_GUARD_LAST ? guard ? t->less : t->song : NULL;
+    // The block took its turn: read at the very step of the key. Only when the library went through it that way. Further down or up than it can go (a key two octaves down, #464) it
+    // makes the length and steps otherwise, and ours would run away from it by the difference at every sample.
+    const double apart = (double)step * k->turns.was - (double)k->key * n;
+    const double own = filter && k->turns.length == n && apart < 0.02 * k->key * n && apart > -0.02 * k->key * n ? (double)k->key : 0;
     if (k->grid.reader && !k->front && sc_grid_made(&k->grid, n, step, k->stretch) == 1 && sc_grid_rests(&k->grid, stretch)) { // the next sample: where Engine has it, and what it is
         const char *sound = SONG_FIELD(k->grid.reader, READER_NOW, const char *);
         // It counts whole samples from the label's whole one; the part between two is that of the sample it gave last, which the label only learns at a step.
         const double label = SONG_FIELD(sound, SOUND_LABEL, double), last = SONG_FIELD(k->grid.reader, READER_LAST, double);
         const double place = (double)(int64_t)label + (last - (double)(int64_t)last) + SONG_FIELD(sound, SOUND_COUNT, int) - SONG_FIELD(sound, SOUND_SKIP, int);
-        ahead = (place - sc_grid_frame(&k->grid, -sc_curve_next(k, n)) * stretch) * (double)step;
+        // A deck that a record drives is caught up by its last blocks alone, as before the turns: two such decks are never the same sound anyway, and the straight line through the whole
+        // song wants a tempo that stands, which a record does not give (in the running Engine such a deck ended up to 0.4 ms from its place with that line, 0.1 without). Its lengths take
+        // turns all the same, so it is in its key.
+        if (own == 0 || dvs_read_of(k->grid.reader)) ahead = (place - sc_grid_frame(&k->grid, -sc_curve_next(k, n)) * stretch) * (double)step;
+        // What was made stands at whole samples from the song's beginning on, and the places go through it in one straight line, the same one for every deck. That reckons the whole song
+        // with one stretch, so only when the library runs at the one that Engine counts the place in. While Engine corrects the place (after a step of the tempo, for some tenths of a
+        // second) it does not, a thousandth of difference is hundreds of samples a few seconds into a song, and ours would run off and come back as a second movement: they stay.
+        else if ((float)stretch == k->stretch) {
+            const double x = k->turns.was, block = k->grid.block, end = (k->grid.begun + k->grid.fed) / block, made = sc_turns_made(k->turns.number + 1, x);
+            ahead = own * place - made - (end - k->turns.number - 1) * x + k->grid.tail * x / block + 4 * block + 1 - sc_curve_next(k, n);
+            k->turns.rest = k->aside + ahead - sc_turns_wander(k->turns.number, x);
+        }
     }
-    return sc_curve_run(k, step, n, (float *const[2]){out[0], out[1]}, theirs, on && t && !k->front && guard < SONG_GUARD_LAST ? guard ? t->less : t->song : NULL, ahead);
+    return sc_curve_run(k, step, own, n, (float *const[2]){out[0], out[1]}, theirs, filter, ahead);
 }
 static int hook_keylock_curve_efficient(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(KEYLOCK_EFFICIENT, step, core, in, n, out); }
 static int hook_keylock_curve_pro(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(KEYLOCK_PRO, step, core, in, n, out); }
 static int hook_keylock_curve_mobile(float step, void *core, float *const *in, int n, float *const *out) { return hook_keylock_curve(KEYLOCK_MOBILE, step, core, in, n, out); }
 
+/* Two channels, also for a deck that plays its Stems: Engine mixes the parts down before the stretcher, so a part that is taken out or brought back changes nothing here (seen in the running
+ * Engine of all three programs, #464; track-sound-driver.py `stems`). A stretcher of eight channels would keep the library's curve. */
 static struct sc_curve *keylock_take(void *self) {
     void *core = keylock_core(self);
     const uintptr_t kind = SONG_FIELD(core, 0, uintptr_t);
@@ -11953,16 +12911,65 @@ static int hook_keylock_front(void *self, float *const *in, int n, float *const 
     return ret + before;
 }
 
+/* A tempo that is as good as none (#464), where there are no turns (keylock_turns.h leaves the song as it is there, and has none of it before it has its place on the grid and its memory,
+ * or after the time guard has stepped all the way back). Out of every 512 frames the library makes a whole number of samples, always the smaller one: +0.0005 % asks for 511.9975, it makes 511 and
+ * spreads those. So from the first hair above 0 on it takes the song apart and puts it together again for nothing, and what comes is 0.195 % flat, 3.4 cents, less and less up to
+ * +0.2 %. A hair below 0 it takes all 512, changes nothing in them and gives them out that much slower. This makes the other side the same: with a key asked for that is higher by the
+ * tempo itself, 512 is what comes out. Up to +0.1 %, where both ways are as far beside the key. For every deck, also one that plays its Stems: both have to sound alike. */
+static float keylock_key(float stretch, float key) {
+    return key == 1.0f && stretch < 1.0f && stretch > 1.0f - 0.5f / 512 ? 1.0f / stretch * (1.0f + 2.4e-7f) : key; // the rest: 512 even when it is rounded down on the way
+}
+
 static int hook_keylock_stretch(float stretch, void *self, float *pitch, int sync) {
     struct sc_curve *k = keylock_of(keylock_core(self));
-    if (k) k->stretch = stretch;
+    if (k) {
+        k->stretch = stretch;
+        k->key = *pitch;
+        k->sync = sync;
+        k->turns.length = 0; // the library makes the shorter one now, until keylock_turn
+    }
+    // With `stock` Engine's own words, but for a stretch that it was made to name (hook_keylock_tempo): it would have stayed at 1, where the library changes nothing.
+    if (__atomic_load_n(&song_on, __ATOMIC_RELAXED) || (k && k->named == stretch)) *pitch = keylock_key(stretch, *pitch);
     return keylock_stretch(stretch, self, pitch, sync);
 }
 
 static int64_t hook_keylock_place(void *self) {
-    const int64_t says = keylock_place(self);
+    int64_t says = keylock_place(self);
     const struct sc_curve *k = keylock_of(keylock_core(self));
-    return k ? sc_curve_place(k, says) : says;
+    if (!k) return says;
+    const struct sc_grid *g = &k->grid;
+    if (k->turns.length && g->reader && g->blocks >= SC_GRID_FIRST && g->fed == (double)(g->blocks + 4) * g->block) {
+        // The library reckons what it still holds by the length of its last block, up to four frames beside with every turn, and from five samples on Engine corrects. Here by the length of each.
+        const double held = g->fed + g->begun - sc_grid_frame(g, 0), off = g->fed - held - (double)says;
+        if (off > -16 && off < 16) says = (int64_t)g->fed - (int64_t)held;
+    }
+    return sc_curve_place(k, says);
+}
+
+/* The block that comes takes its turn (keylock_turns.h): the library is asked for the key that makes just so many samples of it. Only on the grid, and only while our filter reads what it
+ * makes; else, and next to a tempo of 0, Engine's own words count. */
+static void keylock_turn(struct sc_curve *k, void *self) {
+    const struct sc_grid *g = &k->grid;
+    int length = 0;
+    if (__atomic_load_n(&song_on, __ATOMIC_RELAXED) && k->known && k->room && k->past == SC_CURVE_PAST && g->reader && g->block > 0 && k->key > 0.2f && k->key < 5 &&
+        __atomic_load_n(&song_plays, __ATOMIC_ACQUIRE) && __atomic_load_n(&song_step, __ATOMIC_RELAXED) < SONG_GUARD_LAST) {
+        double stretch = SONG_FIELD(g->reader, READER_STRETCH, double);
+        if ((float)stretch != k->stretch) stretch = k->stretch; // Engine makes good where it is
+        else if (stretch == k->beside) stretch = k->beside_of; // two decks at one tempo have to be at the very same one
+        else if (stretch == k->under) stretch = k->under_of;
+        if (stretch > 0.4 && stretch < 2.5 && !sc_turns_near(stretch, k->key))
+            length = sc_turns_next(&k->turns, g->block * stretch * (double)k->key, sc_turns_round((g->begun + g->fed) / g->block), k->aside - k->turns.rest);
+    }
+    if (length == k->turns.length) return;
+    float key = length ? (float)((length + 0.25) / (g->block * (double)k->stretch)) : keylock_key(k->stretch, k->key); // it rounds down
+    // Right after a start the library takes no request. Then the next block asks again: where every block is to have the same length (640 at -20 %, 500 at +2.4 %) no other one would.
+    k->turns.length = keylock_stretch(k->stretch, self, &key, k->sync) ? 0 : length;
+}
+
+static int hook_keylock_need(void *self) {
+    struct sc_curve *k = keylock_of(keylock_core(self));
+    if (k) keylock_turn(k, self);
+    return keylock_need(self);
 }
 
 static int hook_keylock_give(void *self, float *const *in, int n) {
@@ -12002,7 +13009,8 @@ static void hook_keylock_begin(void *reader) {
     const int block = unit < 32000 ? 256 : unit < 64000 ? 512 : unit < 128000 ? 1024 : 2048;
     struct sc_curve *k = efficient ? keylock_take(stretcher) : keylock_of(keylock_core(stretcher));
     if (k) k->grid.reader = NULL, k->grid.gap = 0;
-    const double stretch = SONG_FIELD(reader, READER_STRETCH + sizeof(double), double); // the one it begins with. A platter that nearly stands: the gap would not fit
+    double stretch = SONG_FIELD(reader, READER_STRETCH + sizeof(double), double); // the one it begins with. A platter that nearly stands: the gap would not fit
+    if (k && stretch == k->under) stretch *= 1 + 5e-9; // the exact one again
     if (!k || !efficient || !(unit > 8000 && unit < 400000) || !(start > -1e9 && start < 1e9) || !(stretch > 0.2 && stretch < 4) || SONG_FIELD(reader, READER_ROOM, int) < 8 * block) {
         keylock_begin(reader);
         return;
@@ -12033,7 +13041,7 @@ static void hook_keylock_begin(void *reader) {
     }
     if (on && start >= -2 && stretch != 1 && stretch != k->beside) { // the reader starts two frames before the deck's place: is that on the edge between two?
         const double at = (start + 2) * stretch, part = at - (double)(int64_t)at, hair = part < 1e-6 || 1 - part < at * 4e-9 ? 5e-9 : part > 1 - 1e-6 ? -5e-9 : 0;
-        if (hair != 0) *(double *)((char *)reader + READER_STRETCH + sizeof(double)) = k->beside = stretch * (1 + hair);
+        if (hair != 0) *(double *)((char *)reader + READER_STRETCH + sizeof(double)) = k->beside = stretch * (1 + hair), k->beside_of = stretch;
     }
     k->grid.start = start;
     k->grid.reader = reader;
@@ -12102,8 +13110,13 @@ static void hook_keylock_tempo(double speed, void *reader) {
     k->look = look;
     if (++k->stands < STANDS) return;
     k->stands = 0;
+    // A song that is played from its very first sample stands on whole samples at the exact stretch, see hook_keylock_begin. A hair less here: Engine goes on with the whole part of
+    // the place, and that is the one below. A place this far in the song is not rounded up, however long the deck plays.
+    const double at = SONG_FIELD(reader, READER_LAST, double) / *asked / speed, part = at - (double)(int64_t)at, hair = at > 1000 && (part < 1e-6 || part > 1 - 1e-6) ? 5e-9 : 0;
     *asked *= 1 + 4e-5;
-    keylock_tell(speed, reader);
+    keylock_tell(speed * (1 + hair), reader);
+    if (hair != 0) k->under = *asked, k->under_of = 1 / speed;
+    k->named = (float)*asked;
 }
 
 // It is deleted: the next one at this address begins with a start of its own.
@@ -12150,10 +13163,12 @@ static void install_keylock(uintptr_t base, size_t page) {
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_PLACE, (uintptr_t)hook_keylock_place, page);
     keylock_give = (int (*)(void *, float *const *, int))slots[KEYLOCK_GIVE];
     keylock_first = (int (*)(void *))slots[KEYLOCK_FIRST];
+    keylock_need = (int (*)(void *))slots[KEYLOCK_NEED];
     keylock_begin = (void (*)(void *))reader[KEYLOCK_BEGIN];
     keylock_tempo = (void (*)(double, void *))reader[KEYLOCK_TEMPO];
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_GIVE, (uintptr_t)hook_keylock_give, page);
     patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_FIRST, (uintptr_t)hook_keylock_first, page);
+    patch_pointer(HF_SONG_SOUND, slots + KEYLOCK_NEED, (uintptr_t)hook_keylock_need, page);
     patch_pointer(HF_SONG_SOUND, reader + KEYLOCK_BEGIN, (uintptr_t)hook_keylock_begin, page);
     patch_pointer(HF_SONG_SOUND, reader + KEYLOCK_TEMPO, (uintptr_t)hook_keylock_tempo, page);
     if (hf_on(HF_DVS) && build->keylock_read_fn && (reader[KEYLOCK_READ] & ~(uintptr_t)1) == base + build->keylock_read_fn) {
@@ -12179,7 +13194,8 @@ static void install_keylock(uintptr_t base, size_t page) {
  * calls LibrarianCollectionController::loadTrackToDeck(this, path, deck, uri, id)
  * with uri = QUrl::fragment() (FUN_00987640). When uri carries the
  * "enginex-import-only" marker, return before touching any deck so Stems
- * imports never load/eject a visible deck or refresh the UI. */
+ * imports never load/eject a visible deck or refresh the UI. A load of ours
+ * ("enginex-load=<n>") is asked about here, see deck_keeps_its_song. */
 struct qt6_qstring_view {
     void *d;
     const uint16_t *ptr;
@@ -12188,21 +13204,54 @@ struct qt6_qstring_view {
 typedef void (*load_track_to_deck_fn_t)(void *self, const void *path, int deck, const void *uri, int64_t universal_id);
 static load_track_to_deck_fn_t load_track_to_deck_original;
 
-static int is_enginex_import_only_uri(const void *uri_qstr) {
-    if (!uri_qstr) return 0;
-    const struct qt6_qstring_view *s = (const struct qt6_qstring_view *)uri_qstr;
-    static const char prefix[] = "enginex-import-only";
-    const intptr_t plen = (intptr_t)(sizeof prefix - 1);
-    if (!s->ptr || s->size < plen) return 0;
-    if (s->size > plen && s->ptr[plen] != (uint16_t)'=') return 0;
-    for (intptr_t i = 0; i < plen; i++) {
-        if (s->ptr[i] != (uint16_t)(unsigned char)prefix[i]) return 0;
-    }
+static int qstring_says(const void *qstr, const char *word) { // `word`, or `word`=...
+    const struct qt6_qstring_view *s = (const struct qt6_qstring_view *)qstr;
+    const intptr_t len = (intptr_t)strlen(word);
+    if (!s || !s->ptr || s->size < len || (s->size > len && s->ptr[len] != (uint16_t)'=')) return 0;
+    for (intptr_t i = 0; i < len; i++) if (s->ptr[i] != (uint16_t)(unsigned char)word[i]) return 0;
     return 1;
 }
 
+/* #536: a load of ours, "#enginex-load=<n>" (scLoadMark in build_packs.py). The import before it takes 10 ms, or seconds from a slow stick, and
+ * "Lock Playing Deck" guards Engine's own LoadToDeck only: a song the DJ started meanwhile was thrown out. Here nothing of the deck has been
+ * touched yet. What the DJ wants to be asked for is known on the screen: who loads, whether the deck plays now, the lock. So it is asked,
+ * through the one thing both sides have, the name of this object (Planck.librarianController.collectionController over there): the
+ * number goes in, the screen's handler runs before the call returns, for both are on the main thread, and it leaves "enginex-kept=<n>" when the
+ * deck keeps its song. Without an answer the load goes on as it always did. */
+static struct {
+    void (*set)(void *object, const void *name);
+    struct qt6_qstring_view (*get)(const void *object);
+} object_name;
+static void qstring_drop(struct qt6_qstring_view *s) { // a QString we got by value: its characters are counted at `d`, none for a constant
+    if (s->d && __atomic_sub_fetch((int *)s->d, 1, __ATOMIC_ACQ_REL) == 0) free(s->d);
+}
+static int deck_keeps_its_song(void *self, const void *uri) {
+    if (syscall(SYS_gettid) != getpid()) return 0;
+    if (!object_name.set) {
+        object_name.get = (struct qt6_qstring_view (*)(const void *))dlsym(RTLD_DEFAULT, "_ZNK7QObject10objectNameEv");
+        if (object_name.get) object_name.set = (void (*)(void *, const void *))dlsym(RTLD_DEFAULT, "_ZN7QObject13setObjectNameERK7QString");
+        if (!object_name.set) return 0;
+    }
+    struct qt6_qstring_view was = object_name.get(self);
+    object_name.set(self, uri);
+    struct qt6_qstring_view now = object_name.get(self);
+    const int kept = qstring_says(&now, "enginex-kept");
+    object_name.set(self, &was);
+    qstring_drop(&now);
+    qstring_drop(&was);
+    return kept;
+}
+
 static void hook_load_track_to_deck(void *self, const void *path, int deck, const void *uri, int64_t universal_id) {
-    if (is_enginex_import_only_uri(uri)) return;
+    static const struct qt6_qstring_view none;
+    if (qstring_says(uri, "enginex-import-only")) return;
+    if (qstring_says(uri, "enginex-load")) {
+        if (deck_keeps_its_song(self, uri)) {
+            fprintf(stderr, "engine-ui-hook: deck %d keeps the song it plays, a load of ours came too late\n", deck);
+            return;
+        }
+        uri = &none; // the number is ours, not the address of a stream
+    }
     load_track_to_deck_fn_t orig = __atomic_load_n(&load_track_to_deck_original, __ATOMIC_ACQUIRE);
     if (orig) orig(self, path, deck, uri, universal_id);
 }
@@ -12485,6 +13534,63 @@ static void *hook_cue_control(void *self, void *a, void *b, void *c) {
     mod_sound_register(self);
     return made;
 }
+/* #64: the models whose MASTER (and Booth, and speaker) knob is in the software, with the gain its fader has at the top and the output pairs of Booth and
+ * of the speakers, as measured in each model's real 5.4.0 Engine. The Mixstreams' speaker knob turns no output of the software. */
+static int ag_board(const char *code) {
+    static const struct { char code[6]; char booth_pair; float main_top, booth_top; char speaker_pair; float speaker_top; } boards[] = {
+        {"JP20", 1, 2.7227f, 3.1623f, 3, 3.1623f}, {"JP21", 1, 2.7227f, 3.1623f, 3, 3.1623f}, {"NH08", 0, 3.1623f, 0.0f, 0, 0.0f},
+        {"NH08S", 0, 3.1623f, 0.0f, 0, 0.0f}, {"NH10", 0, 3.1623f, 0.0f, 0, 0.0f}, {"JP24", 2, 3.1623f, 3.1623f, 0, 0.0f}, {"RMZ2", 2, 1.0f, 1.0f, 0, 0.0f},
+    };
+    for (unsigned i = 0; i < sizeof boards / sizeof *boards; i++)
+        if (!strcmp(code, boards[i].code)) {
+            ag_main.top = boards[i].main_top;
+            ag_booth.top = boards[i].booth_top;
+            ag_booth_pair = boards[i].booth_pair;
+            ag_speaker.top = boards[i].speaker_top;
+            ag_speaker_pair = boards[i].speaker_pair;
+            return 1;
+        }
+    return 0;
+}
+/* #64: Engine builds its mixer at a start. Its constructor's arguments are not ours to know, so the stub keeps the first one, the object, and goes on
+ * with all of them as they were; the faders are looked up from it later (ag_knobs_look). Nothing of Engine's is changed. */
+static void install_gain_knobs(uintptr_t base, size_t page) {
+#if defined(__aarch64__)
+    static const struct ag_site sites[] = {
+        {"5.4.0-az04", 0xec080c, 0x2e236d0, 0x2e27318, 0x2e24148, 0x2e263c0, 0x2e269f8, {0xd503233f, 0xa9ba7bfd, 0x910003fd, 0xa9046bf9}, 0xd8, 0xe0, 0xb0, 0xc0, 0x90,
+         0, 0, 0},
+    };
+#else
+    static const struct ag_site sites[] = { // strd r4,[sp,#-36]!; strd r6,[sp,#8]; strd r8,[sp,#16]; strd r10,[sp,#24]
+        {"5.4.0", 0x1c9660c, 0x2c85118, 0x2c89048, 0x2c86d84, 0x2c88110, 0x2c87fa8, {0xe16d42f4, 0xe1cd60f8, 0xe1cd81f0, 0xe1cda1f8}, 0x7c, 0x80, 0x60, 0x68, 0x50,
+         0, 0, 0},
+        {"5.4.0-sclive4", 0x1d0af24, 0x2d06dd4, 0x2d0a7a8, 0x2d0870c, 0x2d09814, 0x2d096ac, {0xe16d42f4, 0xe1cd60f8, 0xe1cd81f0, 0xe1cda1f8}, 0x7c, 0x80, 0x60, 0x68, 0x50,
+         0x2d0d968, 0x74, 0x9c},
+    };
+#endif
+    char code[16] = "";
+    if (!hf_on(HF_DSP_GUARDS) || !alsa_read_trimmed_line(product_code_path, code, sizeof code) || !ag_board(code)) return;
+    for (unsigned i = 0; i < sizeof sites / sizeof *sites; i++) {
+        if (strcmp(build->name, sites[i].engine) || memcmp((const void *)(base + sites[i].ctor), sites[i].code, sizeof sites[i].code)) continue;
+        void *go_on = function_trampoline(base + sites[i].ctor, page);
+        if (!go_on) break;
+#if defined(__aarch64__)
+        uint32_t stub[8] = {0x58000090, 0xf9000200, 0x58000091, 0xd61f0220}; // ldr x16,#16; str x0,[x16]; ldr x17,#16; br x17
+        const uint64_t keep = (uintptr_t)&ag_mixer, to = (uintptr_t)go_on;
+        memcpy(&stub[4], &keep, sizeof keep);
+        memcpy(&stub[6], &to, sizeof to);
+#else
+        const uint32_t stub[5] = {0xe59fc008, 0xe58c0000, 0xe51ff004, (uint32_t)(uintptr_t)go_on, (uint32_t)(uintptr_t)&ag_mixer}; // ldr ip,[pc,#8]; str r0,[ip]; ldr pc,[pc,#-4]
+#endif
+        ag_base = base;
+        ag_site = &sites[i];
+        redirect_function(HF_DSP_GUARDS, base + sites[i].ctor, rx_code(stub, sizeof stub, page), page);
+        fprintf(stderr, "engine-ui-hook: Auto-Gain: waiting for Engine's mixer\n");
+        return;
+    }
+    fprintf(stderr, "engine-ui-hook: Auto-Gain: Engine code differs: MASTER, Booth and speakers are not followed\n");
+}
+
 static int install_mod_sound(uintptr_t base, size_t page) {
     char code[16] = "";
     if (!hf_on(HF_MOD_SOUND) || !alsa_read_trimmed_line(product_code_path, code, sizeof code) || !mod_sound_board(code)) return 0;
@@ -12907,6 +14013,57 @@ int __cxa_atexit(void (*dtor)(void *), void *obj, void *dso) {
 #endif
 #endif
 
+static void (*djdelay_mix_gains_orig)(void *);
+#if defined(__aarch64__)
+static const struct sc_hold_echo_layout hold_echo_layout = SC_HOLD_ECHO_ARM64;
+#else
+static const struct sc_hold_echo_layout hold_echo_layout = SC_HOLD_ECHO_ARMHF;
+#endif
+
+static void hook_djdelay_mix_gains(void *self) {
+    djdelay_mix_gains_orig(self);
+    sc_hold_echo_off_apply(self, &hold_echo_layout);
+}
+
+static int install_filter_endstop(uintptr_t base, size_t page, int dsp_ready) {
+    if (!hf_on(HF_FILTER_ENDSTOP)) return 1;
+    if (!build || !build->dual_filter_vtable || !build->dual_filter_set_target_fn || !dsp_hooks[DSP_COMMON].offset)
+        return 0;
+    const uintptr_t table = base + build->dual_filter_vtable;
+    const uintptr_t process = base + dsp_hooks[DSP_COMMON].offset;
+    const uintptr_t target = base + build->dual_filter_set_target_fn;
+    if (((const uintptr_t *)table)[3] != process ||
+        memcmp((const void *)target, build->dual_filter_set_target_prefix, sizeof build->dual_filter_set_target_prefix))
+        return 0;
+    if (!dsp_ready) {
+#if defined(__aarch64__)
+        filter_endstop_standalone_orig = (dsp_process_fn)a64_dsp_original(DSP_COMMON, process, page);
+#else
+        if (memcmp((const void *)process, dsp_common_prefix, sizeof dsp_common_prefix)) return 0;
+        filter_endstop_standalone_orig = (dsp_process_fn)function_trampoline(process, page);
+#endif
+        if (!filter_endstop_standalone_orig) return 0;
+    }
+    filter_endstop_vtable = table;
+    filter_endstop_set_target = (sc_smoother_set_target_fn)target;
+    if (!dsp_ready) redirect_function(HF_FILTER_ENDSTOP, process, hook_filter_endstop_only, page);
+    fprintf(stderr, "engine-ui-hook: DualFilter end-stop output gain reset active\n");
+    return 1;
+}
+
+static int install_hold_echo_off(uintptr_t base, size_t page) {
+    if (!hf_on(HF_HOLD_ECHO_OFF)) return 1;
+    if (!build || !build->djdelay_mix_gains_fn) return 0;
+    const uintptr_t at = base + build->djdelay_mix_gains_fn;
+    if (memcmp((const void *)at, build->djdelay_mix_gains_prefix, 2 * sizeof(uintptr_t))) return 0;
+    djdelay_mix_gains_orig = (void (*)(void *))function_trampoline(at, page);
+    if (!djdelay_mix_gains_orig) return 0;
+    // The rendering path also calls this updater directly, not through setParameter.
+    redirect_function(HF_HOLD_ECHO_OFF, at, hook_djdelay_mix_gains, page);
+    fprintf(stderr, "engine-ui-hook: Hold Echo returns to dry when switched off\n");
+    return 1;
+}
+
 int g_hook_initialized = 0;
 
 HF_INTERPOSE(HF_ALWAYS)
@@ -12926,6 +14083,7 @@ __attribute__((constructor)) static void edit_engine(void) {
     /* Resolve libc entry points before any interposed hook can run. */
     (void)next_symbol(&connect_cache, "connect");
     (void)next_symbol(&accept_cache, "accept");
+    (void)next_symbol(&announce_send_cache, ANNOUNCE_SENDMSG);
 #ifdef __linux__
     (void)next_symbol(&accept4_cache, "accept4");
 #endif
@@ -12945,6 +14103,13 @@ __attribute__((constructor)) static void edit_engine(void) {
     /* Off for the QML row too (hf_publish) wherever the sites or the board are not verified. */
     if (install_track_gain(base, page) == TG_NOT_AVAILABLE) hf_runtime_off(HF_TRACK_GAIN);
     if (!install_lean_mix(base, page)) hf_runtime_off(HF_LEAN_MIX);
+    if (!install_hold_echo_off(base, page)) hf_runtime_off(HF_HOLD_ECHO_OFF);
+    (void)next_symbol(&pal_read_cache, "read");
+    (void)next_symbol(&dp_statvfs_cache, "statvfs");
+    (void)next_symbol(&dp_statvfs64_cache, "statvfs64");
+    if (!hf_on(HF_PLAY_ALONG)) (void)syscall(SYS_unlinkat, AT_FDCWD, pal_path, 0); // an earlier Engine's page
+    else if ((*(void **)&pal_thread = dlsym(RTLD_DEFAULT, "_ZN7QThread13currentThreadEv")) && pal_make()) fprintf(stderr, "engine-ui-hook: play-along: songs can play while they come in\n");
+    else hf_runtime_off(HF_PLAY_ALONG);
     hf_publish();
     /* Resolve RT ALSA entry points even when DSP guards are disabled. The
      * interposed callbacks remain present in every feature mask, so a late
@@ -12971,14 +14136,10 @@ __attribute__((constructor)) static void edit_engine(void) {
     if (hf_on(HF_UI_PACKS)) led_read_initial_settings();
     dp_read_initial_setting();
     (void)next_symbol(&dp_fdatasync_cache, "fdatasync");
-    if (hf_on(HF_DRIVE_PROTECT)) {
-        (void)next_symbol(&dp_statvfs_cache, "statvfs");
-        (void)next_symbol(&dp_statvfs64_cache, "statvfs64");
-    }
 #if !defined(__aarch64__)
     AZ04_EXEMPT("hardware N/A: JP21 SC LIVE 4 AUX input only")
     prepare_aux(base, page);
-    AZ04_EXEMPT("hardware N/A: SC LIVE 2 / SC LIVE 4 microphones only")
+    AZ04_EXEMPT("hardware N/A: SC LIVE 2 / SC LIVE 4 and Mixstream microphones only")
     prepare_mic_fx(base, page);
     AZ04_EXEMPT("hardware N/A: Gen-1 armhf 48->96 kHz output players only; AZ04 has no such stage")
     prepare_src_mode(); // before prepare_config, which reads it
@@ -13006,7 +14167,7 @@ __attribute__((constructor)) static void edit_engine(void) {
 #endif
     apply_engine_edits(base, page);
 #if defined(__aarch64__)
-    if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK))
+    if (hf_on(HF_SQLITE_TUNING) || hf_on(HF_TELEMETRY_BLOCK) || hf_on(HF_UNICODE_SEARCH))
 #endif
         install_sqlite_hooks(base, page);
     install_track_turns(base, page);
@@ -13033,12 +14194,17 @@ __attribute__((constructor)) static void edit_engine(void) {
     install_jp24_lc6000_hook(base, page);
 #endif
     install_recorder_stop_guard(base, page);
+    install_field_guard(base, page);
     install_dvs_scratch(base, page);
     install_readonly_media_hooks(base, page);
 #if defined(__aarch64__)
     install_mic_echo(base, page); // before the thread that reads the settings
 #endif
     int dsp_ready = hf_on(HF_DSP_GUARDS) && install_dsp_hooks(base, page);
+    if (!install_filter_endstop(base, page, dsp_ready)) {
+        hf_runtime_off(HF_FILTER_ENDSTOP);
+        hf_publish();
+    }
     dsp_fx_mapped = dsp_ready; // BuildID and prologues verified: FX events can be mapped to their chains
     if (!dsp_ready && tg.player_mode && __atomic_load_n(&tg.installed, __ATOMIC_RELAXED)) {
         __atomic_store_n(&tg.installed, 0, __ATOMIC_RELEASE);
@@ -13056,6 +14222,7 @@ __attribute__((constructor)) static void edit_engine(void) {
         fx_selector_supported = install_px_scope(base, page, build->name);
 #endif
         cfx_installed = install_cfx_scope(base, page, build->name);
+        install_gain_knobs(base, page);
     }
     install_live_stems_hooks(base, page);
 #if defined(__aarch64__)
@@ -14161,7 +15328,9 @@ void glDeleteTextures(bv_glsizei_t n, const bv_gluint_t *textures) {
 
 HF_INTERPOSE(HF_UI_PACKS)
 unsigned int eglSwapBuffers(void *dpy, void *surface) {
-    return bootvid_on_egl_swap_buffers(dpy, surface, is_engine());
+    const unsigned int done = bootvid_on_egl_swap_buffers(dpy, surface, is_engine());
+    if (is_engine()) screen_shown();
+    return done;
 }
 
 HF_INTERPOSE(HF_UI_PACKS)
@@ -16240,22 +17409,28 @@ static int wf_fill_from(void *job, uchar *b, const struct sc_rbw_wave *w) {
     return count;
 }
 
-// The same for a shadow deck's copy, from the finished blocks of the player whose song it is (wave_share.h).
+// The same for a shadow deck's copy, from the finished blocks of the player whose song it is (wave_share.h). They are how that player draws the
+// song, and they come with the band peaks its Engine drew them with, whatever the copy's row here says: a row without peaks, or with guessed
+// ones, would have each band drawn at another height than over there. A builder that does not know the peaks divides its blocks at the end by what
+// it has heard, and it hears nothing now: it is told that it knows them.
 static int wf_fill_copy(void *job, uchar *b, const uchar *file, size_t size) {
     const int channels = wf_i32(b, WF_B_CHANNELS), count = wf_i32(b, WF_B_COUNT);
     uchar *blocks = wf_blocks(b);
-    float silence[16] = {0};
-    int rest = 0;
-    // A builder that does not know the song's peaks divides its blocks by them at the end; these are finished. A copy comes with its peaks.
-    const uchar *entries = blocks && b[WF_B_PEAKS_KNOWN] ? sc_ws_entries(file, size, wf_i32(b, WF_B_FRAMES), count, &rest) : NULL;
+    float silence[16] = {0}, peaks[3];
+    int step = 1, rest = 0;
+    const uchar *entries = blocks ? sc_ws_entries(file, size, wf_i32(b, WF_B_FRAMES), count, &step, &rest) : NULL;
     if (!entries) return 0;
+    if (sc_ws_peaks(file, peaks)) {
+        memcpy(b + WF_B_PEAKS, peaks, sizeof peaks);
+        b[WF_B_PEAKS_KNOWN] = 1;
+    } else if (!b[WF_B_PEAKS_KNOWN]) return 0;
     const wf_block_fn_t mark = (*(const wf_block_fn_t *const *)b)[4];
     const void *meta = (*(const wf_meta_fn_t *const *)job)[0](job);
     int first = 0;
     for (int i = 0; i < count; i++) {
         if (!(i & 1023) && __atomic_load_n((const int *)(b + WF_BUILDER_STATE_OFF), __ATOMIC_ACQUIRE)) return i;
         uint16_t block[6];
-        if (i < count - rest) sc_ws_block(entries + 6 * (size_t)i, block);
+        if (i < count - rest) sc_ws_block(entries + 6 * (size_t)(i / step), block);
         else memset(block, 0xff, sizeof block); // the source's Engine never came so far either
         mark(b, i, silence, channels);
         memcpy(blocks + (size_t)i * WF_BLOCK_BYTES, block, sizeof block);
@@ -16320,13 +17495,22 @@ static void waveform_job_run(void *job) {
         const long long started = sc_rbs_mono_ns();
         size_t size = 0;
         int status = 0, filled = 0;
+        // A copy whose picture never came has stream-sync ask its source once more, before Engine calculates one.
+        if (copy && !sc_rbw_copy_has(path)) free(sc_rbw_ask(SC_RBW_COPY_ASK, path, 0, 300, &size, &status));
         unsigned char *reply = copy ? sc_rbw_read_copy(path, WF_REKORDBOX_WAIT_MS, &size)
                                     : sc_rbw_ask(SC_RBW_WAVE, path, 0, WF_REKORDBOX_WAIT_MS, &size, &status);
         const long long read = sc_rbs_mono_ns();
         struct sc_rbw_wave wave;
-        const int own = copy && reply && size > 8 && !memcmp(reply, "EXWAVE1", 8);
+        int own = copy && reply && size > 8 && !memcmp(reply, "EXWAVE1", 8);
         if (own) filled = wf_fill_copy(job, builder, reply, size);
-        else if (reply && sc_rbw_parse_wave(reply, size, &wave)) filled = wf_fill_from(job, builder, &wave);
+        // The source's blocks are another style's: rekordbox's picture, where the copy has it too, is still the source's.
+        char more[PATH_MAX];
+        if (own && !filled && snprintf(more, sizeof more, "%s" SC_RBW_COPY_MORE, path) < (int)sizeof more) {
+            free(reply);
+            reply = sc_rbw_read_copy(more, 0, &size);
+            own = 0;
+        }
+        if (!own && reply && sc_rbw_parse_wave(reply, size, &wave)) filled = wf_fill_from(job, builder, &wave);
         const char *from = copy ? " of a shadow copy" : !strncmp(path, "net://", 6) ? " over Engine Link" : "";
         fprintf(stderr, "engine-ui-hook: %s waveform%s: %d of %d blocks (status %d, read %.1f ms, drawn %.1f ms)\n", own ? "the source's" : "rekordbox", from, filled,
                 wf_i32(builder, WF_B_COUNT), status, (double)(read - started) / 1e6, (double)(sc_rbs_mono_ns() - read) / 1e6);
@@ -16371,6 +17555,7 @@ __attribute__((constructor)) static void lower_offline_analyzer(void) {
     exe[n] = 0;
     const char *name = strrchr(exe, '/');
     if (strcmp(name ? name + 1 : exe, "OfflineAnalyzer")) return;
+    if (hf_on(HF_PLAY_ALONG)) (void)pal_join();
     if (hf_on(HF_THREAD_TUNING)) {
         struct sched_param param = {.sched_priority = 0};
         sched_setscheduler(0, SCHED_OTHER, &param);
@@ -17381,17 +18566,52 @@ static void tune_database(int rc, const char *filename, void **db) {
         db_prewarm_enqueue(local_path);
 }
 
+static struct sc_sqlite_like_api unicode_like_api;
+
+static void setup_unicode_like_api(const uintptr_t *api) {
+    if (!hf_on(HF_UNICODE_SEARCH) || !api[57] || !api[80] || !api[82] || !api[103] ||
+        !api[109] || !api[149] || !api[151] || !api[162]) return;
+    unicode_like_api = (struct sc_sqlite_like_api){
+        .result_error = (void (*)(sqlite3_context *, const char *, int))api[80],
+        .result_int = (void (*)(sqlite3_context *, int))api[82],
+        .value_bytes = (int (*)(sqlite3_value *))api[103],
+        .value_text = (const unsigned char *(*)(sqlite3_value *))api[109],
+        .context_db_handle = (sqlite3 *(*)(sqlite3_context *))api[149],
+        .limit = (int (*)(sqlite3 *, int, int))api[151],
+        .create_function_v2 = (int (*)(sqlite3 *, const char *, int, int, void *, sc_like_callback,
+                                      sc_like_callback, void (*)(sqlite3_context *), void (*)(void *)))api[162],
+        .finalize = (int (*)(sqlite3_stmt *))api[57],
+    };
+}
+
+static void sc_like3_func(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
+    if (argc != 3) return;
+    /* The first library search replaces like(3) on this connection. Preserve the
+     * verified Pinyin path as a fallback, without running ordinary LIKE twice. */
+    const int pinyin = __atomic_load_n(&pinyin_like_ready, __ATOMIC_ACQUIRE) && hf_on(HF_PINYIN_SEARCH);
+    sc_like3_eval_with_fallback(&unicode_like_api, ctx, argv, 0, pinyin ? sc_pinyin_like_fallback : NULL);
+}
+
+// A library in a linked deck (Engine Link) was opened: its list's rows may be a rekordbox stick's (rekordbox_browse.h).
+static void note_linked_library(int rc, const char *filename) {
+    if (!rc && filename && hf_on(HF_RB_BRIDGE) && strstr(filename, "net://")) sc_rbb_link_opened();
+}
+
 static int __attribute__((used)) tuned_sqlite_open_v2(const char *filename, void **db, int flags, const char *vfs) {
     const char *target = analytics_db(filename) ? ":memory:" : filename;
     int rc = sqlite_open_v2_original(target, db, flags, vfs);
+    if (!rc && db && *db && hf_on(HF_UNICODE_SEARCH)) sc_unicode_like_forget(*db);
     tune_database(rc, target, db);
+    note_linked_library(rc, target);
     return rc;
 }
 
 static int __attribute__((used)) tuned_sqlite_open(const char *filename, void **db) {
     const char *target = analytics_db(filename) ? ":memory:" : filename;
     int rc = sqlite_open_original(target, db);
+    if (!rc && db && *db && hf_on(HF_UNICODE_SEARCH)) sc_unicode_like_forget(*db);
     tune_database(rc, target, db);
+    note_linked_library(rc, target);
     return rc;
 }
 
@@ -17433,8 +18653,23 @@ static void rbs_fill_path(void *db, const char *main, const char *path, int n) {
     if (result) fprintf(stderr, "engine-ui-hook: rekordbox stage for track %lld: %s\n", track, result);
 }
 
+static void stems_carry_fill(void *db, long long track) {
+    analysis_filling = 1;
+    const char *result = sc_stems_carry_fill(&rbx_sqlite, db, track);
+    analysis_filling = 0;
+    if (result) fprintf(stderr, "engine-ui-hook: stems cues for track %lld: %s\n", track, result);
+}
+
+// #470: the same at a read of the row by its path, which comes first.
+static void stems_carry_fill_path(void *db, const char *path, int n) {
+    analysis_filling = 1;
+    const long long track = sc_stems_carry_at(&rbx_sqlite, db, path, n);
+    analysis_filling = 0;
+    if (track) stems_carry_fill(db, track);
+}
+
 static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor)(void *)) {
-    if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && sc_rbs_enabled) {
+    if ((i == 1 || i == 2) && text && n && *text && !analysis_filling && stmt && (sc_rbs_enabled || hf_on(HF_STEMS))) {
         const char *sql = rbx_statement_sql(stmt);
         const char *s = sc_sql_skip_ws_and_comments(sql);
         if (s && sc_sql_istarts_with_n(s, -1, "SELECT", 6) &&
@@ -17444,7 +18679,8 @@ static int rbx_bind_text(void *stmt, int i, const char *text, int n, void (*dtor
                 const int max_i = sc_rbs_path_bound(s);
                 if (max_i && i <= max_i && rbx_thread_ok()) {
                     void *db = rbx_statement_db(stmt);
-                    const char *drive = db ? sc_rbs_drive(&rbx_sqlite, db) : NULL;
+                    if (db && sc_stems_carry_waits()) stems_carry_fill_path(db, text, n); // #470
+                    const char *drive = db && sc_rbs_enabled ? sc_rbs_drive(&rbx_sqlite, db) : NULL; // the bridge's own work, only while it is on
                     if (drive) rbs_fill_path(db, drive, text, n);
                 }
             }
@@ -17522,6 +18758,7 @@ static void install_sqlite_hooks(uintptr_t base, size_t page) {
     sqlite_exec_original = (sqlite_exec_fn)(base + b->sqlite_exec);
     sqlite_open_v2_original = (sqlite_open_v2_fn)function_trampoline(base + b->sqlite_opendb, page);
     if (!sqlite_open_v2_original) return;
+    setup_unicode_like_api((const uintptr_t *)api);
     redirect_function(HF_ALWAYS, base + b->sqlite_opendb, tuned_sqlite_open_v2, page);
     fprintf(stderr, "engine-ui-hook: SQLite open/open_v2 hooks installed\n");
 }
@@ -17689,6 +18926,7 @@ static int shadow_analysis_enabled;
 static void shadow_fill(void *db, long long id);
 #endif
 
+// #470: the statements stream-sync left for the copy with Stems a deck is about to read (stems_carry.h).
 static void rbx_fill(void *db, long long track, const char *sql, int n) {
     long long id = 0;
     analysis_filling = 1;
@@ -17759,7 +18997,7 @@ static void stream_ov_fill(void *db, long long track) {
 
 static int rbx_prepare(void *db, const char *sql, int n, unsigned flags, void *old, void **stmt, const char **tail) {
     sc_rbb_bump_prep_epoch();
-    if (!analysis_filling && sql) {
+    if (!analysis_filling && sql && hf_on(HF_GATEWAY)) {
         int rem = n;
         const char *s = sc_sql_skip_ws_and_comments_n(sql, n, &rem);
         if (s && (rem < 0 || (size_t)rem > sizeof SC_RBX_ANALYSIS_SELECT - 1) &&
@@ -17768,6 +19006,10 @@ static int rbx_prepare(void *db, const char *sql, int n, unsigned flags, void *o
             (sc_sql_is_ws((unsigned char)s[6]) || s[6] == '/' || s[6] == '-') && rbx_thread_ok())
             rbx_fill(db, 0, s, rem);
     }
+    if (!analysis_filling && !old && sc_unicode_search_prefix(sql, n) &&
+        hf_on(HF_UNICODE_SEARCH) && unicode_like_api.create_function_v2)
+        return sc_unicode_search_prepare(db, sql, n, flags, old, stmt, tail,
+                                         rbx_prepare_original, &unicode_like_api, sc_like3_func);
     return rbx_prepare_original(db, sql, n, flags, old, stmt, tail);
 }
 
@@ -17783,18 +19025,20 @@ static int rbx_bind(void *stmt, int i, long long value) {
                                        ? sc_shadow_analysis_bound(s) : 0;
             const int perf_read = (!track_read && after && sc_sql_istarts_with_n(after, -1, "tr", 2))
                                       ? sc_rbx_analysis_bound(s) : 0;
-            const int art_read = (!track_read && !perf_read && rbx_prepare_original && after &&
+            const int streamed = rbx_prepare_original && hf_on(HF_GATEWAY);
+            const int art_read = (!track_read && !perf_read && streamed && after &&
                                   sc_sql_istarts_with_n(after, -1, "GET_ALBUM_ART_SIZE", 18))
                                      ? sc_rbx_album_art_bound(s) : 0;
             if ((art_read || track_read || perf_read) && !rbx_thread_ok()) return rc;
             if (art_read) rbx_fill_album_art(rbx_statement_db(stmt), value);
             if (track_read || perf_read) {
+                if (sc_stems_carry_waits()) stems_carry_fill(rbx_statement_db(stmt), value); // #470
                 const char *drive = sc_rbs_enabled ? sc_rbs_drive(&rbx_sqlite, rbx_statement_db(stmt)) : NULL;
                 if (drive)
                     rbs_fill(rbx_statement_db(stmt), drive, value, 1);
-                else if (rbx_prepare_original)
+                else if (streamed)
                     rbx_fill(rbx_statement_db(stmt), value, NULL, 0);
-                if (rbx_prepare_original && perf_read)
+                if (streamed && perf_read)
                     stream_ov_fill(rbx_statement_db(stmt), value);
 #if !defined(__aarch64__)
                 if (shadow_analysis_enabled && track_read)
@@ -17817,8 +19061,8 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     static const uint32_t lock_code[] = {0xd503233f, 0xa9ba7bfd, 0x910003fd, 0xa90153f3}; // paciasp; stp x29, x30, [sp, #-96]!; mov x29, sp; stp x19, x20, [sp, #16]
     static const uint32_t config_code[] = {0xd503233f, 0xd10203ff, 0xa9037bfd}, mutex_code[] = {0xd503245f, 0xf9400c00, 0xd65f03c0};
     static const uint32_t mutex_op_code[] = {0xd503245f, 0xb40000a0}; // bti c; cbz x0: enter and leave
-    const int gateway = hf_on(HF_GATEWAY), stage = hf_on(HF_RB_BRIDGE);
-    if ((!gateway && !stage) || !build->sqlite_api) return;
+    const int gateway = hf_on(HF_GATEWAY), stage = hf_on(HF_RB_BRIDGE), stems = hf_on(HF_STEMS), usearch = hf_on(HF_UNICODE_SEARCH);
+    if ((!gateway && !stage && !stems && !usearch) || !build->sqlite_api) return;
     const uint64_t *api = (const void *)(base + build->sqlite_api);
     if (api[55] != base + build->sqlite_exec || memcmp((const void *)api[5], bind_code, sizeof bind_code) ||
         memcmp((const void *)api[10], text_code, sizeof text_code) || memcmp((const void *)api[49], handle_code, sizeof handle_code) ||
@@ -17829,39 +19073,51 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     rbx_statement_db = (void *(*)(void *))api[49];
     rbx_statement_sql = (const char *(*)(void *))api[153];
     sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK); // debug: log why a read was left alone
-    rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(api[5], page);
-    if (!rbx_bind_original) return;
-    const uintptr_t lock = a64_branch_target(api[116] + 20);
-    if (gateway && lock && !memcmp((const void *)api[116], prepare_code, sizeof prepare_code) && !memcmp((const void *)lock, lock_code, sizeof lock_code) &&
-        (rbx_prepare_original = (sqlite_prepare_fn)function_trampoline(lock, page))) {
-        if (!memcmp((const void *)api[163], config_code, sizeof config_code) && !memcmp((const void *)api[164], mutex_code, sizeof mutex_code) &&
-            !memcmp((const void *)api[131], mutex_op_code, sizeof mutex_op_code) && !memcmp((const void *)api[133], mutex_op_code, sizeof mutex_op_code))
-            stream_ov_sqlite = (struct sc_stream_ov_sqlite){
-                .exec = rbx_sqlite.exec, .filename = rbx_sqlite.filename, .db_readonly = rbx_sqlite.db_readonly,
-                .db_config = (int (*)(void *, int, ...))api[163], .db_mutex = (void *(*)(void *))api[164],
-                .mutex_enter = (void (*)(void *))api[131], .mutex_leave = (void (*)(void *))api[133]};
-        sc_rbx_load_track_map();
-        redirect_function(HF_GATEWAY, lock, rbx_prepare, page);
-        __atomic_store_n(&sc_rbb_use_prep_epoch, 1, __ATOMIC_RELEASE);
-        fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
+    if (sqlite_open_v2_original) setup_unicode_like_api((const uintptr_t *)api);
+    if (gateway || stage || stems) {
+        rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(api[5], page);
+        if (!rbx_bind_original) return;
     }
-    if (!stage && !rbx_prepare_original) return;
+    const uintptr_t lock = a64_branch_target(api[116] + 20);
+    if ((gateway || usearch) && lock && !memcmp((const void *)api[116], prepare_code, sizeof prepare_code) && !memcmp((const void *)lock, lock_code, sizeof lock_code) &&
+        (rbx_prepare_original = (sqlite_prepare_fn)function_trampoline(lock, page))) {
+        if (gateway) {
+            if (!memcmp((const void *)api[163], config_code, sizeof config_code) && !memcmp((const void *)api[164], mutex_code, sizeof mutex_code) &&
+                !memcmp((const void *)api[131], mutex_op_code, sizeof mutex_op_code) && !memcmp((const void *)api[133], mutex_op_code, sizeof mutex_op_code))
+                stream_ov_sqlite = (struct sc_stream_ov_sqlite){
+                    .exec = rbx_sqlite.exec, .filename = rbx_sqlite.filename, .db_readonly = rbx_sqlite.db_readonly,
+                    .db_config = (int (*)(void *, int, ...))api[163], .db_mutex = (void *(*)(void *))api[164],
+                    .mutex_enter = (void (*)(void *))api[131], .mutex_leave = (void (*)(void *))api[133]};
+            sc_rbx_load_track_map();
+            __atomic_store_n(&sc_rbb_use_prep_epoch, 1, __ATOMIC_RELEASE);
+            fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
+            redirect_function(HF_GATEWAY, lock, rbx_prepare, page);
+        } else {
+            redirect_function(HF_UNICODE_SEARCH, lock, rbx_prepare, page);
+        }
+    }
+    if (!stage && !stems && (!gateway || !rbx_prepare_original)) return;
     if (stage) redirect_function(HF_RB_BRIDGE, api[5], rbx_bind, page);
+    else if (stems) redirect_function(HF_STEMS, api[5], rbx_bind, page);
     else redirect_function(HF_GATEWAY, api[5], rbx_bind, page);
     rbx_bind_installed = 1;
-    if (!stage) return;
+    if (!stage && !stems) return;
     rbs_bind_text_common = (int (*)(void *, int, const char *, int64_t, void (*)(void *), unsigned char))a64_branch_target(api[10] + 12);
     rbx_bind_text_original = rbs_bind_text_stock;
-    redirect_function(HF_RB_BRIDGE, api[10], rbx_bind_text, page);
-    sc_rbs_enabled = 1;
-    fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+    if (stage) redirect_function(HF_RB_BRIDGE, api[10], rbx_bind_text, page);
+    else redirect_function(HF_STEMS, api[10], rbx_bind_text, page);
+    sc_rbs_enabled = stage;
+    if (stage) fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+    else fprintf(stderr, "engine-ui-hook: Stems cue carry binding enabled\n");
 }
 #else
 static void install_rekordbox_analysis(uintptr_t base, size_t page) {
     const int gateway = hf_on(HF_GATEWAY);
     const int shadow = hf_on(HF_FOUR_DECK) && !strcmp(build->name, "5.4.0") && player_board();
     const int stage = hf_on(HF_RB_BRIDGE);
-    if (!gateway && !shadow && !stage) return;
+    const int stems = hf_on(HF_STEMS);
+    const int usearch = hf_on(HF_UNICODE_SEARCH);
+    if (!gateway && !shadow && !stage && !stems && !usearch) return;
     // sqlite3LockAndPrepare, which sqlite3_prepare_v2 (api slot 116) calls with "bl" at +0x1c;
     // sqlite3_db_filename is slot 180 (close_v2 at 179 is "mov r1,#1; b sqlite3Close", as
     // close at 16 is "mov r1,#0; b" to the same; db_readonly at 181 returns flags & 1 or -1).
@@ -17916,12 +19172,17 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
         }
         rbx_statement_db = (void *(*)(void *))(uintptr_t)api[49];
         rbx_statement_sql = (const char *(*)(void *))(uintptr_t)api[153];
-        rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(bind, page);
-        if (!rbx_bind_original) return;
+        if (sqlite_open_v2_original) setup_unicode_like_api((const uintptr_t *)api);
+        if (gateway || shadow || stage || stems) {
+            rbx_bind_original = (sqlite_bind_int64_fn)function_trampoline(bind, page);
+            if (!rbx_bind_original) return;
+        }
         sc_rbx_verbose = !access("/run/enginex-rbx-analysis-trace", F_OK); // debug: log why a read was left alone
-        if (gateway) {
+        if (gateway || usearch) {
             rbx_prepare_original = (sqlite_prepare_fn)function_trampoline(entry, page);
             if (!rbx_prepare_original) return;
+        }
+        if (gateway) {
             sc_rbx_load_track_map();
             redirect_function(HF_GATEWAY, entry, rbx_prepare, page);
             redirect_function(HF_GATEWAY, bind, rbx_bind, page);
@@ -17929,13 +19190,20 @@ static void install_rekordbox_analysis(uintptr_t base, size_t page) {
             rbx_bind_installed = 1;
             fprintf(stderr, "engine-ui-hook: rekordbox analysis for streamed tracks enabled\n");
         }
-        if (stage) {
+        if (!gateway && usearch) redirect_function(HF_UNICODE_SEARCH, entry, rbx_prepare, page);
+        if (stage || stems) {
             rbx_bind_text_original = (sqlite_bind_text_fn)function_trampoline(bind_text, page);
             if (!rbx_bind_text_original) return;
-            if (!rbx_bind_installed) redirect_function(HF_RB_BRIDGE, bind, rbx_bind, page);
-            redirect_function(HF_RB_BRIDGE, bind_text, rbx_bind_text, page);
-            rbx_bind_installed = sc_rbs_enabled = 1;
-            fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+            if (!rbx_bind_installed) {
+                if (stage) redirect_function(HF_RB_BRIDGE, bind, rbx_bind, page);
+                else redirect_function(HF_STEMS, bind, rbx_bind, page);
+            }
+            if (stage) redirect_function(HF_RB_BRIDGE, bind_text, rbx_bind_text, page);
+            else redirect_function(HF_STEMS, bind_text, rbx_bind_text, page);
+            rbx_bind_installed = 1;
+            sc_rbs_enabled = stage;
+            if (stage) fprintf(stderr, "engine-ui-hook: rekordbox stage fill for drive tracks enabled\n");
+            else fprintf(stderr, "engine-ui-hook: Stems cue carry binding enabled\n");
         }
         return;
     }
@@ -18884,8 +20152,9 @@ A32_ONLY static void install_sqlite_hooks(uintptr_t base, size_t page) {
     if (api[55] != base + b->sqlite_exec || api[70] != base + b->sqlite_open || api[135] != base + b->sqlite_open_v2) return;
     if (memcmp((const void *)(base + b->sqlite_exec), b->sqlite_prefix[0], 8)) return;
     sqlite_exec_original = (sqlite_exec_fn)(base + b->sqlite_exec);
-    // Analysis uses the stock exec even if none of the open-hook features are on.
-    if (!hf_on(HF_SQLITE_TUNING) && !hf_on(HF_TELEMETRY_BLOCK) && !hf_on(HF_PINYIN_SEARCH)) return;
+    // Analysis uses the stock exec even when no feature needs the open wrappers.
+    if (!hf_on(HF_SQLITE_TUNING) && !hf_on(HF_TELEMETRY_BLOCK) &&
+        !hf_on(HF_UNICODE_SEARCH) && !hf_on(HF_PINYIN_SEARCH)) return;
     if (b->sqlite_opendb) {
         // open = "mov r3,#0; mov r2,#6; b opendb", open_v2 = "b opendb": opendb has
         // open_v2's signature and is the only way in, so hooking it covers both.
@@ -18894,12 +20163,16 @@ A32_ONLY static void install_sqlite_hooks(uintptr_t base, size_t page) {
             arm_branch_target((uintptr_t)v2) != base + b->sqlite_opendb ||
             memcmp((const void *)(base + b->sqlite_opendb), b->sqlite_prefix[1], 8)) return;
         sqlite_open_v2_original = (sqlite_open_v2_fn)function_trampoline(base + b->sqlite_opendb, page);
+        if (!sqlite_open_v2_original) return;
+        setup_unicode_like_api((const uintptr_t *)api);
         redirect_function(HF_ALWAYS, base + b->sqlite_opendb, tuned_sqlite_open_v2, page);
     } else {
         if (memcmp((const void *)(base + b->sqlite_open), b->sqlite_prefix[1], 8) ||
             memcmp((const void *)(base + b->sqlite_open_v2), b->sqlite_prefix[2], 8)) return;
         sqlite_open_original = (sqlite_open_fn)function_trampoline(base + b->sqlite_open, page);
         sqlite_open_v2_original = (sqlite_open_v2_fn)function_trampoline(base + b->sqlite_open_v2, page);
+        if (!sqlite_open_original || !sqlite_open_v2_original) return;
+        setup_unicode_like_api((const uintptr_t *)api);
         redirect_function(HF_ALWAYS, base + b->sqlite_open, tuned_sqlite_open, page);
         redirect_function(HF_ALWAYS, base + b->sqlite_open_v2, tuned_sqlite_open_v2, page);
     }
@@ -18908,6 +20181,9 @@ A32_ONLY static void install_sqlite_hooks(uintptr_t base, size_t page) {
 }
 
 #endif
+
+// A linked list's rows the screen thread asked for first are fetched on a thread of their own.
+static int rbb_ahead_begin(void) { return start_thread_arg(sc_rbb_ahead_run, NULL); }
 
 // Engine's column reads of a rekordbox stick's list rows (rekordbox_browse.h).
 static void install_rekordbox_browse(uintptr_t base, size_t page) {
@@ -18958,6 +20234,8 @@ static void install_rekordbox_browse(uintptr_t base, size_t page) {
     sc_rbb_sq.db_handle = (void *(*)(void *))(uintptr_t)api[49];
     sc_rbb_sq.sql = (const char *(*)(void *))(uintptr_t)api[153];
     sc_rbb_sq.db_filename = (const char *(*)(void *, const char *))(uintptr_t)api[180];
+    sc_rbb_ahead_begin = rbb_ahead_begin;
+    sc_rbb_link_install((int (*)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **))(base + build->sqlite_exec));
 
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[19], sc_rbb_column_blob_hook, page);
     redirect_function(HF_RB_BRIDGE, (uintptr_t)api[20], sc_rbb_column_bytes_hook, page);
@@ -19600,6 +20878,13 @@ static void sc_jp24_add_lc6000(void *cfg) {
     fprintf(stderr, "engine-ui-hook: JP24 Config.device.compatibleControllerNames += JC20 (LC6000 Deck 3/4)\n");
 }
 
+// What the wrapper calls with PRIME 4 G2's finished configuration. Silent Cue as in silent_cue_board_for; the 64-bit deck asks for the same mark at
+// 0xea5178, 0xea52b0, 0xea5614 and 0xea572c, and SYSTEM ONE's own configuration sets it at 0x1712044.
+static void sc_jp24_config(void *cfg) {
+    if (cfg && hf_on(HF_SILENT_CUE)) ((unsigned char *)cfg)[0x37eu] = 1;
+    if (hf_on(HF_LC6000_USB_HUB)) sc_jp24_add_lc6000(cfg);
+}
+
 // "paciasp; sub sp, sp, #0x1d0; mov x0, x8; adrp x1, GOT; ldr x1, [x1, #imm]":
 // relocate the PC-relative GOT slot load into a literal and resume at entry + 20.
 static void *jp24_config_trampoline(uintptr_t entry, size_t page) {
@@ -19624,8 +20909,9 @@ static void *jp24_config_trampoline(uintptr_t entry, size_t page) {
 }
 
 static int install_jp24_lc6000_hook(uintptr_t base, size_t page) {
+    const int lc6000 = hf_on(HF_LC6000_USB_HUB);
     if (!build || !build->jp24_config_fn || !build->jp24_str_ctor_fn ||
-        !build->jp24_vec_assign_fn || !build->jp24_str_dtor_fn || !hf_on(HF_LC6000_USB_HUB))
+        !build->jp24_vec_assign_fn || !build->jp24_str_dtor_fn || (!lc6000 && !hf_on(HF_SILENT_CUE)))
         return 0;
     uintptr_t cfg = base + build->jp24_config_fn;
     uintptr_t sctor = base + build->jp24_str_ctor_fn;
@@ -19647,14 +20933,14 @@ static int install_jp24_lc6000_hook(uintptr_t base, size_t page) {
         0x58000130u, /* ldr x16, [pc, #36]: words 14-15 (tramp) */
         0xd63f0200u, /* blr x16 */
         0xaa1303e0u, /* mov x0, x19 */
-        0x58000110u, /* ldr x16, [pc, #32]: words 16-17 (sc_jp24_add_lc6000) */
+        0x58000110u, /* ldr x16, [pc, #32]: words 16-17 (sc_jp24_config) */
         0xd63f0200u, /* blr x16 */
         0xaa1303e0u, /* mov x0, x19 */
         0xf9400bf3u, /* ldr x19, [sp, #16] */
         0xa8c27bfdu, /* ldp x29, x30, [sp], #32 */
         0xd65f03c0u, /* ret */
     };
-    uint64_t taddr = (uintptr_t)tramp, paddr = (uintptr_t)sc_jp24_add_lc6000;
+    uint64_t taddr = (uintptr_t)tramp, paddr = (uintptr_t)sc_jp24_config;
     memcpy(&wrap_code[14], &taddr, 8);
     memcpy(&wrap_code[16], &paddr, 8);
     void *wrap = rx_code(wrap_code, sizeof wrap_code, page);
@@ -19664,7 +20950,8 @@ static int install_jp24_lc6000_hook(uintptr_t base, size_t page) {
     jp24_str_dtor = (jp24_str_dtor_fn)sdtor;
     jp24_config_tramp = tramp;
     jp24_config_wrap = wrap;
-    redirect_function(HF_LC6000_USB_HUB, cfg, wrap, page);
+    if (lc6000) redirect_function(HF_LC6000_USB_HUB, cfg, wrap, page);
+    else redirect_function(HF_SILENT_CUE, cfg, wrap, page);
     fprintf(stderr, "engine-ui-hook: JP24 LC6000 Deck 3/4 config hook installed\n");
     return 1;
 }
@@ -19814,6 +21101,55 @@ static void install_dvs_scratch(uintptr_t base, size_t page) {
     patch_pointer(HF_DVS, slot, (uintptr_t)hook_scratch_fill, page);
 }
 
+// field_guard.h: a library row whose beat grid or overview names more than it holds reaches Engine as what it still holds.
+// What the official decoder returns is handed back in the registers it came in.
+#if defined(__aarch64__)
+typedef struct { uint64_t x0, x1; } field_return;
+#else
+typedef uint64_t field_return;
+#endif
+typedef field_return (*field_decode_fn)(void *, const struct sc_fg_bytes *, uintptr_t, uintptr_t);
+static field_decode_fn field_decode_original[2];
+static field_return field_decode(int overview, void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) {
+    if (overview ? sc_fg_overview_fits(bytes->ptr, bytes->size) : sc_fg_beats_fit(bytes->ptr, bytes->size))
+        return field_decode_original[overview](self, bytes, r2, r3);
+    struct sc_fg_bytes instead = {0};
+    struct sc_fg_grid grid;
+    unsigned char *made = NULL;
+    if (!overview && sc_fg_beats_find(bytes->ptr, bytes->size, &grid) && (made = malloc(sc_fg_beats_size(&grid)))) {
+        sc_fg_beats_write(bytes->ptr, bytes->size, &grid, made);
+        instead.ptr = made;
+        instead.size = (ptrdiff_t)sc_fg_beats_size(&grid);
+    }
+    fprintf(stderr, "engine-ui-hook: a song's %s in its library is damaged: %s\n", overview ? "overview waveform" : "beat grid",
+            made ? "the grid it still holds is used" : "taken as not there");
+    const field_return got = field_decode_original[overview](self, &instead, r2, r3);
+    free(made);
+    return got;
+}
+static field_return field_decode_beats(void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) { return field_decode(0, self, bytes, r2, r3); }
+static field_return field_decode_overview(void *self, const struct sc_fg_bytes *bytes, uintptr_t r2, uintptr_t r3) { return field_decode(1, self, bytes, r2, r3); }
+
+static void install_field_guard(uintptr_t base, size_t page) {
+    if (!hf_on(HF_FIELD_GUARD)) return;
+#if defined(__aarch64__)
+    static const uint32_t prefix[2][4] = {{0xd503233f, 0xd10283ff, 0xf000afc2, 0xf9438842}, {0xd503233f, 0xd102c3ff, 0xf0010b02, 0xf9438842}};
+    const unsigned skip = 0;
+#else
+    // 32 bit: both start with the same two loads of a literal. They stay, and what they put into r2 and r3 is handed through.
+    static const uint32_t prefix[2][4] = {{0xe59f25f8, 0xe59f35f8, 0xe16d42f4, 0xe1cda1f8}, {0xe59f2578, 0xe59f3578, 0xe16d42f4, 0xe1cda1f8}};
+    const unsigned skip = 8;
+#endif
+    const uint32_t fn[2] = {build->beat_decode_fn, build->overview_decode_fn};
+    const field_decode_fn guard[2] = {field_decode_beats, field_decode_overview};
+    for (int i = 0; i < 2; i++)
+        if (!fn[i] || memcmp((const void *)(base + fn[i]), prefix[i], sizeof prefix[i])) return;
+    for (int i = 0; i < 2; i++)
+        if (!(field_decode_original[i] = (field_decode_fn)function_trampoline(base + fn[i] + skip, page))) return;
+    for (int i = 0; i < 2; i++) redirect_function(HF_FIELD_GUARD, base + fn[i] + skip, guard[i], page);
+    fprintf(stderr, "engine-ui-hook: damaged beat grids and overviews of a library are not handed to Engine as they are\n");
+}
+
 static void install_recorder_stop_guard(uintptr_t base, size_t page) {
     if (!build || !build->recorder_writer_slot || !build->recorder_writer_fn ||
         !build->recorder_wav_write_fn || !build->recorder_wav_write_prefix_size ||
@@ -19888,6 +21224,36 @@ static int path_on_ro_mount_no_view_cstr(const char *path_in) {
     return has_writable_engine_library_view(path_in) ? 0 : 1;
 }
 
+// /media is the unit's own memory, and a drive is what is mounted in it. Asked to load a file by its path on a drive that is not there (pulled, or
+// plugged in and not mounted yet), the official Engine makes a library in that memory under the drive's name before it sees that the file is
+// missing. It holds the one song, never analysed: the next time the drive is put in it does not show, and a row of that library has no grid, cues
+// or loops until Engine starts again. So a path under /media with no mount on the way to it has no library. statx tells a mount, a bind mount too
+// (the internal drive is one). Nothing is judged where /media or the mount flag cannot be asked.
+#ifndef STATX_ATTR_MOUNT_ROOT
+#define STATX_ATTR_MOUNT_ROOT 0x00002000
+#endif
+static int path_is_mount_root(const char *path) { // 1: a mount begins here, or the kernel cannot say; 0: not there, or a plain folder
+    struct statx st; // the raw call: our own statx is for Engine's reads
+    if (syscall(SYS_statx, AT_FDCWD, path, 0, STATX_TYPE, &st)) return errno != ENOENT && errno != ENOTDIR;
+    return !(st.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) || (st.stx_attributes & STATX_ATTR_MOUNT_ROOT);
+}
+
+static int path_without_a_drive_cstr(const char *path_in) {
+    static const char media[] = "/media/";
+    struct statvfs sv;
+    char dir[PATH_MAX];
+    if (!path_in || strncmp(path_in, media, sizeof media - 1) || !path_in[sizeof media - 1]) return 0;
+    const size_t n = strlen(path_in);
+    if (n >= sizeof dir || ro_statvfs_call("/media", &sv) != 0) return 0;
+    memcpy(dir, path_in, n + 1);
+    for (char *slash = dir + n; slash > dir + sizeof media - 2; slash = strrchr(dir, '/')) { // the path and each folder above it, below /media
+        *slash = 0;
+        if (path_is_mount_root(dir)) return 0;
+    }
+    fprintf(stderr, "engine-ui-hook: no library under /media where no drive is mounted\n");
+    return 1;
+}
+
 typedef int (*is_readonly_fn_t)(void *self, const struct oa_string *path);
 typedef int (*db_is_readonly_fn_t)(void *db_self);
 static is_readonly_fn_t is_readonly_orig;
@@ -19921,7 +21287,7 @@ static int db_is_readonly_hook(void *db_self) {
 static int get_or_create_db_a64_check(void **out_sp, void *self, const void *bf_path) {
     (void)self;
     const char *cstr = bf_path ? *(const char *const *)bf_path : NULL;
-    if (cstr && path_on_ro_mount_no_view_cstr(cstr)) {
+    if (cstr && (path_on_ro_mount_no_view_cstr(cstr) || path_without_a_drive_cstr(cstr))) {
         if (out_sp) {
             out_sp[0] = NULL;
             out_sp[1] = NULL;
@@ -19965,7 +21331,7 @@ static get_or_create_db_fn_t get_or_create_db_orig;
 
 static void *get_or_create_db_hook(void *out_sp, void *self, const void *bf_path) {
     const char *cstr = bf_path ? *(const char *const *)bf_path : NULL;
-    if (cstr && path_on_ro_mount_no_view_cstr(cstr)) {
+    if (cstr && (path_on_ro_mount_no_view_cstr(cstr) || path_without_a_drive_cstr(cstr))) {
         if (out_sp) {
             uint32_t *sp = (uint32_t *)out_sp;
             sp[0] = 0;
@@ -20296,6 +21662,35 @@ __attribute__((noinline)) static int stems_home_place(int olddirfd, const char *
     return 1;
 }
 
+/* #593: the old Stems that this Engine has put aside itself (watches on them). Engine reads the Stems folder again a moment later when its Stems list is on
+ * the screen, and stems_old_back put them back then: the removal was never seen, Recalculate ended with "the deck did not answer" and Re-analyze with
+ * "Engine did not remove the old Stems". They stay aside while this Engine runs and their drive stays in: a drive that was out is another one to the kernel,
+ * and so is every drive after a start, and there they go back as before. */
+static int stems_aside_fd = -1, stems_aside[64];
+static unsigned stems_aside_n;
+static void stems_aside_note(const char *old) {
+    int fd = __atomic_load_n(&stems_aside_fd, __ATOMIC_ACQUIRE);
+    if (fd < 0) {
+        int none = -1;
+        fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+        if (fd >= 0 && !__atomic_compare_exchange_n(&stems_aside_fd, &none, fd, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            (void)syscall(SYS_close, fd);
+            fd = none;
+        }
+    }
+    const int wd = fd >= 0 ? inotify_add_watch(fd, old, IN_DELETE_SELF) : -1; // a watch does not hold the drive
+    if (wd > 0) __atomic_store_n(&stems_aside[__atomic_fetch_add(&stems_aside_n, 1, __ATOMIC_RELAXED) % 64], wd, __ATOMIC_RELEASE);
+}
+static int stems_aside_ours(const char *old) {
+    const int fd = __atomic_load_n(&stems_aside_fd, __ATOMIC_ACQUIRE);
+    const int wd = fd >= 0 ? inotify_add_watch(fd, old, IN_DELETE_SELF) : -1; // the same number only for the very file that is watched
+    if (wd < 0) return 0;
+    for (int i = 0; i < 64; i++)
+        if (__atomic_load_n(&stems_aside[i], __ATOMIC_ACQUIRE) == wd) return 1;
+    (void)inotify_rm_watch(fd, wd);
+    return 0;
+}
+
 /* #549: Engine deletes the Stems of a song that is made again: they wait in stems-old until the new ones are there. 1: done, Engine may believe them gone. */
 __attribute__((noinline)) static int stems_old_keep(const char *path) {
     char old[PATH_MAX], ours[PATH_MAX];
@@ -20312,6 +21707,7 @@ __attribute__((noinline)) static int stems_old_keep(const char *path) {
     int moved = syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, old, 0) == 0; // the one that the song had; one of ours behind it goes for good, as always
     if (moved && second) (void)syscall(SYS_unlinkat, AT_FDCWD, ours, 0);
     if (!moved && errno == ENOENT && second && sc_stems_old(path, 1, old, sizeof old)) moved = syscall(SYS_renameat2, AT_FDCWD, ours, AT_FDCWD, old, 0) == 0;
+    if (moved) stems_aside_note(old);
     errno = why;
     return moved;
 }
@@ -20492,6 +21888,7 @@ static int redirected_open(int dirfd, const char *path, int flags, mode_t mode) 
     char mapped[PATH_MAX];
     if (is_engine()) {
         path = folder_list_journal(stems_processor_path(path));
+        pal_opening(path, flags);
         int rbb_fd = -1;
         if (hf_on(HF_RB_BRIDGE) && sc_rbb_path_has_media_prefix(path) && rbb_try_open(dirfd, path, flags, mode, &rbb_fd))
             return rbb_fd;
@@ -20516,7 +21913,8 @@ static struct { DIR *engines, *ours; uint64_t *had; int n, room, sorted; } stems
 static int stems_dirs_open;                           // how many are in use; nothing is looked up at 0
 
 /* #549: a library's Stems folder is read (a drive has come in, the unit has started). Old Stems that still wait for new ones go back to their place, before
- * the first name is read: Engine shows Stems only of the names that it reads now. Should new ones come all the same, they replace them (stems_old_again). */
+ * the first name is read: Engine shows Stems only of the names that it reads now. Should new ones come all the same, they replace them (stems_old_again).
+ * Not the ones that this Engine has just put aside (#593, stems_aside_ours). */
 __attribute__((noinline)) static void stems_old_back(const char *stems) {
     static const char library[] = "/Engine Library/Stems";
     char at[PATH_MAX], file[PATH_MAX], from[PATH_MAX];
@@ -20538,6 +21936,7 @@ __attribute__((noinline)) static void stems_old_back(const char *stems) {
             (void)syscall(SYS_unlinkat, AT_FDCWD, from, 0);
             continue;
         }
+        if (stems_aside_ours(from)) continue;
         (void)syscall(SYS_unlinkat, AT_FDCWD, file, 0); // an empty one at most
         if (second) (void)syscall(SYS_unlinkat, AT_FDCWD, home, 0);
         if (!syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, ours && second ? home : file, 1) && second && raw_access(ours ? file : home, F_OK) == 0)
@@ -20701,6 +22100,36 @@ OPEN_WRAPPER(hook_open64, O_LARGEFILE)
 OPENAT_WRAPPER(hook_openat, 0)
 OPENAT_WRAPPER(hook_openat64, O_LARGEFILE)
 
+// play_along.h: a part of a song that is still coming in is waited for. Every other read, and every read while no song comes in, is the
+// real call after one look at the page (at a pointer that is NULL in all processes but Engine and OfflineAnalyzer).
+HF_INTERPOSE(HF_PLAY_ALONG)
+ssize_t read(int fd, void *buf, size_t n) {
+    if (__builtin_expect(pal_me.song != NULL, 0)) pal_reads(fd);
+    struct pal_page *p = pal_busy();
+    if (__builtin_expect(p != NULL, 0)) {
+        const int why = errno;
+        if (!pal_ready(p, fd, &n)) { errno = EIO; return -1; }
+        errno = why;
+    }
+    ssize_t (*real)(int, void *, size_t) = next_symbol(&pal_read_cache, "read");
+    return real ? real(fd, buf, n) : (ssize_t)syscall(SYS_read, fd, buf, n);
+}
+
+// Engine's threads that wait for something to do (QSemaphore::acquire). A deck's Streamer that had to bring silence for a part of a song uses the time
+// to look whether that part is here (play_along.h, 5). Every other thread: the real call after one look at a number of its own.
+void hook_semaphore_acquire(void *semaphore, int n) __asm__("_ZN10QSemaphore7acquireEi");
+HF_INTERPOSE(HF_PLAY_ALONG)
+void hook_semaphore_acquire(void *semaphore, int n) {
+    static void *acquire, *in_time;
+    void (*real)(void *, int) = next_symbol(&acquire, "_ZN10QSemaphore7acquireEi");
+    if (__builtin_expect(!pal_me.looked, 0)) pal_look(semaphore, next_symbol(&in_time, "_ZN10QSemaphore10tryAcquireEii") != NULL);
+    if (__builtin_expect(pal_me.looked == 2, 0)) {
+        _Bool (*wait)(void *, int, int) = next_symbol(&in_time, "_ZN10QSemaphore10tryAcquireEii");
+        if (wait && pal_sleep(semaphore, n, wait)) return;
+    }
+    if (real) real(semaphore, n);
+}
+
 // Two throw-away files of Engine are not written out to the memory at once: FileCachingThread's copy of a track, every 2 MiB (Drive
 // Removal Protection, drive_protect.h), and the folder list, every transaction (folder_list_fd). Any other file, feature off, or in
 // any other process: the real call, untouched. synchronous=OFF is no way to do this for a database: Engine's own file layer hands the
@@ -20732,6 +22161,11 @@ HF_INTERPOSE(HF_DRIVE_PROTECT)
 int hook_statvfs(const char *path, void *buf) {
     int (*real)(const char *, void *) = next_symbol(&dp_statvfs_cache, "statvfs");
     int rc = real ? real(path, buf) : (errno = ENOSYS, -1);
+    if (sc_dp_is_temp_dir(path) && pal_no_copy()) { // a song that is still coming in
+        (void)sc_dp_take_copy_check();
+        if (!rc && buf) ((struct dp_statvfs_native *)buf)->bavail = 0;
+        return rc;
+    }
     if (sc_dp_is_temp_dir(path) && sc_dp_take_copy_check() && !rc && buf && dp_active()) {
         struct dp_statvfs_native *s = buf;
         uint64_t from = s->bavail;
@@ -20744,6 +22178,11 @@ HF_INTERPOSE(HF_DRIVE_PROTECT)
 int hook_statvfs64(const char *path, void *buf) {
     int (*real)(const char *, void *) = next_symbol(&dp_statvfs64_cache, "statvfs64");
     int rc = real ? real(path, buf) : (errno = ENOSYS, -1);
+    if (sc_dp_is_temp_dir(path) && pal_no_copy()) { // a song that is still coming in
+        (void)sc_dp_take_copy_check();
+        if (!rc && buf) ((struct dp_statvfs_64 *)buf)->bavail = 0;
+        return rc;
+    }
     if (sc_dp_is_temp_dir(path) && sc_dp_take_copy_check() && !rc && buf && dp_active()) {
         struct dp_statvfs_64 *s = buf;
         uint64_t from = s->bavail;

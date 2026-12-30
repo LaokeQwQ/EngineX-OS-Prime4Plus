@@ -65,7 +65,7 @@ class BookTest(unittest.TestCase):
             self.assertEqual({row for row, _, place, _, _ in sites.PLACES if not where(place)}, without, build)
         asked = [line.split(" | ") for line in self.rows() if "code check" in line.split(" | ")[5]]
         checked = {row[2].split(", ")[0] for row in asked if row[3] != "`flush-zero`"}
-        self.assertEqual(checked, {str(row) for row, *_ in sites.PLACES})
+        self.assertEqual(checked, {str(row) for row, *_ in sites.PLACES} | {str(row) for row, _, ask in sites.WHOLE if ask is not sites.flush_zero})
         self.assertEqual(len([row for row in asked if row[3] == "`flush-zero`"]), 1)  # the one that is no place but a missing instruction
 
     @unittest.skipUnless(sites, "needs numpy")
@@ -79,6 +79,17 @@ class BookTest(unittest.TestCase):
             self.assertTrue(sites.flush_zero(engine).startswith("1 instructions"), sites.flush_zero(engine))
             engine.file = b""
             self.assertIn("no longer", sites.flush_zero(engine))
+
+    @unittest.skipUnless(sites, "needs numpy")
+    def test_a_file_layer_that_claims_ordered_writes_is_told(self):
+        layer = b"NetworkVirtualFilesystem"
+        for wide, says in ((False, [0xE52DB004, 0xE3A00B03, 0xE28DB000, 0xE28BD000, 0xE49DB004, 0xE12FFF1E]), (True, [0xD503245F, 0x52818000, 0xD65F03C0])):
+            engine = type("Made", (), {"wide": wide, "file": layer, "words": sites.np.array([0xE1A00000, *says, 0xE1A00000], dtype="<u4")})
+            self.assertIn("still there", sites.unordered_writes(engine))
+            engine.words = sites.np.array([0xE1A00000, *says[:-1], 0, 0xE1A00000], dtype="<u4")
+            self.assertIn("not there", sites.unordered_writes(engine))
+            engine.file = b""
+            self.assertIn("no longer", sites.unordered_writes(engine))
 
     @unittest.skipUnless(sites and GEN1 and SCLIVE4, "needs the official programs")
     def test_the_places_are_found_in_another_program(self):

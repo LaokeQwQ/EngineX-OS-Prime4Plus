@@ -7,16 +7,17 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // Public Spotify playlists and albums pasted as links need no login: the embed
 // page carries the track list. They are fetched once and kept in LinksPath.
 
 var (
-	spLinkRe     = regexp.MustCompile(`(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?|spotify:)(playlist|album)[/:]([0-9A-Za-z]{22})`)
-	spNextDataRe = regexp.MustCompile(`(?s)<script id="__NEXT_DATA__"[^>]*>(.*?)</script>`)
+	spLinkRe     = lazyre.New(`(?:open\.spotify\.com/(?:intl-[a-z-]+/)?(?:embed/)?|spotify:)(playlist|album)[/:]([0-9A-Za-z]{22})`)
+	spNextDataRe = lazyre.New(`(?s)<script id="__NEXT_DATA__"[^>]*>(.*?)</script>`)
 )
 
 type spLinked struct {

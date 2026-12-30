@@ -106,11 +106,12 @@ type uiCapabilities struct {
 	DVSMics bool `json:"dvsMics"`
 	// OutputEQ: EngineX's own Output EQ (#511) on a mixer's Main output. Not on the 64-bit models: their Engine shows its own
 	// (Settings > Mixer), and two in a row would move every band twice. OutputEQBooth: the models
-	// whose second output pair is measured to be Booth (bluetoothLayers). MicFX: EngineX's own Mic FX (#493), SC LIVE 2 / SC LIVE 4.
+	// whose second output pair is measured to be Booth (bluetoothLayers). MicFX: EngineX's own Mic FX (#493), SC LIVE 2 / SC LIVE 4 and the
+	// Mixstreams (#589).
 	OutputEQ      bool `json:"outputEq"`
 	OutputEQBooth bool `json:"outputEqBooth"`
 	MicFX         bool `json:"micFx"`
-	// MicFX2: a second microphone with a Mic FX setting of its own. SC LIVE 4 only: the SC LIVE 2 has one microphone input.
+	// MicFX2: a second microphone with a Mic FX setting of its own. SC LIVE 4 only: the SC LIVE 2 and the Mixstreams have one microphone input.
 	MicFX2 bool `json:"micFx2"`
 	// MicEchoBeats: the official microphone echo can follow the lead deck's beat (#547), on the models whose Engine has it open for everybody.
 	MicEchoBeats bool `json:"micEchoBeats"`
@@ -174,7 +175,7 @@ func boardCapabilities(board string) uiCapabilities {
 		DVSMics:          dvsMicBoards[board],
 		OutputEQ:         !isPlayer && !isAZ04,
 		OutputEQBooth:    slices.Index(bluetoothLayers(board), "Booth") == 1,
-		MicFX:            board == "SCLIVE4" || board == "SCLIVE2",
+		MicFX:            board == "SCLIVE4" || board == "SCLIVE2" || isMixstream,
 		MicFX2:           board == "SCLIVE4",
 		MicEchoBeats:     isAZ04,
 		HeadphoneGain:    headphoneGainBoards[board],
@@ -366,6 +367,7 @@ var (
 	// with customPadsSplit. Four-pad decks have 5-8 on their second page. The same list is PAD_JOBS in tools/ui-mod/build_packs.py.
 	uiPadLengths        = []string{"1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"}
 	uiPadRolls          = []string{"1/32", "1/16", "1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2", "4"}
+	uiPadStemRolls      = []string{"1/32", "1/16", "1/8", "1/4", "1/2", "1"}
 	uiCustomPadJobs     = customPadJobs()
 	uiCustomPadDefaults = slices.Repeat([]string{"CUE1", "LOOP_4", "STEM_DRUMS", "STEM_VOCAL", "CUE2", "ROLL_1/2", "JUMP_BACK", "JUMP_FWD"}, 2)
 	// Stock Search.qml menuRoles order (5.3.0 & 5.0.4). Embedded Engine resets search
@@ -545,6 +547,10 @@ func customPadJobs() []string {
 	with("JUMP_FWD_", uiPadLengths)
 	with("STEM_", append(slices.Clone(parts), "ACAPELLA", "INSTRUMENTAL")) // only the vocal; all but the vocal
 	with("STEMFX_", parts)
+	// Append only: the deck sends one-based job indices over the pad bus.
+	// The two stem rolls have fixed lengths, independent of the deck's Roll page.
+	with("VOCAL_ROLL_", uiPadStemRolls)
+	with("DRUM_ROLL_", uiPadStemRolls)
 	return jobs
 }
 
@@ -626,13 +632,15 @@ type uiSettings struct {
 	// (mic_echo_beats=, engine_ui_hook.c); "off" (the default) is the speed chosen on the unit.
 	MicEchoBeats string `json:"micEchoBeats"`
 	// AutoMix (#578, auto_mix.go): while the official Continue is on, the next song comes in on a free deck before the last one has ended. In time with
-	// it or not, over 2, 4 or 8 bars, and back to its own BPM afterwards, over 4, 8 or 16 bars, or not. auto_mix=1,
-	// auto_mix_sync=0, auto_mix_bars=, auto_mix_return=0, auto_mix_return_bars=.
+	// it or not, over 2, 4, 8 or 16 bars, and back to its own BPM afterwards, over 2, 4, 8 or 16 bars or by how far it is (auto), or not. auto_mix=1,
+	// auto_mix_sync=0, auto_mix_bars=, auto_mix_return=0, auto_mix_return_bars=, auto_mix_style=eq (mixed by shelves, not faded), auto_mix_range=.
 	AutoMix           bool   `json:"autoMix"`
 	AutoMixSync       bool   `json:"autoMixSync"`
 	AutoMixBars       string `json:"autoMixBars"`
 	AutoMixReturn     bool   `json:"autoMixReturn"`
 	AutoMixReturnBars string `json:"autoMixReturnBars"`
+	AutoMixRange      string `json:"autoMixRange"`
+	AutoMixStyle      string `json:"autoMixStyle"`
 	// AIBeatgrid analyses tracks EngineX imports (downloads, streams, Wi-Fi Drop) with BeatGridX
 	// (pkg/beatgrid): O(1)-RAM NEON streaming DiagSSM + Solver v1.3 + AudioTimeline offset alignment
 	// across all formats and multi-hour sets. Never hijacks direct USB/SD OfflineAnalyzer loads and
@@ -774,16 +782,18 @@ type uiSettings struct {
 	// Engine start, so the Control Center row asks before applying it.
 	UIScale              int      `json:"uiScale"`
 	StemsEqMode          bool     `json:"stemsEqMode"`
-	StemsEqPast          string   `json:"stemsEqPast"`    // #541: what a knob past 12 o'clock does in Stems EQ Mode: louder (Engine's way, the default) or only (stem_solo.h)
-	StemsHome            string   `json:"stemsHome"`      // #545: where the deck puts the Stems it makes for a drive's track: library (Engine's way, the default) or enginex (stems_home.h)
-	StemsComputers       string   `json:"stemsComputers"` // #548: who makes a list of the Stems Manager: one (Engine, one song at a time, the default) or all (every computer of the network at once, stems_computers.go)
-	EqModeBadges         bool     `json:"eqModeBadges"`   // #463: the status bar's 1 EQ / 1 ST channel badges (eq_mode_badges=1; off by default)
+	StemsEqPast          string   `json:"stemsEqPast"`     // #541: what a knob past 12 o'clock does in Stems EQ Mode: louder (Engine's way, the default) or only (stem_solo.h)
+	StemsHome            string   `json:"stemsHome"`       // #545: where the deck puts the Stems it makes for a drive's track: library (Engine's way, the default) or enginex (stems_home.h)
+	StemsComputers       string   `json:"stemsComputers"`  // #548: who makes a list of the Stems Manager: one (Engine, one song at a time, the default) or all (every computer of the network at once, stems_computers.go)
+	EqModeBadges         bool     `json:"eqModeBadges"`    // #463: the status bar's 1 EQ / 1 ST channel badges (eq_mode_badges=1; off by default)
+	PlaylistButtons      bool     `json:"playlistButtons"` // #601: Playlist Bank buttons A B C on the screen of the library (playlist_buttons=1; off by default)
+	ShowStemsSource      bool     `json:"showStemsSource"` // #594: what made a track's Stems, beside the Stems icon in the unit's lists, on unless show_stems_source=0
 	FxOffOnLoad          bool     `json:"fxOffOnLoad"`
 	ReadOnlyMedia        string   `json:"readOnlyMedia"`
 	ProfileLoadMode      string   `json:"profileLoadMode"`
 	APFSShadow           bool     `json:"apfsShadow"` // PR #444: opt-in read-only APFS via shadow ext4 on AZ04 (off by default)
 	HotCueParameterStems bool     `json:"hotCueParameterStems"`
-	StemsFX              bool     `json:"stemsFx"`      // #511: the Stems pads' own echo-out effects (stems_fx=1, stem_fx.h; off by default)
+	StemsFX              bool     `json:"stemsFx"`      // #511: Stems echo-outs and PRIME 4+ Custom stem rolls (stems_fx=1, stem_fx.h; off by default)
 	KeyShiftPads         bool     `json:"keyShiftPads"` // Shift + HOT CUE enters Pioneer Key Shift pad mode (default true; key_shift_pads=0 disables)
 	KeyShiftCue          int      `json:"keyShiftCue"`  // designated Hot Cue 1..8 (or 0 = Off / key-only) triggered by Key Shift pads (default 1)
 	BeatJumpPads         bool     `json:"beatJumpPads"`
@@ -991,13 +1001,13 @@ func (s *Server) loadUI() uiSettings {
 	known, saved, shadowModeSet, perfModeSet, dvsMics := uiServicesBeforeKnown, false, false, false, ""
 	v := uiSettings{
 		Language: "en", KeyboardLayout: "en_US", Waveform: "denon", Sources: slices.Clone(uiServices), Scope: "deezer", Quality: qualityFLAC, NeteaseMode: neteaseOfficial, SpotifySource: "auto", StemsTarget: "official", StemsQuality: stemsQualityStandard, GitHubRepo: defaultGitHubRepo, FourDeckWaveform: false, FourDeckRole: "auto", ShadowMode: "auto", ProlinkWaveform: true, PerformanceMode: PerfModeStandard,
-		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4, GlideRate: 1,
+		AIBeatgrid: false, TracklistWaveform: true, TapWaveformToPreview: false, RbLibraryView: "folders", CueCountdown: true, DriveProtect: true, BootFilm: true, TrackArrows: true, ShowStemsSource: true, LoudnessOnDrive: true, PauseHiddenWaveforms: uiPauseHiddenWaveformsDefault, BpmDecimals: 2, TransitionHints: true, HintSeconds: 15, HintSize: 1, FineTempoRange: 4, GlideRate: 1,
 		StreamSortRole: "default", StreamSortOrder: "asc", SearchFields: uiDefaultSearchFields, LedBrightness: 100, PioneerFx: "off", ColorFxEngine: "new", ColorFxSlot: "all", UIScale: 100,
 		FanMode: "auto", PerfProfile: "balanced", AutoGC: true, AutoSched: true,
 		KeyShiftPads: true, KeyShiftCue: 1,
 		GitHubMirror: "auto", ImeMode: "native", ImeFuzzy: true, UiTheme: "stock", BootAnim: "stock",
 		FxTimeMode: "beats", FxTimeMs: 500, FxSelectTimeoutMs: 3000, FxKnobStep: 3, ReverbOffTail: "off", JogNudgeCurve: "stock", JogNudgeMax: "100", SrcMode: "sinc", TrackSound: "clean", PhonoA: "line", PhonoB: "line", MixstreamFx: slices.Clone(uiMixstreamFxDefaults),
-		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", AutoMixSync: true, AutoMixBars: "4", AutoMixReturn: true, AutoMixReturnBars: "16", StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
+		MicFX: "off", MicFXAmount: 50, MicFXBeats: "0.5", MicFX2: "same", MicFX2Amount: 50, MicEchoBeats: "off", AutoMixSync: true, AutoMixBars: "4", AutoMixReturn: true, AutoMixReturnBars: "16", AutoMixStyle: "fade", AutoMixRange: "deck", StemsEqPast: "louder", StemsHome: "library", StemsComputers: stemsComputersOne,
 		TrackGain: uiTrackGainDefault, DeckBarAction: uiDeckBarActionDefault, PadModeSlots: slices.Clone(uiPadModeSlotDefaults), CustomPads: slices.Clone(uiCustomPadDefaults), ReadOnlyMedia: uiReadOnlyMediaDefault, ProfileLoadMode: uiProfileLoadDefault,
 		DVSDeck1: uiDVSDefault, DVSDeck2: uiDVSDefault, DVSDeck3: uiDVSDefault, DVSDeck4: uiDVSDefault,
 		DVSStart1: uiDVSStartDefault, DVSStart2: uiDVSStartDefault, DVSStart3: uiDVSStartDefault, DVSStart4: uiDVSStartDefault,
@@ -1317,8 +1327,12 @@ func (s *Server) loadUI() uiSettings {
 			if slices.Contains(uiStemsHomes, val) {
 				v.StemsHome = val
 			}
+		case "show_stems_source":
+			v.ShowStemsSource = val != "0" && !strings.EqualFold(val, "false")
 		case "eq_mode_badges":
 			v.EqModeBadges = val == "1" || strings.EqualFold(val, "true")
+		case "playlist_buttons":
+			v.PlaylistButtons = val == "1" || strings.EqualFold(val, "true")
 		case "fx_off_on_load":
 			v.FxOffOnLoad = val == "1" || strings.EqualFold(val, "true")
 		case "read_only_media":
@@ -1335,7 +1349,7 @@ func (s *Server) loadUI() uiSettings {
 			v.HotCueParameterStems = val == "1" || strings.EqualFold(val, "true")
 		case "stems_fx":
 			v.StemsFX = val == "1"
-		case "auto_mix", "auto_mix_sync", "auto_mix_bars", "auto_mix_return", "auto_mix_return_bars":
+		case "auto_mix", "auto_mix_sync", "auto_mix_bars", "auto_mix_return", "auto_mix_return_bars", "auto_mix_style", "auto_mix_range":
 			v.loadAutoMix(key, val)
 		case "beat_jump_pads":
 			v.BeatJumpPads = val == "1" || strings.EqualFold(val, "true")
@@ -1637,7 +1651,6 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 				s.notifyFanMode()
 			}
 			if prev.PerfProfile != v.PerfProfile || prev.AutoSched != v.AutoSched {
-				s.notifyAutoSched()
 				s.triggerPerfTuneAsync()
 			}
 		} else {
@@ -1897,6 +1910,12 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	}
 	if v.EqModeBadges {
 		text += "eq_mode_badges=1\n"
+	}
+	if v.PlaylistButtons {
+		text += "playlist_buttons=1\n"
+	}
+	if !v.ShowStemsSource {
+		text += "show_stems_source=0\n"
 	}
 	if v.FxOffOnLoad {
 		text += "fx_off_on_load=1\n"
@@ -2383,6 +2402,11 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		relay        relayConfigStatus
 		tunnelStatus TunnelStatus
 	)
+	// The screen's own poll says which deck of the Engine Link this unit is (only the unit itself is believed). Without
+	// it a console with no linked view on could not answer a linked deck about its own drives.
+	if r.URL.Path == "/v1/enginex/ui" && writeBackFromDeck(r) {
+		s.observeLinkHeader(r)
+	}
 	s.readUISnapshotWithLive(func(epoch string) ([]string, []string, func(int64)) {
 		s.uiMu.Lock()
 		s.migrateLinkedViewLocked()
@@ -2589,6 +2613,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 		if s.shadow != nil {
 			s.shadow.pausedFollow.Store(pausedFollow)
 		}
+		var coming *map[string]string
+		if songs := s.along.troubles(); songs != nil {
+			coming = &songs
+		}
 		body, err := json.Marshal(struct {
 			uiSettings
 			AccessCode string       `json:"accessCode"`
@@ -2604,7 +2632,10 @@ func (s *Server) uiStatus(w http.ResponseWriter, r *http.Request) {
 			ShadowPausedFollow bool `json:"shadowPausedFollow"`
 			// ModsOff: this EngineX start runs without the DJ's Mods (see modsSwitchedOff); the deck says so once.
 			ModsOff bool `json:"modsOff,omitempty"`
-		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow, s.modsSwitchedOff()})
+			// Coming: there while a deck has a song that still comes in; it names those that have not come far enough or never will
+			// (alongSongs.troubles).
+			Coming *map[string]string `json:"coming,omitempty"`
+		}{v, s.cfg.AccessToken, consoleLink, tunnelStatus, relay.LANStems, featuresOff, pausedFollow, s.modsSwitchedOff(), coming})
 		if err != nil {
 			s.failUI(w, http.StatusInternalServerError, err)
 			return
@@ -2823,6 +2854,8 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		{"imeFuzzy", "ime_fuzzy", &v.ImeFuzzy},
 		{"autoGc", "auto_gc", &v.AutoGC},
 		{"autoSched", "auto_sched", &v.AutoSched},
+		{"playlistButtons", "playlist_buttons", &v.PlaylistButtons},
+		{"showStemsSource", "show_stems_source", &v.ShowStemsSource},
 	} {
 		if q.Has(setting.query) || q.Has(setting.legacy) {
 			param := q.Get(setting.query)
@@ -4282,6 +4315,7 @@ func readDVSStatus() ([]byte, string) {
 			Active, Drive, Heard, Locked  bool
 			Speed, NeedleMs, NeedleSkipMs float64
 			LeadMs                        float64
+			Why                           string // why no place is read from the record, for the unit's screen
 		} `json:"decks"`
 	}
 	if json.Unmarshal(b, &st) != nil {
@@ -4296,7 +4330,7 @@ func readDVSStatus() ([]byte, string) {
 			return b, "" // a record that turns and a hook that does not move the deck
 		}
 		// A drop counts once its place is known, so "locked" matters only then.
-		fmt.Fprintf(&sig, "%d.%d.%t.%t.%d.%t.%.5f_", d.Deck, d.CarrierHz, d.Drive, d.Heard, d.NeedleSeq, d.NeedleSeq == 0 || d.Locked, d.Speed)
+		fmt.Fprintf(&sig, "%d.%d.%t.%t.%d.%t.%.5f%s_", d.Deck, d.CarrierHz, d.Drive, d.Heard, d.NeedleSeq, d.NeedleSeq == 0 || d.Locked, d.Speed, d.Why)
 	}
 	if sig.Len() == 0 {
 		return b, "none"

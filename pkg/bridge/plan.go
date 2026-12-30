@@ -62,7 +62,7 @@ func Diff(v *View, s *rbstate.Snapshot) *Plan {
 	for i := range v.Tracks {
 		vt := &v.Tracks[i]
 		if t, ok := s.Tracks[vt.Key]; ok && (t.Native || t.EngineID != 0) {
-			if !t.Native && t.Row != vt.Hash {
+			if !t.Native && rowBehind(t, vt) {
 				p.UpdateTracks = append(p.UpdateTracks, i)
 			}
 			continue

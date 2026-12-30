@@ -232,7 +232,7 @@ for u in systemd-udevd.service systemd-udevd-control.socket systemd-udevd-kernel
          sys-kernel-debug.mount sys-kernel-config.mount sys-kernel-tracing.mount sys-fs-fuse-connections.mount \
          dev-hugepages.mount dev-mqueue.mount serial-getty@ttyS2.service getty@tty1.service console-getty.service \
          touch-fw-update.service xmos-update.service emergency.target rescue.target enginex-prepare.service \
-         enginex-sd-highspeed.service enginex-sc6000-touch.service enginex-bootvid.service; do
+         enginex-sd-highspeed.service enginex-sc6000-touch.service enginex-start-film.service; do
     ln -sf /dev/null "$E/$u"
 done
 mkdir -p "$R/etc/systemd/journald.conf.d"

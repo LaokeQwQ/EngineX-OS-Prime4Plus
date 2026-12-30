@@ -187,14 +187,14 @@ func ParseDriveLoudness(b []byte, uuid string) (map[int64]LoudnessEntry, DriveSt
 	return out, DriveOK
 }
 
-// EncodeDriveLoudness builds the drive copy of library uuid from es. Own readings are left out.
+// EncodeDriveLoudness builds the drive copy of library uuid from es. Deck-only and guessed readings are left out.
 func EncodeDriveLoudness(uuid string, es map[int64]LoudnessEntry) ([]byte, error) {
 	if !sidecarUUID.MatchString(uuid) {
 		return nil, os.ErrInvalid
 	}
 	ids := make([]int64, 0, len(es))
 	for id, e := range es {
-		if id > 0 && !e.Own && loudnessFinite(e) {
+		if id > 0 && !e.Own && !e.Guess && loudnessFinite(e) {
 			ids = append(ids, id)
 		}
 	}
@@ -224,21 +224,26 @@ func loudnessFinite(e LoudnessEntry) bool {
 	return !math.IsNaN(e.LUFS) && !math.IsInf(e.LUFS, 0) && !math.IsNaN(e.PeakDB) && !math.IsInf(e.PeakDB, 0)
 }
 
-// SameLoudness says whether two entries are the same reading (level, peak and file stamp; not when or where).
+// SameLoudness says whether two entries are the same reading (level, peak and file stamp; not when or where). One that
+// was only found by the file is not the same as one that was measured, for the other decks would measure it once more.
 func SameLoudness(a, b LoudnessEntry) bool {
-	return a.LUFS == b.LUFS && a.PeakDB == b.PeakDB && a.Stamp == b.Stamp
+	return a.LUFS == b.LUFS && a.PeakDB == b.PeakDB && a.Stamp == b.Stamp && a.Guess == b.Guess
 }
 
 // PreferLoudness says whether reading a of a track should replace reading b of the same track, from another copy.
 // fi is the track's audio file as it is now (nil when it cannot be looked at): a reading that stands for it (ValidFor)
-// beats one that does not, since a reading of a file that changed is not trusted. Then the newer reading wins. Equal
+// beats one that does not, since a reading of a file that changed is not trusted. Then one that was measured under this
+// number beats one that was only found by the file (Guess), and then the newer reading wins. Equal
 // times are settled by the readings themselves (a stamped reading first, then the stamp and the values), so every deck
 // that merges the same two copies keeps the same one and the copies settle instead of trading places.
-func PreferLoudness(a, b LoudnessEntry, fi os.FileInfo) bool {
+func PreferLoudness(a, b LoudnessEntry, fi os.FileInfo, fatTime bool) bool {
 	if fi != nil {
-		if va, vb := a.ValidFor(fi), b.ValidFor(fi); va != vb {
+		if va, vb := a.ValidFor(fi, fatTime), b.ValidFor(fi, fatTime); va != vb {
 			return va
 		}
+	}
+	if a.Guess != b.Guess {
+		return b.Guess
 	}
 	if a.When != b.When {
 		return a.When > b.When

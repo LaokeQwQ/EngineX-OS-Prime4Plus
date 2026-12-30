@@ -27,9 +27,9 @@
 #define SC_SFX_MIN_BEAT 6000u  /* and of the shortest, an eighth of a second */
 #define SC_SFX_FADE 256u       /* every edge: about 5 ms */
 #define SC_SFX_JOIN 64u        /* where the tape itself has a jump in it (a loop's seam) or a hole: the dip on either side */
-#define SC_SFX_PASSES 12u      /* the last one is over 50 dB down */
+#define SC_SFX_PASSES 10u      /* ten beats; the last one is over 50 dB down */
 #define SC_SFX_FIRST 0.80f     /* level of the first repeat */
-#define SC_SFX_FEEDBACK 0.58f  /* of each following one */
+#define SC_SFX_FEEDBACK 0.50f  /* of each following one: five beats to about -30 dB */
 #define SC_SFX_RING 65536u     /* frames of tape, a power of two: the longest beat, the fade after it, and what a deck reads ahead */
 #define SC_SFX_PIECE 1024u     /* the most frames asked for at once */
 #define SC_SFX_NOWHERE INT64_MIN /* no place in the track: nothing is played, or it runs backwards */
@@ -203,7 +203,7 @@ static inline struct sc_sfx_voice sc_sfx_voice_of(const struct sc_sfx_part *p, c
 /* The echo p of the sum of `voices` tapes, added to l and r for the n heard frames from `now` on. */
 static inline void sc_sfx_ring(struct sc_sfx_part *p, struct sc_sfx_voice *v, unsigned voices, int64_t now, float *l, float *r, uint32_t n)
 {
-    static const float dark[SC_SFX_PASSES] = {1.0f, 0.72f, 0.58f, 0.49f, 0.42f, 0.37f, 0.33f, 0.30f, 0.27f, 0.25f, 0.23f, 0.21f}; /* one-pole low-pass */
+    static const float dark[SC_SFX_PASSES] = {1.0f, 0.72f, 0.58f, 0.49f, 0.42f, 0.37f, 0.33f, 0.30f, 0.27f, 0.25f}; /* one-pole low-pass */
     const float step = 1.0f / SC_SFX_FADE;
     const uint32_t beat = p->beat, tape = (uint32_t)(p->begin - beat);
     const int64_t age = now - p->begin, last = (int64_t)beat * SC_SFX_PASSES;

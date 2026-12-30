@@ -127,9 +127,9 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 	paths, err := filepath.Glob("../../docs/mods/packages/*.tar.gz")
 	// Older files that units in the field still fetch; docs/mods/test_mods.py holds them in place.
 	paths = slices.DeleteFunc(paths, func(path string) bool {
-		return filepath.Base(path) == "xdj-az-ui-theme-3.0.0.tar.gz" || filepath.Base(path) == "automix-go-3.0.2.tar.gz"
+		return filepath.Base(path) == "xdj-az-ui-theme-3.0.0.tar.gz"
 	})
-	if err != nil || len(paths) != 20 {
+	if err != nil || len(paths) != 21 {
 		t.Fatalf("official packages: %v %v", paths, err)
 	}
 	deck := testCompatibilityDeck(t)
@@ -209,7 +209,8 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 			strings.HasPrefix(name, "prime4-steady-leds-") ||
 			strings.HasPrefix(name, "splash-manager-") ||
 			strings.HasPrefix(name, "practice-mode-") ||
-			strings.HasPrefix(name, "open-decks-")
+			strings.HasPrefix(name, "open-decks-") ||
+			strings.HasPrefix(name, "track-tags-")
 		isSplashManager := strings.HasPrefix(name, "splash-manager-")
 		if !mod.Valid || mod.Official == isCommunity || mod.Enabled || mod.Drive != "internal" || mod.Category == "" ||
 			name != mod.ID+"-"+mod.Version+".tar.gz" ||
@@ -221,7 +222,7 @@ func TestOfficialModPackagesInstallAndValidate(t *testing.T) {
 		}
 	}
 	list, err := mgr.Discover()
-	if err != nil || len(list) != 18 {
+	if err != nil || len(list) != 19 {
 		t.Fatalf("installed: %+v %v", list, err)
 	}
 	for _, m := range list {

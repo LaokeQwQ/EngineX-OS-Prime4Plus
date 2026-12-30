@@ -28,6 +28,26 @@ stand_in amidi <<'SH'
 echo "$*" >> "$T_CALLS.amidi"
 if [ -n "${T_HANGS:-}" ]; then trap '' TERM; while :; do sleep .1; done; fi
 case " $* " in *" -d "*) ;; *) exit 0 ;; esac
+if [ -n "${T_MIDI_HANDOFF:-}" ]; then
+    exec 9> "$T_CALLS.midi-port"
+    if [ "${T_MIDI_EARLY:-0}" = 1 ]; then
+        flock -n 9 || exit 1
+        case $T_MIDI_HANDOFF in
+            slow) trap 'sleep .25 9>&-; exit 0' TERM ;;
+            hung) trap '' TERM ;;
+        esac
+        echo "$$" > "$T_CALLS.early-pid"
+        while :; do sleep .05 9>&-; done
+    fi
+    if [ "$T_MIDI_HANDOFF" = transient ] && [ ! -e "$T_CALLS.midi-busy" ]; then
+        : > "$T_CALLS.midi-busy"
+        exit 1
+    fi
+    if ! flock -n 9; then
+        : > "$T_CALLS.midi-busy"
+        exit 1
+    fi
+fi
 trap 'echo closed >> "$T_CALLS.amidi"; exit 0' TERM
 cat "$T_PANEL" 2>/dev/null
 while :; do sleep .1; done
@@ -148,6 +168,11 @@ boot; start; over
 want 'off by default' in_engine
 want 'nothing asked, nothing said' no grep -q 'Computer Mode' "$W/log"
 want 'nothing asked, nothing done' no test -e "$T_CALLS.amidi"
+# A unit without the VIEW choice has no listener pid. The cleanup hooks are
+# guarded and leave /run untouched when service/launch run normally.
+want 'no-choice listener stop is guarded' grep -q '\[ -e "\$cm_listener_pid_file" \] || return 0' "$GUARD"
+want 'no-choice listener discard is guarded' grep -q 'computer-mode-panel.pid}" \] || return 0' "$GUARD"
+want 'no-choice cleanup leaves no panel files' sh -c '[ ! -d "$1" ] || [ -z "$(find "$1" -maxdepth 1 -name "computer-mode-panel*" -print -quit)" ]' sh "$R/enginex"
 echo 'PASS off by default'
 
 # next: once, taken back before anything else
@@ -283,6 +308,80 @@ want 'what the panel said is in the log' grep -q 'VIEW not pressed (9F 10); butt
 want 'the port is closed' grep -qx closed "$T_CALLS.amidi"
 over; rm -f "$W/snd/platform-ff190000.serial"; boot; start; want 'no panel port' in_engine; over
 echo 'PASS button'
+# A Gen-2 activation can start the panel listener while the stock Engine still
+# owns the port.  The first VIEW event must survive into pre, even if the panel
+# is silent by then; cm_button consumes the saved stream and ends the listener.
+echo button > "$set_file"
+board NH10; boot; : > "$W/snd/platform-ff190000.serial"; printf '9F 10 7F\n' > "$T_PANEL"
+sh "$GUARD" panel-listen >> "$W/log" 2>&1 & pids+=("$!")
+for _ in {1..50}; do [ -e "$R/enginex/computer-mode-panel-hit" ] && break; sleep .1; done
+want 'the early listener saw VIEW' test -e "$R/enginex/computer-mode-panel-hit"
+: > "$T_PANEL"
+start; want 'an early VIEW enters Computer Mode' in_computer_mode
+want 'the early listener port is closed' no pgrep -f "$B/amidi" > /dev/null
+want 'the early listener timing is logged' grep -q 'listened from second .* to second .* after power-on; VIEW heard at second ' "$W/log"
+want 'the early listener files are gone' sh -c '[ ! -d "$1" ] || [ -z "$(find "$1" -maxdepth 1 -name "computer-mode-panel*" -print -quit)" ]' sh "$R/enginex"
+over; rm -f "$W/reason"
+echo 'PASS early listener'
+# A busy panel port must not shorten the ordinary three-second listener. The
+# early listener has already spent time retrying, but pre still opens its own
+# full window when no press was heard.
+echo button > "$set_file"
+board NH10; boot; : > "$W/snd/platform-ff190000.serial"; : > "$T_PANEL"
+sh "$GUARD" panel-listen >> "$W/log" 2>&1 & pids+=("$!"); sleep 2
+start; want 'a busy early port keeps the full listener' test "$(grep -o -- ' -d' "$T_CALLS.amidi" | wc -l)" -ge 2
+over; rm -f "$W/reason"
+echo 'PASS busy port keeps full window'
+
+# A RawMIDI port is exclusive and the kernel releases it even on SIGKILL.
+# flock models that lifetime without access to real MIDI hardware.
+handoff_fail=0
+for mode in slow hung transient; do
+    echo button > "$set_file"
+    board NH10; boot; : > "$W/snd/platform-ff190000.serial"
+    printf '9F 10 7F\n' > "$T_PANEL"
+    export T_MIDI_HANDOFF=$mode
+    early_pid=
+    if [ "$mode" != transient ]; then
+        T_MIDI_EARLY=1 sh "$GUARD" panel-listen >> "$W/log" 2>&1 & listener=$!
+        for _ in {1..50}; do [ -s "$T_CALLS.early-pid" ] && break; sleep .05; done
+        if [ ! -s "$T_CALLS.early-pid" ]; then
+            kill "$listener" 2>/dev/null || :; wait "$listener" 2>/dev/null || :
+            fail 'early listener did not start'
+        fi
+        read -r early_pid < "$T_CALLS.early-pid"
+        want 'fixture early reader holds the MIDI port' no flock -n "$T_CALLS.midi-port" true
+    fi
+    start
+    leaked=0
+    if [ -n "$early_pid" ] && kill -0 "$early_pid" 2>/dev/null; then
+        if [ "$mode" = hung ]; then
+            echo 'FAIL hung early MIDI reader survived the handoff'; handoff_fail=1; leaked=1
+        fi
+        kill -KILL "$early_pid" 2>/dev/null || :
+    fi
+    if [ -n "$early_pid" ]; then wait "$listener" 2>/dev/null || :; fi
+    if ! in_computer_mode; then
+        echo "FAIL $mode MIDI handoff lost the VIEW press"; handoff_fail=1
+    elif [ "$leaked" = 0 ]; then
+        echo "PASS $mode MIDI handoff heard VIEW"
+    fi
+    if [ "$mode" = transient ]; then want 'ordinary reader initially found the port busy' test -e "$T_CALLS.midi-busy"; fi
+    if [ "$handoff_fail" = 0 ]; then want 'MIDI port is available after handoff' flock -n "$T_CALLS.midi-port" true; fi
+    unset T_MIDI_HANDOFF
+    over; rm -f "$W/reason"
+done
+[ "$handoff_fail" = 0 ] || fail 'slow, hung and briefly busy MIDI handoffs must keep the VIEW window'
+
+# If pre never arrives, the listener expires and removes its run files by
+# itself. This covers a failed activation or a refused engine restart.
+echo button > "$set_file"
+board NH10; boot; : > "$W/snd/platform-ff190000.serial"; : > "$T_PANEL"
+ENGINEX_COMPUTER_MODE_PANEL_MAX=1 sh "$GUARD" panel-listen >> "$W/log" 2>&1 & timeout_pid=$!; pids+=("$timeout_pid")
+for _ in {1..30}; do ! kill -0 "$timeout_pid" 2>/dev/null && break; sleep .1; done
+want 'listener expires without pre' sh -c '! kill -0 "$1" 2>/dev/null' sh "$timeout_pid"
+want 'expired listener leaves no files' sh -c '[ ! -d "$1" ] || [ -z "$(find "$1" -maxdepth 1 -name "computer-mode-panel*" -print -quit)" ]' sh "$R/enginex"
+echo 'PASS listener timeout'
 # a panel whose port hangs holds nothing up, neither the button's three seconds nor the way in
 : > "$W/snd/platform-ff190000.serial"
 for word in button always; do
@@ -295,4 +394,7 @@ for word in button always; do
 done
 echo 'PASS a control panel that hangs'
 [ ! -e /run/enginex/computer-mode ] || fail 'the test wrote to the host'
+want 'Gen-2 activation has an out-of-service early listener' grep -q 'enginex-computer-mode-panel.service' "$ROOT/tools/az01-packer/build-data-bundle.py"
+want 'activation gates the listener on button' grep -q 'computer_mode_panel=1' "$ROOT/tools/az01-packer/build-data-bundle.py"
+want 'safe mode never starts the listener' grep -q 'if \[ "\$#" = 0 \] && ! safe_mode' "$ROOT/tools/az01-packer/build-data-bundle.py"
 echo 'PASS all'

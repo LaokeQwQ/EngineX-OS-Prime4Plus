@@ -41,7 +41,7 @@ from contextlib import closing
 from pathlib import Path
 
 os.environ.setdefault("SHADOW_TWIN_NO_DRAW", "1")
-os.environ["SHADOW_TWIN_ENV"] = (os.environ.get("SHADOW_TWIN_ENV", "") + " QML_XHR_ALLOW_FILE_WRITE=1 ENGINEX_BOOTVID=0").strip()
+os.environ["SHADOW_TWIN_ENV"] = (os.environ.get("SHADOW_TWIN_ENV", "") + " ENGINEX_BOOTVID=0").strip()
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_follow as cf  # noqa: E402
 import check_link_drop as cld  # noqa: E402
@@ -246,7 +246,10 @@ def plug(side: str) -> None:
     vol = VOL[side]
     point = twin.WORK / side / "root/media" / vol
     in_ns(side, "mkdir", "-p", str(point))
-    in_ns(side, "mount", "-o", "loop,utf8=1,shortname=mixed", str(twin.WORK / f"{vol}.img"), str(point))
+    if side == "A" and os.environ.get("GAP_STICK_MS"):
+        in_ns(side, "mount", "-o", "utf8=1,shortname=mixed", slow_stick(twin.WORK / f"{vol}.img"), str(point))
+    else:
+        in_ns(side, "mount", "-o", "loop,utf8=1,shortname=mixed", str(twin.WORK / f"{vol}.img"), str(point))
     if vol.startswith("RB"):
         tmp = twin.WORK / side / "tmp"
         if not (tmp / "rb-bridge").is_symlink():
@@ -258,7 +261,37 @@ def plug(side: str) -> None:
 
 
 def unplug(side: str) -> bool:
-    return not in_ns(side, "umount", "-l", str(twin.WORK / side / "root/media" / VOL[side]), check=False).returncode
+    gone = not in_ns(side, "umount", "-l", str(twin.WORK / side / "root/media" / VOL[side]), check=False).returncode
+    if side == "A" and SLOW_STICK:
+        drop_slow_stick()
+    return gone
+
+
+SLOW_STICK: dict = {}
+
+
+def slow_stick(img: Path) -> str:
+    """The stick's image behind a device that can be made slow (dm-delay), for GAP_STICK_MS."""
+    name = f"gapstick-{os.getpid()}"
+    loop = subprocess.run(["losetup", "-f", "--show", str(img)], check=True, capture_output=True, text=True).stdout.strip()
+    sectors = subprocess.run(["blockdev", "--getsz", loop], check=True, capture_output=True, text=True).stdout.strip()
+    subprocess.run(["dmsetup", "create", name, "--table", f"0 {sectors} delay {loop} 0 0"], check=True)
+    SLOW_STICK.update(name=name, loop=loop, sectors=sectors)
+    return f"/dev/mapper/{name}"
+
+
+def stick_delay(ms: int) -> None:
+    """Every request to the stick waits that long from now on."""
+    s = SLOW_STICK
+    subprocess.run(["dmsetup", "suspend", s["name"]], check=True)
+    subprocess.run(["dmsetup", "load", s["name"], "--table", f"0 {s['sectors']} delay {s['loop']} 0 {ms}"], check=True)
+    subprocess.run(["dmsetup", "resume", s["name"]], check=True)
+
+
+def drop_slow_stick() -> None:
+    subprocess.run(["dmsetup", "remove", "--retry", "--deferred", SLOW_STICK["name"]], check=False)
+    subprocess.run(["losetup", "-d", SLOW_STICK["loop"]], check=False)
+    SLOW_STICK.clear()
 
 
 # ----------------------------------------------------------------------------------------------------- inside the Engine
@@ -267,17 +300,19 @@ WATCH = r"""(function(){
 var W=root.rtBench; if(W&&W.t)W.t.destroy(); W=root.rtBench={id:Date.now(),seq:0,log:[],last:{},gap:0,at:0,n:0};
 var T={}; var OWNS=%OWNS%, STOCK=%STOCK%, REAL=%REAL%;
 W.P=function(p){var t=T[p]; if(t)return t; var q=Planck.getProperty(p); t=q?q.translator:null; if(t)T[p]=t; return t};
-W.put=function(name,text){var x=new XMLHttpRequest();x.open("PUT","file:///tmp/pair/"+name);x.send(text+"~")};
+W.put=function(name,text){var x=new XMLHttpRequest();x.open("POST","http://127.0.0.1:%NOTES%/"+name);x.send(text+"~")};
+// One timer, compiled once: Engine's QML keeps what createQmlObject compiles for as long as the program runs, and a press a second for a day would be
+// measured as Engine's own growth (1,700 of them after five hours).
+var TIMER=Qt.createQmlObject('import QtQml;Component{Timer{running:true;property var cb;onTriggered:cb()}}',root,'rtTimer');
+W.every=function(ms,again,f){var k=TIMER.createObject(root,{interval:ms,repeat:again,cb:f});return k};
 W.press=function(p,ms){var t=W.P(p);if(!t)return "no "+p;t.state=false;t.state=true;
- var k=Qt.createQmlObject('import QtQml;Timer{running:true;property var cb;onTriggered:{cb();destroy()}}',root);k.interval=ms||100;k.cb=function(){t.state=false};return "ok"};
+ var k=W.every(ms||100,false,function(){t.state=false;k.destroy()});return "ok"};
 W.ramp=function(p,to,ms){var t=W.P(p),from=t.value,n=0,N=Math.max(1,Math.round(ms/30));
- var k=Qt.createQmlObject('import QtQml;Timer{interval:30;repeat:true;running:true;property var cb;onTriggered:cb()}',root);
- k.cb=function(){n++;t.value=from+(to-from)*n/N;if(n>=N){k.stop();k.destroy()}};return "ok"};
+ var k=W.every(30,true,function(){n++;t.value=from+(to-from)*n/N;if(n>=N){k.stop();k.destroy()}});return "ok"};
 W.jog=function(d,ms,amp,touch){var b="/Engine/Deck"+d,t=W.P(b+"/ExternalScratchWheelTouch"),e=W.P(b+"/ExternalScratchWheelScratchEnable"),m=W.P(b+"/ExternalScratchWheelMove"),n=0,N=Math.round(ms/16),was=e?e.state:false;
  if(touch){e.state=true;t.state=true}
- var k=Qt.createQmlObject('import QtQml;Timer{interval:16;repeat:true;running:true;property var cb;onTriggered:cb()}',root);
- k.cb=function(){n++;if(n>N){k.stop();if(touch){t.state=false;e.state=was}k.destroy();return}
- var v=touch?Math.round(Math.sin(n/8)*amp):amp;if(v>0)m.incValue(v,0,0,false,true,0);else if(v<0)m.decValue(-v,0,0,false,true,0)};return "ok"};
+ var k=W.every(16,true,function(){n++;if(n>N){k.stop();if(touch){t.state=false;e.state=was}k.destroy();return}
+ var v=touch?Math.round(Math.sin(n/8)*amp):amp;if(v>0)m.incValue(v,0,0,false,true,0);else if(v<0)m.decValue(-v,0,0,false,true,0)});return "ok"};
 function s(p){var t=W.P(p);return t&&t.string!==undefined?String(t.string):""}
 function b(p){var t=W.P(p);return t?!!t.state:false}
 function u(p){var t=W.P(p);return t?Number(t.unnormalized):0}
@@ -305,6 +340,31 @@ W.t.f=function(){try{
 return "watching"})()"""
 
 
+# The watcher's notes go to a little server in the player's own network, which lays each one into a file. Until 2026-12-28 the screen wrote the
+# files itself (PUT to file://): Qt 6.7 keeps 16 kB of every such request for good, at 2.6 notes a second 150 MB an hour, and a set of an hour
+# seemed to show that the player's software grows without end.
+NOTES_PORT = 9099
+NOTES = r"""
+import http.server, os, sys, threading, time
+port, folder, parent = int(sys.argv[1]), sys.argv[2], os.getppid()
+class Note(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_POST(self):
+        name, text = os.path.basename(self.path), self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        with open(folder + "/." + name, "wb") as f: f.write(text)
+        os.rename(folder + "/." + name, folder + "/" + name)
+        self.send_response(200); self.send_header("Content-Length", "0"); self.end_headers()
+    def log_message(self, *a): pass
+class Server(http.server.ThreadingHTTPServer):
+    allow_reuse_address = daemon_threads = True
+def watch():
+    while os.getppid() == parent: time.sleep(1)
+    os._exit(0)
+threading.Thread(target=watch, daemon=True).start()
+Server(("127.0.0.1", port), Note).serve_forever()
+"""
+
+
 class Unit:
     """One player: a quick way to run a script in its Engine, and what its watcher has said."""
 
@@ -320,6 +380,8 @@ class Unit:
         self.up = False
         self.items: dict[int, cf.Item] = {}
         self.log_at = 0
+        self.notes = None
+        self.last = (0, 0)
 
     def js(self, code: str, timeout: float = 20.0) -> str:
         """Runs code (an expression or statements that end in one) with W at hand; its value as text."""
@@ -348,7 +410,12 @@ class Unit:
     def start_watch(self) -> None:
         shutil.rmtree(self.dir, ignore_errors=True)
         self.dir.mkdir(parents=True)
-        twin.ev(self.side, WATCH.replace("%OWNS%", json.dumps(OWN[self.side])).replace("%STOCK%", "true" if STOCK else "false").replace("%REAL%", json.dumps([0, *(at(n) for n in (1, 2, 3, 4))])), name="watch", timeout=30)
+        if not self.notes or self.notes.poll() is not None:
+            self.notes = subprocess.Popen(["ip", "netns", "exec", twin.SIDE_CFG[self.side]["netns"], sys.executable, "-I", "-c", NOTES, str(NOTES_PORT), str(self.dir)],
+                                          stdout=subprocess.DEVNULL, stderr=open(twin.WORK / self.side / "logs/notes.err", "w"))
+            time.sleep(0.5)
+        self.last = (0, 0)
+        twin.ev(self.side, WATCH.replace("%NOTES%", str(NOTES_PORT)).replace("%OWNS%", json.dumps(OWN[self.side])).replace("%STOCK%", "true" if STOCK else "false").replace("%REAL%", json.dumps([0, *(at(n) for n in (1, 2, 3, 4))])), name="watch", timeout=30)
         self.items = {}
         self.v.clear()
         self.since.clear()
@@ -356,9 +423,16 @@ class Unit:
         self.up = True
 
     def drain(self) -> int:
-        files = sorted(self.dir.glob("w-*.json"), key=lambda p: tuple(int(x) for x in p.stem.split("-")[1:]))
+        files = sorted((tuple(int(x) for x in p.stem.split("-")[1:]), p) for p in self.dir.glob("w-*.json"))
         got = 0
-        for p in files:
+        for at_, p in files:
+            if at_[0] == self.last[0] and at_[1] > self.last[1] + 1:  # the one before is still on its way (they come over several connections)
+                try:
+                    if time.time() - p.stat().st_mtime < 2:
+                        break
+                except OSError:
+                    break
+            self.last = at_
             try:
                 text = p.read_text(errors="replace")
             except OSError:
@@ -459,6 +533,7 @@ class Watch:
         self.had: dict = {}
         self.dumps: dict = {}
         self.last_act: dict = {}
+        self.gone: dict = {}  # a copy that went while its deck seemed to keep the song: judged a moment later
 
     # -- words
 
@@ -499,7 +574,7 @@ class Watch:
         for s, path in ((o, "/v1/enginex/shadow"), (SIDE_OF[n], "/peer/decks")):
             r = subprocess.run(["nsenter", "-t", str(twin.init_pid_of(s)), "-n", "curl", "-s", "-m", "4", "http://127.0.0.1:8080" + path], capture_output=True, text=True).stdout
             try:
-                say("STATE", what=key, side=s, service=[d for d in json.loads(r)["decks"] if d.get("deck") == n])
+                say("STATE", what=key, side=s, service=[d for d in json.loads(r)["decks"] or [] if d.get("deck") == n])  # null: no lane left
             except (ValueError, KeyError):
                 say("STATE", what=key, side=s, service=r[:300])
 
@@ -522,7 +597,13 @@ class Watch:
             now_there = (a.get(n, "fn"), a.since.get((n, "fn")), bool(b.get(n, "ready")))
             before = self.had.get(n)
             if before and before[2] and not now_there[2] and before[:2] == now_there[:2] and a.get(n, "L") and not a.get(n, "G") and now > self.quiet_until and now * 1000 - (now_there[1] or 0) > 6000:
-                self.lead(f"copy{n}: taken off and loaded again though its deck kept the track", track=now_there[0], touched_s_ago=round(now - self.acted[n], 1), last=self.last_act.get(n))
+                self.gone.setdefault(n, (now, now_there[:2], {"track": now_there[0], "touched_s_ago": round(now - self.acted[n], 1), "last": self.last_act.get(n)}))
+            # A deck's new song reaches this program up to half a second after the other player has let its copy go, so a
+            # LOAD looked like a copy lost. It counts if the deck still has that song.
+            if n in self.gone and now - self.gone[n][0] >= 1.5:
+                _, song, info = self.gone.pop(n)
+                if now_there[:2] == song:
+                    self.lead(f"copy{n}: taken off and loaded again though its deck kept the track", **info)
             self.had[n] = now_there
             loaded, loading, browse = a.get(n, "L"), a.get(n, "G"), b.get(0, "browse")
             if loading:
@@ -1452,7 +1533,174 @@ def only_lock(dj: Dj, w: Watch) -> None:
     say("ONLY", name="lock", done=True)
 
 
-ONLY = {"lock": only_lock, "stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane, "stream-other": only_stream_other, "mixed": only_mixed}
+def only_copy_gap(dj: Dj, w: Watch) -> None:
+    """A deck of A plays and B shows it. Its lane there has to stay: (1) while A's screen is held up for set times, as by a long
+    job on it (GAP_HOLDS, ms), with A's audio playing on; (2) while songs are loaded on A's other deck again and again (GAP_LOADS
+    of them, from the stick and, with --stream, from the stand-in for TIDAL). With the loads: GAP_LOAD_HOLD=2500 holds A's screen
+    that long at each; GAP_SLOW=3.2 with GAP_SLOWPY=<a script that slows a process's threads> makes A's Engine and service slower;
+    GAP_STICK_MS=30 makes every request to A's stick wait. GAP_BOTH=1: B plays too and loads at the same moment as A.
+    GAP_BLIPS="down:1,both:3" first takes the link out that long. Last, the other deck is ejected GAP_EJECTS times."""
+    a, b = U["A"], U["B"]
+
+    def lane_changes(since_ms: float) -> list:
+        """(ms, ready) of B's copy of deck 1, from since_ms on."""
+        return [(ms, v) for ms, n, k, v in list(b.hist) if n == 1 and k == "ready" and ms >= since_ms]
+
+    def wait_lane(seconds: float = 40) -> bool:
+        end = time.time() + seconds
+        while time.time() < end and not (b.get(1, "ready") and dj.playing(1)):
+            time.sleep(0.1)
+        return bool(b.get(1, "ready"))
+
+    def hold_screen(ms: int) -> float:
+        """A's screen does nothing for that long, starting at once; when it began (ms)."""
+        return float(a.js("var k=Qt.createQmlObject('import QtQml;Timer{interval:20;running:true;property var cb;onTriggered:{cb();destroy()}}',root);"
+                          f"k.cb=function(){{var t=Date.now();while(Date.now()-t<{ms}){{}}}};return String(Date.now()+20)", timeout=60))
+
+    w.acted[1] = w.acted[3] = time.time() + 10 ** 6  # this script judges by itself
+    dj.load(1, STICK_A[0], "STICKA", "browse")
+    dj.play(1)
+    seeked = time.time()
+    if not wait_lane():
+        say("GAP", failed="no copy of the playing deck")
+        return
+    time.sleep(2)
+    for hold in [int(x) for x in os.environ.get("GAP_HOLDS", "1500,2500,3500,5000,9000").split(",") if x]:
+        wait_lane()
+        time.sleep(1.5)
+        t0 = hold_screen(hold)
+        time.sleep(hold / 1000 + 10)
+        rows = lane_changes(t0)
+        off = [round(ms - t0) for ms, v in rows if not v]
+        on = [round(ms - t0) for ms, v in rows if v]
+        say("HOLD", screen_held_ms=hold, lane_taken_off_after_ms=off[0] if off else None, back_after_ms=on[0] if off and on else None, deck_plays=dj.playing(1))
+
+    blips = [x.split(":") for x in os.environ.get("GAP_BLIPS", "").split(",") if x]  # "down:1,both:3": the link out that long
+    both = bool(os.environ.get("GAP_BOTH"))  # B plays too, and loads on its other deck at the moment A does
+    if blips or both:
+        w.acted[2] = w.acted[4] = time.time() + 10 ** 6
+        dj.load(2, STICK_B[0], "RBSTICKB", "browse")
+        dj.play(2)
+    for mode, seconds in blips:
+        end = time.time() + 40
+        while time.time() < end and not (b.get(1, "ready") and a.get(2, "ready")):
+            time.sleep(0.1)
+        time.sleep(3)
+        before = (len(a.stalls), len(b.stalls))
+        w.quiet_until = time.time() + 600
+        t0 = time.time() * 1000
+        cld.link(mode, up=False)
+        time.sleep(float(seconds))
+        cld.link(mode, up=True)
+        time.sleep(14)
+        w.quiet_until = 0.0
+        out = {}
+        for name, u, n in (("a_deck1_on_b", b, 1), ("b_deck2_on_a", a, 2)):
+            rows = [(ms, v) for ms, d, k, v in list(u.hist) if d == n and k == "ready" and ms >= t0]
+            out[name] = [(round(ms - t0), bool(v)) for ms, v in rows]
+        say("BLIP", mode=mode, out_s=float(seconds), lane_changes=out, a_stalls_from_ms=[(round(ms - g - t0), g) for ms, g in a.stalls[before[0]:]],
+            b_stalls_from_ms=[(round(ms - g - t0), g) for ms, g in b.stalls[before[1]:]])
+    slowers, stop = [], twin.WORK / "out/slow-stop"
+    stop.unlink(missing_ok=True)
+    if os.environ.get("GAP_SLOW"):
+        for pid in (p for s in (SIDES if both else ("A",)) for p in (cld.engine_pid(s), sync_pid(s))):
+            if pid:
+                slowers.append(subprocess.Popen([sys.executable, os.environ["GAP_SLOWPY"], str(pid), os.environ["GAP_SLOW"], str(stop)]))
+        time.sleep(1)
+    songs = [t for t in STICK_A[1:] if t.file.split("-")[0] in ("bea", "cat", "dan", "fay", "eve", "hal")]
+    taken, taken_b, done, longest = 0, 0, 0, 0
+    stick_ms, load_hold = int(os.environ.get("GAP_STICK_MS") or 0), int(os.environ.get("GAP_LOAD_HOLD") or 0)
+    if stick_ms:
+        stick_delay(stick_ms)
+    try:
+        for i in range(int(os.environ.get("GAP_LOADS", "20"))):
+            if time.time() - seeked > 100 or not dj.playing(1):
+                a.js(f"W.P('/Engine/Deck{at(1)}/Track/SetSongPosition').value=0.02;W.P('/Engine/Deck{at(1)}/Play').state=true;return 'x'")
+                seeked = time.time()
+            if not wait_lane():
+                say("GAP", failed="the lane of the playing deck did not come back", load=i)
+                break
+            t, src = (STREAMED[(i // 3) % 2], "STICKA") if STREAM and i % 3 == 2 else (songs[i % len(songs)], "STICKA")
+            if stick_ms:  # a song that was not read for a while: nothing of the stick's files is in memory
+                in_ns("A", "sh", "-c", f"find {twin.WORK / 'A/root/media/STICKA'} -type f -exec dd if={{}} iflag=nocache count=0 status=none \\;", check=False)
+            stalls_before = len(a.stalls)
+            since = float(a.js("return String(Date.now())", timeout=60))
+            if both:  # each screen then has its own load and the copy of the other's, as when two DJs load at once
+                if not dj.playing(2) or i % 25 == 0:
+                    b.js(f"W.P('/Engine/Deck{at(2)}/Track/SetSongPosition').value=0.02;W.P('/Engine/Deck{at(2)}/Play').state=true;return 'x'")
+                end = time.time() + 40
+                while time.time() < end and not a.get(2, "ready"):
+                    time.sleep(0.1)
+                theirs = STICK_B[1 + i % (len(STICK_B) - 1)]
+                stalls_b = len(b.stalls)
+                with ThreadPoolExecutor(2) as pool:
+                    list(pool.map(lambda x: dj.load(*x), ((3, t, src, "browse"), (4, theirs, "RBSTICKB", "browse"))))
+                time.sleep(1.5)
+                gone = [(round(ms - since), bool(v)) for ms, n, k, v in list(a.hist) if n == 2 and k == "ready" and ms >= since]
+                if any(not v for _, v in gone):
+                    taken_b += 1
+                    say("TAKEN-B", load=i, lane_of_b_on_a=gone)
+                longest = max([longest, *[g for _, g in b.stalls[stalls_b:]]])
+            else:
+                dj.load(3, t, src, "browse")
+            if load_hold:  # a long job on the screen with the load: GAP_LOAD_HOLD ms
+                hold_screen(load_hold)
+                time.sleep(load_hold / 1000 + 1)
+            time.sleep(1.5)
+            done += 1
+            stalls = [g for _, g in a.stalls[stalls_before:]]
+            longest = max([longest, *stalls])
+            rows = lane_changes(since)
+            off = [round(ms - since) for ms, v in rows if not v]
+            if off:
+                taken += 1
+                say("TAKEN", load=i, track=t.file, after_ms_from_load_start=off[0], back=[round(ms - since) for ms, v in rows if v][:1], a_stalls_ms=stalls)
+            else:
+                say("KEPT", load=i, track=t.file, a_stalls_ms=stalls)
+    finally:
+        if stick_ms:
+            stick_delay(0)
+        stop.write_text("stop")
+        for p in slowers:
+            p.wait(timeout=30)
+    emptied = []  # a deck that really loses its song: how soon its lane on B is empty
+    for i in range(int(os.environ.get("GAP_EJECTS", "5"))):
+        dj.load(3, songs[i % len(songs)], "STICKA", "browse")
+        time.sleep(1.5)
+        t = time.time()
+        a.js(f"W.P('/Engine/Deck{at(3)}/Unload').state=true;return 'x'")
+        while time.time() < t + 8 and b.get(3, "L"):
+            time.sleep(0.05)
+        emptied.append(None if b.get(3, "L") else round(time.time() - t, 2))
+    say("ONLY", name="copy-gap", loads=done, lane_taken_off=taken, lane_of_b_taken_off=taken_b if both else None, longest_screen_stall_ms=longest, slow=os.environ.get("GAP_SLOW"), stick_ms=stick_ms or None,
+        load_hold_ms=load_hold or None, ejected_lane_empty_after_s=emptied)
+
+
+def only_beats_sync(dj: Dj, w: Watch) -> None:
+    """Beat Sync after a loop-roll on deck 3, with a second SYNC cure after a long separation."""
+    first, second = STICK_A[0], STICK_A[1]
+    rows = []
+    for round_no in range(5):
+        dj.load(3, first, "STICKA", "browse")
+        dj.load(4, second, "STICKA", "browse")
+        dj.play(3)
+        dj.master(3)
+        time.sleep(1.0)
+        dj.do(3, "loop-roll", "var v=W.P('/Engine/Deck3/Pads/View'),i=v.entries.findIndex(function(x){return /^(loop ?)?roll/i.test(x)});if(i<0)return 'no roll';v.index=i;return W.press('/Engine/Deck3/Pads/Pad3/Action',1200)", watch=2.0)
+        dj.play(4)
+        dj.sync(4)
+        time.sleep(60.0)
+        before = U["B"].j("var a=root.scShadowDisplay&&root.scShadowDisplay[3],b=root.scShadowDisplay&&root.scShadowDisplay[4];return JSON.stringify({a:a?root.scShadowPosition(a,Date.now()):null,b:b?root.scShadowPosition(b,Date.now()):null})")
+        dj.sync(4)
+        t = time.time()
+        time.sleep(2.0)
+        after = U["B"].j("var a=root.scShadowDisplay&&root.scShadowDisplay[3],b=root.scShadowDisplay&&root.scShadowDisplay[4];return JSON.stringify({a:a?root.scShadowPosition(a,Date.now()):null,b:b?root.scShadowPosition(b,Date.now()):null})")
+        rows.append({"round": round_no, "before": before, "after": after, "cure_s": round(time.time()-t, 1)})
+    say("ONLY", name="beats-sync-apart", rounds=5, rows=rows, cure="second SYNC after 60 s")
+
+
+ONLY = {"beats-sync": only_beats_sync, "lock": only_lock, "stream-cue": only_stream_cue, "eject": only_eject, "late-load": only_late_load, "rush": only_rush, "stream-lane": only_stream_lane, "stream-other": only_stream_other, "mixed": only_mixed,
+        "copy-gap": only_copy_gap}
 
 
 # ------------------------------------------------------------------------------------------------------------------ main

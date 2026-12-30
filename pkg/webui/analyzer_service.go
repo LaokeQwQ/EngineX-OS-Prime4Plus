@@ -425,6 +425,14 @@ func (s *Server) serveAnalyzerTrack(w http.ResponseWriter, r *http.Request) {
 		analyzerFail(w, code, msg)
 		return
 	}
+	if s.along.playing(file) != nil { // the song still comes in: its analysis begins when it is whole
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		if err := s.along.hold(r.Context(), file); err != nil {
+			analyzerFail(w, http.StatusConflict, "the song did not come in whole")
+			return
+		}
+		started = time.Now()
+	}
 	s.serveAnalyzerResolvedTrack(w, r, svc, req, file, roots, useBGX, streamV11, started)
 }
 

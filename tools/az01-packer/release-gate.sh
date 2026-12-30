@@ -36,6 +36,7 @@
 #     (boot 2, #140): verifies running-sentinel dirty QML cache purge without false
 #     safe-mode, persisted settings/SSH key/library, full boot splash dismissal +
 #     UI-ready render + hooks + daemons, and the next online update + clean stop.
+# GATE_BACK=1 also boots the previous image and returns to this one on that same data (gate-wayback.sh).
 # Exit 0 only when every check passed. Evidence: <work dir>/results.txt and logs.
 # Destructive deck paths are shimmed and logged, never run: kexec, systemctl,
 # reboot, encrypt-fs.sh (fscrypt on /data), az01-update --erase-data. CAP_SYS_TIME
@@ -50,6 +51,7 @@ REPO=$(cd "$(dirname "$SELF")/../.." && pwd)
 . "$REPO/tools/az01-packer/elf-loader-audit.sh"
 . "$REPO/tools/az01-packer/deck-root.sh"
 . "$REPO/tools/az01-packer/gate-own-import.sh"
+. "$REPO/tools/az01-packer/gate-wayback.sh"
 PATH_DECK=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 pass() { echo "PASS $*" | tee -a "$W/results.txt"; }
@@ -205,7 +207,10 @@ data_dir() {
 # --- phase: one boot of one rootfs, PID 1 of its own pid + mount namespace ---
 phase() {
     local name=$1 image=$W/$1 R=$W/root v
-    [ "$name" != boot2 ] || image=$W/new
+    case $name in
+        boot2|leave|forward) image=$W/new ;;
+        back) image=$W/old ;;
+    esac
     local legacy_ota=0
     mount --make-rprivate /
     # Engine runs on a bind of the image that deck_root_readonly makes read-only, as a deck's root is.
@@ -294,7 +299,7 @@ SH
         check "new: 8 MiB TCP buffers" grep -qx '4096 131072 8388608' "$R/proc/sys/net/ipv4/tcp_rmem"
         mkdir -p "$R/run/sshd"
         check "new: sshd -t" in_root /usr/sbin/sshd -t -f $N_SHARE/sshd_config
-    else
+    elif [ "$name" = boot2 ]; then
         check "boot2: version.txt stays $NEWV" grep -qx "$NEWV" "$W/data/enginex/version.txt"
         check "boot2: .pack-version stays $NEWV" grep -qx "$NEWV" "$W/data/enginex/ui/.pack-version"
         check "boot2: SSH host key preserved across power cut" cmp -s "$W/old-hostkey.pub" "$W/data/enginex/ssh_host_ed25519_key.pub"
@@ -316,7 +321,9 @@ SH
     printf '0-3\n' > "$R/proc/irq/41/smp_affinity_list"
 
     legacy_ota=0  # the previous release hands the URL to the stock updater (no signature check)
-    if [ "$name" != old ]; then
+    if wayback_phase; then
+        : # The USB boots use the shipped keys.
+    elif [ "$name" != old ]; then
         check "$name: the suite carries the release key (swapped for the throwaway key in this sandbox)" patch_release_key
     elif old_verifies_signatures; then
         note "old: the previous release verifies update signatures: its signed updater is driven, with the sandbox key"
@@ -378,6 +385,11 @@ SH
     # The shipped guard chooses the preload for every new-release Engine attempt.
     [ "$name" = old ] || engine_env=(HOME=/tmp/enginex-engine-home MESA_SHADER_CACHE_MAX_SIZE=32M QML_DISABLE_DISK_CACHE=1
         QT_QPA_PLATFORM=offscreen MALLOC_ARENA_MAX=1 LD_LIBRARY_PATH=/usr/qt/lib)
+    if wayback_phase; then
+        local engine_preload=$N_ETC/libengine-ui-hook.so
+        wayback_setup /usr/local/bin
+        engine_env+=(ENGINEX_UI_HOOK="$engine_preload")
+    fi
     in_root $N_ETC/engine-ui-guard pre >> "$W/$name-boot.log" 2>&1 || :
     if [ "$name" = new ]; then
         # #56: without a TIDAL account Engine 5.3.0 opens the Engine DJ Profile login
@@ -411,6 +423,10 @@ SH
 
     # Engine removes a stale /tmp/update-file-url while it starts: a deck owner can only
     # press Update once it is up, so the gate waits the same way before ?apply=1.
+    if wayback_phase; then
+        wayback_observe "$N_ETC/engine-ui-guard"
+        return
+    fi
     local run_seconds=$ENGINE_SECONDS
     [ "$name" != boot2 ] || run_seconds=$BOOT2_SECONDS
     sleep "$run_seconds"
@@ -700,6 +716,13 @@ inner() {
         check "image: sh -n ${f#"$R"}" chroot "$R" /bin/sh -n "${f#"$R"}"
     done
 
+    if [ "${GATE_BACK:-0}" = 1 ]; then
+        if ! grep -qx v5.4.0.5-r10 "$W/old/etc/enginex/release-tag"; then
+            fail "back: previous image is not v5.4.0.5-r10"
+            return
+        fi
+        pass "old: verified v5.4.0.5-r10 before boot"
+    fi
     unshare -m -p -f --kill-child "$SELF" --phase old || fail "old phase aborted"
     cp "$W/mock/release-new.json" "$W/mock/release.json"
     unshare -m -p -f --kill-child "$SELF" --phase new &
@@ -717,6 +740,7 @@ inner() {
     printf 'truncated-qmlc' > "$W/data/AppDataUser/AIR Music Technology/Engine/.cache/qml/powercut-truncated.qmlc"
     printf 'truncated-qmlc' > "$W/data/enginex/ui/qml-cache/powercut-truncated.qmlc"
     unshare -m -p -f --kill-child "$SELF" --phase boot2 || fail "boot2 phase aborted"
+    [ "${GATE_BACK:-0}" != 1 ] || wayback_round_trip "$W/data"
 }
 
 case ${1:-} in
@@ -739,9 +763,9 @@ OLD_IMG=$(realpath "$1"); NEW_IMG=$(realpath "$2"); NEWV=$3
 W=$(realpath -m "${4:-$(mktemp -d /var/tmp/enginex-gate.XXXXXX)}")
 [ ! -e "$W/results.txt" ] || { echo "$W was used before; give a new work dir" >&2; exit 2; }
 NEW_NAME=$(basename "$NEW_IMG"); OLD_NAME=$(basename "$OLD_IMG")
-[[ $NEW_NAME =~ ^([A-Z0-9]+)-$NEWV-EngineX-OS-(.*)-([A-Z]{2}[0-9]{2})-Update\.img$ ]] || { echo "unexpected new image name $NEW_NAME" >&2; exit 2; }
+[[ $NEW_NAME =~ ^([A-Z0-9]+)-$NEWV-EngineX-OS-(.*)-([A-Z]{2}[0-9]{2})(-r[0-9]{2})?-Update\.img$ ]] || { echo "unexpected new image name $NEW_NAME" >&2; exit 2; }
 PREFIX=${BASH_REMATCH[1]} MODEL=${BASH_REMATCH[2]} PRODUCT=${BASH_REMATCH[3]}
-[[ $OLD_NAME =~ ^$PREFIX-([0-9.]+)-EngineX-OS-.*-$PRODUCT-Update\.img$ ]] || { echo "old image must be the same model: $OLD_NAME" >&2; exit 2; }
+[[ $OLD_NAME =~ ^$PREFIX-([0-9.]+)-EngineX-OS-.*-$PRODUCT(-r[0-9]{2})?-Update\.img$ ]] || { echo "old image must be the same model: $OLD_NAME" >&2; exit 2; }
 OLDV=${BASH_REMATCH[1]}
 NEXTV=${NEWV%.*}.$(( ${NEWV##*.} + 1 ))
 COMPAT=inmusic,$(echo "$PRODUCT" | tr 'A-Z' 'a-z')
@@ -763,7 +787,7 @@ export BOOT2_SECONDS=${GATE_BOOT2_SECONDS:-30}
 # #391: +2 outer-ring/motor-off jog nudge sites strictly board-gated to players (JP07/JP08/JP13/JP14).
 # #360: +1 Engine Link clock stream start order on all models.
 # NH08: + 2 Mixstream sites; PRIME 4, PRIME 2, PRIME GO: + 3 sites of the start that does not wait for the sound input.
-case $PRODUCT in JP07|JP08|JP13|JP14) applied=24 ;; NH08) applied=33 ;; *) applied=34 ;; esac
+case $PRODUCT in JP07|JP08|JP13|JP14) applied=25 ;; NH08) applied=34 ;; *) applied=35 ;; esac
 export UPDATE_TIMEOUT=${GATE_UPDATE_TIMEOUT:-900} EXPECT_APPLIED=${GATE_EXPECT_APPLIED:-$applied} EXPECT_DSP=${GATE_EXPECT_DSP:-21}
 mkdir -p "$W/bin" "$W/tls" "$W/mock/assets"
 : > "$W/results.txt"

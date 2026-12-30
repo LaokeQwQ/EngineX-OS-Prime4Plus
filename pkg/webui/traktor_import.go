@@ -1,6 +1,7 @@
 package webui
 
-// Web Console import of the Traktor data embedded in MP3 files (#505). Off by default. Niche
+// Web Console import of the Traktor data embedded in MP3 files (#505) and of the Serato data (#591):
+// one page, one switch, one of the two programs per run. Off by default. Niche
 // features get no deck-screen controls, so the switch, the per-drive or per-folder import and its
 // report live in the Web Console only. The audio files are only read; the import writes the
 // drive's Engine library (or queues the edit while Engine has it open, enginedb.ImportTraktor).
@@ -34,6 +35,26 @@ import (
 type traktorSettings struct {
 	Enabled bool   `json:"enabled"`
 	Slots   string `json:"slots"` // "after-grid" (default) or "buttons"
+	// Program is the choice the page was left on: "" Traktor, "serato". A run names its program itself.
+	Program string `json:"program,omitempty"`
+}
+
+// importProgram reads a program name; ok is false for anything but Traktor and Serato.
+func importProgram(s string) (source string, ok bool) {
+	switch s {
+	case "", "traktor":
+		return "", true
+	case enginedb.SourceSerato:
+		return enginedb.SourceSerato, true
+	}
+	return "", false
+}
+
+func programName(source string) string {
+	if source == enginedb.SourceSerato {
+		return "Serato"
+	}
+	return "Traktor"
 }
 
 var (
@@ -66,6 +87,7 @@ func (s *Server) loadTraktorSettings() traktorSettings {
 		_ = json.Unmarshal(b, &v)
 	}
 	v.Slots = string(traktor.ParseSlotMode(v.Slots))
+	v.Program, _ = importProgram(v.Program)
 	return v
 }
 
@@ -83,6 +105,12 @@ func (s *Server) handleTraktorSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		v.Slots = string(traktor.ParseSlotMode(v.Slots))
+		program, ok := importProgram(v.Program)
+		if !ok {
+			fail(w, http.StatusBadRequest, errors.New("program must be traktor or serato"))
+			return
+		}
+		v.Program = program
 		traktorSettingsMu.Lock()
 		err := saveState(s.traktorSettingsPath(), v)
 		traktorSettingsMu.Unlock()
@@ -104,7 +132,7 @@ type traktorImportResponse struct {
 }
 
 // handleTraktorImport runs one import: ?drive=<name>[&folder=<path on the drive>][&preview=1]
-// [&overwrite=1]. The report says what was imported, queued or skipped, and why.
+// [&overwrite=1][&program=serato]. The report says what was imported, queued or skipped, and why.
 func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -112,22 +140,32 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	set := s.loadTraktorSettings()
+	q := r.URL.Query()
+	source, ok := importProgram(q.Get("program"))
+	if !ok {
+		fail(w, http.StatusBadRequest, errors.New("program must be traktor or serato"))
+		return
+	}
 	if !set.Enabled {
-		fail(w, http.StatusConflict, errors.New("the Traktor import is turned off"))
+		fail(w, http.StatusConflict, errors.New("the "+programName(source)+" import is turned off"))
 		return
 	}
 	if PerfModeBlocksOptionalServices(s.PerformanceMode()) {
 		fail(w, http.StatusConflict, errPerfModeBlocked)
 		return
 	}
-	q := r.URL.Query()
 	if q.Get("source") == traktorNASSource {
-		s.handleTraktorImportNAS(w, r, set)
+		s.handleTraktorImportNAS(w, r, set, source)
 		return
 	}
-	driveDir, err := validateDrive(s.mediaRoot(), strings.TrimSpace(q.Get("drive")))
+	driveDir, driveErr := validateDrive(s.mediaRoot(), strings.TrimSpace(q.Get("drive")))
+	ctx, err := s.guardMount(r.Context(), driveDir, queryMount(q))
 	if err != nil {
-		fail(w, http.StatusBadRequest, err)
+		refuseChangedDrive(w)
+		return
+	}
+	if driveErr != nil {
+		fail(w, http.StatusBadRequest, driveErr)
 		return
 	}
 	if st, err := os.Stat(driveDir); err != nil || !st.IsDir() {
@@ -135,13 +173,21 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	opts := enginedb.TraktorOptions{
+		Source:    source,
 		SlotMode:  traktor.ParseSlotMode(set.Slots),
 		Overwrite: q.Get("overwrite") == "1",
 		DryRun:    q.Get("preview") == "1",
 		Budget:    traktorImportBudget,
 		Pace:      traktorPace,
 	}
-	if folder := strings.TrimSpace(q.Get("folder")); folder != "" {
+	// A Browse choice is exact, even if the folder disappeared. Older clients may still send an untrimmed typed path.
+	folder, exactFolder := q.Get("folder"), q.Get("folderExact") == "1"
+	if !exactFolder {
+		if st, err := os.Stat(filepath.Join(driveDir, folder)); filepath.IsAbs(folder) || err != nil || !st.IsDir() {
+			folder = strings.TrimSpace(folder)
+		}
+	}
+	if folder != "" {
 		if !filepath.IsAbs(folder) {
 			folder = filepath.Join(driveDir, folder)
 		}
@@ -149,6 +195,12 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		if rel, err := filepath.Rel(driveDir, folder); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			fail(w, http.StatusBadRequest, errors.New("the folder is not on this drive"))
 			return
+		}
+		if exactFolder {
+			if st, err := os.Stat(folder); err != nil || !st.IsDir() {
+				fail(w, http.StatusNotFound, errFolderGone)
+				return
+			}
 		}
 		opts.Folder = folder
 	}
@@ -161,7 +213,7 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer traktorImportMu.Unlock()
-	rep, err := enginedb.ImportTraktor(r.Context(), driveDir, opts)
+	rep, err := enginedb.ImportTraktor(ctx, driveDir, opts)
 	if err != nil {
 		code := http.StatusConflict
 		if isReadOnlyFSError(err) {
@@ -170,13 +222,13 @@ func (s *Server) handleTraktorImport(w http.ResponseWriter, r *http.Request) {
 		fail(w, code, err)
 		return
 	}
-	logTraktorImport("a drive", opts.DryRun, rep)
+	logTraktorImport(source, "a drive", opts.DryRun, rep)
 	respond(w, traktorImportResponse{Drive: filepath.Base(driveDir), DryRun: opts.DryRun, TraktorReport: rep})
 }
 
 // logTraktorImport leaves one line in the deck's log, so a report shows what an import did and what it could not read. No
 // file names in it.
-func logTraktorImport(from string, preview bool, rep enginedb.TraktorReport) {
+func logTraktorImport(source, from string, preview bool, rep enginedb.TraktorReport) {
 	what := "import"
 	if preview {
 		what = "preview"
@@ -192,18 +244,20 @@ func logTraktorImport(from string, preview bool, rep enginedb.TraktorReport) {
 		}
 		why = append(why, text)
 	}
-	log.Printf("stream-sync: traktor %s from %s: checked=%d withTraktorData=%d imported=%d queued=%d wouldImport=%d skipped=%d interrupted=%t reasons: %s",
-		what, from, rep.Checked, rep.WithTag, rep.Imported, rep.Queued, rep.Preview, rep.Skipped, rep.Interrupted, cmp.Or(strings.Join(why, ", "), "none"))
+	name := programName(source)
+	log.Printf("stream-sync: %s %s from %s: checked=%d with%sData=%d imported=%d queued=%d wouldImport=%d skipped=%d interrupted=%t reasons: %s",
+		strings.ToLower(name), what, from, rep.Checked, name, rep.WithTag, rep.Imported, rep.Queued, rep.Preview, rep.Skipped, rep.Interrupted, cmp.Or(strings.Join(why, ", "), "none"))
 }
 
 // handleTraktorImportNAS imports for the tracks EngineX serves from a NAS or WebDAV server, into
 // the rows Engine plays them from (enginedb.ImportTraktorStreamed): ?source=nas[&folder=<path on
 // the server>][&preview=1][&overwrite=1]. The files are read read-only over the server access the
 // gateway uses for them; the rows are queued for Engine's next start.
-func (s *Server) handleTraktorImportNAS(w http.ResponseWriter, r *http.Request, set traktorSettings) {
+func (s *Server) handleTraktorImportNAS(w http.ResponseWriter, r *http.Request, set traktorSettings, source string) {
 	q := r.URL.Query()
 	opts := enginedb.TraktorStreamOptions{
 		TraktorOptions: enginedb.TraktorOptions{
+			Source:    source,
 			SlotMode:  traktor.ParseSlotMode(set.Slots),
 			Overwrite: q.Get("overwrite") == "1",
 			DryRun:    q.Get("preview") == "1",
@@ -216,7 +270,8 @@ func (s *Server) handleTraktorImportNAS(w http.ResponseWriter, r *http.Request, 
 		fail(w, http.StatusForbidden, errors.New("read-only media: the import cannot be saved"))
 		return
 	}
-	folder := strings.Trim(path.Clean("/"+strings.TrimSpace(q.Get("folder"))), "/")
+	// Not trimmed: a folder picked with Browse may end with a space, and the page trims a typed one.
+	folder := strings.Trim(path.Clean("/"+q.Get("folder")), "/")
 	remotes := s.traktorNASRemotes(folder)
 	libs := s.traktorStreamLibs(opts.DryRun)
 	if !traktorImportMu.TryLock() {
@@ -233,7 +288,7 @@ func (s *Server) handleTraktorImportNAS(w http.ResponseWriter, r *http.Request, 
 		fail(w, code, err)
 		return
 	}
-	logTraktorImport("the network", opts.DryRun, rep)
+	logTraktorImport(source, "the network", opts.DryRun, rep)
 	respond(w, traktorImportResponse{Drive: traktorNASSource, DryRun: opts.DryRun, TraktorReport: rep})
 }
 
@@ -284,9 +339,7 @@ func (s *Server) traktorNASRemotes(folder string) []enginedb.TraktorRemote {
 		shown := ref
 		if t.Provider == webdavScope {
 			if u, err := url.Parse(ref); err == nil {
-				if p, err := url.PathUnescape(u.Path); err == nil {
-					shown = p
-				}
+				shown = u.Path // decoded: once more would make "Mix%20A" the folder "Mix A"
 			}
 		}
 		if strings.ToLower(path.Ext(shown)) != ".mp3" {

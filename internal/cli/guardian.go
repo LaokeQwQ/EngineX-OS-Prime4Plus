@@ -217,6 +217,7 @@ func Guardian(args []string, out, errOut io.Writer) int {
 			edits := newGuardianEdits(hold, m, &hl, commandStart, *deadline)
 			edits.beforeEngine(err, errOut)
 			edits.lostCovers(err, errOut)
+			edits.history(err, errOut)
 			if err == nil && *fixGrids {
 				runMP3Fix(guardianRemaining(commandStart, *deadline), false)
 			}

@@ -310,6 +310,64 @@ static void transitions(void)
     assert(last == .75f);
 }
 
+/* The pieces are cut out of one sound: over a joint it goes on as it was. The fade there held the last sample for 128 frames, a thump every four seconds
+ * beside a muted bass with Key Lock on (#606). A real break is still faded, see above. */
+static double tone(unsigned k, int64_t t) { return (k ? 5000 : 12000) * sin(6.283185307179586 * (k ? 3100.0 : 55.0) * (double)t / 44100); }
+static void tone_slot(unsigned index, int64_t start, unsigned frames)
+{
+    publish(index, start, frames, 4, (int16_t[]){0, 0, 0, 0});
+    struct ls_shm_slot *s = slot(index);
+    for (unsigned k = 0; k < 2; k++)
+        for (unsigned i = 0; i < frames; i++) {
+            const int v = (int)lrint(tone(k, start + i));
+            PUT(&s->pcm[k * frames + i], (uint32_t)(uint16_t)v | (uint32_t)(uint16_t)-v << 16);
+        }
+}
+static float joint_error(int64_t from, int64_t to, unsigned block, const float gains[4])
+{
+    float most = 0;
+    for (int64_t at = from; at < to; at += block) {
+        for (unsigned i = 0; i < block; i++) { /* the whole song */
+            left[i] = (float)(lrint(tone(0, at + i)) + lrint(tone(1, at + i))) / 32768.f;
+            right[i] = -left[i];
+        }
+        mix(at, block, gains);
+        for (unsigned i = 0; i < block; i++) {
+            const float want = (gains[0] * (float)lrint(tone(0, at + i)) + gains[1] * (float)lrint(tone(1, at + i))) / 32768.f;
+            most = fmaxf(most, fmaxf(fabsf(out_l[i] - want), fabsf(out_r[i] + want)));
+        }
+    }
+    return most;
+}
+static void joints(void)
+{
+    static const float low[] = {1, 0, 0, 0}, high[] = {0, 1, 0, 0}, both[] = {1, 1, 0, 0};
+    static const float *const sets[] = {low, high, both};
+    for (unsigned g = 0; g < 3; g++)
+        for (unsigned block = 32; block <= 512; block += 60) { /* the joint falls inside of a block, on its first frames and between two blocks */
+            for (unsigned size = 960; size <= 1024; size += 16) {
+                prepare(2, 4, 1024);
+                for (unsigned k = 0; k < 5; k++)
+                    tone_slot((k * 7 + 3) % 16, k * size, size);
+                const int64_t in = (256 / block + 1) * block; /* with its own fade */
+                joint_error(0, in, block, sets[g]);
+                const float off = joint_error(in, (int64_t)(5 * size / block) * block, block, sets[g]);
+                assert(off < 1e-6f);
+            }
+        }
+    /* A piece that is written anew with the same sound, and the last part that comes back where nothing else is missing: nothing to hide, either. */
+    prepare(2, 4, 1024);
+    tone_slot(2, 0, 1024);
+    joint_error(0, 256, 64, both);
+    tone_slot(2, 0, 1024);
+    assert(joint_error(256, 512, 64, both) < 1e-6f);
+    assert(joint_error(512, 768, 64, unity) < 1e-6f);
+    for (unsigned i = 0; i < N; i++) {
+        left[i] = .75f;
+        right[i] = -.75f;
+    }
+}
+
 static int stop_writer;
 static unsigned published;
 static void *writer(void *unused)
@@ -633,6 +691,141 @@ static void index_reader(void)
     assert(out.shm_path[sizeof(out.shm_path) - 1] == '\0');
 }
 
+/* #606 No. 69: the pads of a deck with Key Lock, block by block. Two tones make the mix, the first part and the second, so what is heard is known for
+ * every sample: once the first part that goes out has been faded in from the mix, each part's level moves by 1/128 a sample from where it is to what the
+ * pads ask for. The second pad used to change the level from one sample to the next (the fade looked at the piece, not at the pads), and the last part
+ * that came back was faded in from one held sample. A pad inside the first fade: pads_again(). */
+static void tone_pieces(void)
+{
+    prepare(2, 4, 1024);
+    for (unsigned k = 0; k < 8; k++)
+        tone_slot(k, k * 1024, 1024);
+}
+static float tone_part(unsigned k, int64_t t) { return (float)lrint(tone(k, t)) / 32768.f; }
+static void tone_mix(int64_t at, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++) {
+        left[i] = tone_part(0, at + i) + tone_part(1, at + i);
+        right[i] = -left[i];
+    }
+}
+static void pads(void)
+{
+    static const float steps[][4] = {{1, 1, 1, 1}, {0, 1, 1, 1}, {0, 0, 1, 1}, {1, 0, 1, 1}, {1, 1, 1, 1}, {1, 0, 1, 1}, {0, 1, 1, 1}, {1, 1, 1, 1}};
+    static const unsigned blocks[] = {64, 225, 256, 401};
+    for (unsigned b = 0; b < sizeof blocks / sizeof *blocks; b++)
+        for (unsigned hold = 1; hold <= 3; hold += 2) { /* one block of 64 is half a fade: the next pad comes in the middle of it */
+            tone_pieces();
+            float level[2] = {1, 1};
+            int64_t at = 100;
+            for (unsigned step = 0; step < sizeof steps / sizeof *steps; step++)
+                /* waited out: the first fade from the mix, 128 samples, and with every pad back the mix taking over again, another 128 after the levels */
+                for (unsigned h = 0, n = step <= 1 || (steps[step][0] == 1 && steps[step][1] == 1) || (steps[step - 1][0] == 1 && steps[step - 1][1] == 1)
+                                        ? 256 / blocks[b] + 1 : hold; h < n; h++, at += blocks[b]) {
+                    tone_mix(at, blocks[b]);
+                    mix(at, blocks[b], steps[step]);
+                    for (unsigned i = 0; i < blocks[b]; i++) {
+                        for (unsigned k = 0; k < 2; k++)
+                            level[k] = ls_towards(level[k], steps[step][k]);
+                        const float want = level[0] * tone_part(0, at + i) + level[1] * tone_part(1, at + i);
+                        assert(fabsf(out_l[i] - want) < 1e-5f && fabsf(out_r[i] + want) < 1e-5f);
+                    }
+                }
+        }
+}
+/* A piece that is not in memory: the mix goes on, and what the parts differed from it by is held and faded away. It used to be the last sample that
+ * was held, so the song stood still for 128 samples. The piece that comes back after that is faded in from the mix. */
+static void holes(void)
+{
+    static const float low_out[4] = {0, 1, 1, 1};
+    tone_pieces();
+    int64_t at = 8 * 1024 - 512;
+    for (unsigned n = 0; n < 2; n++, at += 256) {
+        tone_mix(at, 256);
+        assert(mix(at, 256, low_out));
+    }
+    const float apart = -tone_part(0, at - 1);
+    assert(fabsf(apart) > .1f);
+    tone_mix(at, 256);
+    assert(!mix(at, 256, low_out));
+    for (unsigned i = 0; i < 256; i++) {
+        const float want = left[i] + (i < 128 ? apart * (1.f - (i + 1) / 128.f) : 0);
+        assert(fabsf(out_l[i] - want) < 1e-5f && fabsf(out_r[i] + want) < 1e-5f);
+    }
+    at += 256;
+    tone_slot(8, 8 * 1024, 1024);
+    tone_mix(at, 256);
+    assert(mix(at, 256, low_out));
+    for (unsigned i = 0; i < 256; i++) {
+        const float w = i < 128 ? (i + 1) / 128.f : 1.f, want = left[i] - w * tone_part(0, at + i);
+        assert(fabsf(out_l[i] - want) < 1e-5f);
+    }
+}
+/* A second pad inside the first fade from the mix, and a pad again while the mix is still taking over from the parts, which add up to a little less
+ * than the mix here: no step, at any point. */
+static void pads_again(void)
+{
+    static const float low_out[4] = {0, 1, 1, 1}, two_out[4] = {0, 0, 1, 1};
+    const int16_t v[4] = {8192, 4096, 4096, 4096}; /* .25 .125 .125 .125: an eighth short of the mix */
+    for (unsigned gap = 100; gap <= 260; gap += 16) {
+        single_steady(4, v, 1024 * 8);
+        assert(ls_rt_bind(&rt, region, bytes));
+        rt.fade_frames = 0;
+        for (unsigned i = 0; i < N; i++) {
+            left[i] = .75f;
+            right[i] = -.75f;
+        }
+        float last = .75f;
+        int64_t at = 100;
+        const struct { const float *gains; unsigned n; } runs[] = {{unity, 64}, {low_out, gap - 80}, {two_out, 200}, {low_out, 300}, {unity, gap},
+                                                                   {low_out, 300}, {unity, 400}};
+        for (unsigned r = 0; r < sizeof runs / sizeof *runs; r++, at += runs[r - 1].n) {
+            mix(at, runs[r].n, runs[r].gains);
+            for (unsigned i = 0; i < runs[r].n; i++) {
+                assert(fabsf(out_l[i] - last) <= .625f / 128);
+                last = out_l[i];
+            }
+        }
+        assert(last == .75f);
+    }
+}
+/* Key Lock switched while a part is on its way out or back: the other way of reading goes on from the same levels. */
+static void pads_handed_over(void)
+{
+    static const float low_out[4] = {0, 1, 1, 1};
+    const int16_t v[4] = {8192, 4096, 4096, 8192}; /* .25 .125 .125 .25 = the mix */
+    single_steady(4, v, 1024 * 8);
+    assert(ls_rt_bind(&rt, region, bytes));
+    rt.fade_frames = 0;
+    for (unsigned i = 0; i < 256; i++) {
+        left[i] = .75f;
+        right[i] = -.75f;
+    }
+    ls_to_blocks(&one, &rt);
+    mix(3000, 256, unity);
+    mix(3256, 64, low_out); /* half way out */
+    float last = out_l[63];
+    assert(fabsf(last - (.75f - .25f * .5f)) < 1e-6f);
+    double at = 3320;
+    ls_to_single(&one, &rt, low_out);
+    float out[2] = {.75f, -.75f};
+    ls_single_frame(&one, region, bytes, at, low_out, out);
+    assert(fabsf(out[0] - last) <= .25f / 64); /* not to the end of the fade at once */
+    last = out[0];
+    at += 1;
+    assert(steady_to(&at, 1.1, 300, region, low_out, &last) <= .25f / 64 && near(last, .5f));
+    /* and the other way: the part comes back, half way Key Lock goes on */
+    assert(steady_to(&at, 1.1, 64, region, unity, &last) <= .25f / 64);
+    assert(last > .55f && last < .7f);
+    const float from = last;
+    ls_to_blocks(&one, &rt);
+    mix(4000, 256, unity);
+    assert(fabsf(out_l[0] - from) <= .25f / 64);
+    for (unsigned i = 1; i < 256; i++)
+        assert(fabsf(out_l[i] - out_l[i - 1]) <= .25f / 64);
+    assert(out_l[255] == .75f);
+}
+
 int main(void)
 {
     for (unsigned ch = 1; ch <= 2; ch++)
@@ -644,11 +837,20 @@ int main(void)
     puts("PASS map bounds, invalid/stale/odd/partial fallback, in-place");
     transitions();
     puts("PASS linear fades: mix, stems, seek, split slots, reversal, missing coverage, clamp");
+    joints();
+    puts("PASS joints: the sound goes on from one piece to the next");
+    pads();
+    puts("PASS pads: every part moves by 1/128 a sample, a second and a third pad too, at any block size");
+    holes();
+    puts("PASS a piece that is missing: the mix goes on, and what the parts differed by fades");
     stress();
     puts("PASS concurrent writer / rapid seek");
     single_frames();
     puts("PASS without key lock: Engine's frame untouched with every part on; parts out at any speed and backwards, on Engine's own curve");
     single_transitions();
+    pads_again();
+    pads_handed_over();
+    puts("PASS a pad again while the mix takes over, and Key Lock switched in the middle of a glide");
     single_costs();
     single_stress();
     puts("PASS without key lock: soft in and out, jumps, missing and replaced memory, key lock switched, ends of the track");

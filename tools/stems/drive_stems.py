@@ -1013,26 +1013,42 @@ def choose(question, most, wait):
         err('Type a number from 1 to %d.' % most)
 
 
-def offer(wait=60.0):
+def offer(wait=60.0, drive_only=False):
     """A drive is plugged in: its Stems now, or the units in the network as always? Prints the arguments for this program, or nothing."""
-    ways, high = [], os.path.exists(high_file())
+    err = lambda *w, **k: print(*w, file=sys.stderr, flush=True, **k)
+    ways, high, ready, failed = [], os.path.exists(high_file()), [], []
     for d in drives():
         try:
             lib = library_of(d)
-            none, others, other = wanted(songs_of(lib)[0], lib, better=high)
-        except (Stop, OSError):
+            if not lib:
+                continue
+            songs, _ = songs_of(lib)
+            none, others, other = wanted(songs, lib, better=high)
+        except (Stop, OSError) as why:
+            failed.append('%s: %s' % (drive_name(d), why))
             continue
         if none:
             ways.append(('Make Stems for the drive "%s" here, without a unit: %s without Stems' % (drive_name(d), count(len(none))), ['--drive', d], lib, none))
         if other and high:
             ways.append(('Make better Stems (High) for the drive "%s": %s%s with other Stems' % (drive_name(d), '%d without and ' % len(none) if none else '',
                                                                                              count(other)), ['--drive', d, '--better'], lib, none + others))
+        if not none and not (other and high):
+            ready.append((drive_name(d), len(songs)))
     if not ways:
+        if drive_only:
+            for line in failed:
+                err(line)
+            for name, total in ready:
+                err('Every song on "%s" already has Stems (%s).' % (name, count(total)) if total else '"%s" has an Engine library with no songs.' % name)
+            if not failed and not ready:
+                err('No SD card or USB drive with an Engine library was found.')
         return
-    a = choose('\nA drive with an Engine library is plugged into this computer.\n' + ''.join('  [%d] %s\n' % (i, way[0]) for i, way in enumerate(ways, 1)) +
-               '  [%d] Help the units in the network, as always' % (len(ways) + 1), len(ways) + 1, wait)
+    prompt = '\nA drive with an Engine library is plugged into this computer.\n' + ''.join('  [%d] %s\n' % (i, way[0]) for i, way in enumerate(ways, 1))
+    if not drive_only:
+        prompt += '  [%d] Help the units in the network, as always' % (len(ways) + 1)
+    a = choose(prompt.rstrip('\n'), len(ways) if drive_only else len(ways) + 1, wait)
     if a is None:
-        print('\nNo answer: helping the units in the network.', file=sys.stderr, flush=True)
+        err('\nNo answer: nothing was started.' if drive_only else '\nNo answer: helping the units in the network.')
     elif a <= len(ways):
         _, words, lib, todo = ways[a - 1]
         some = which(lib, todo, wait)
@@ -1049,6 +1065,7 @@ def main(argv=None):
     p.add_argument('--join', metavar='DRIVE', help='copy the Stems that this other drive with the same library has')
     p.add_argument('--list', action='store_true', help='say what there is to do, and make nothing')
     p.add_argument('--offer', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--drive-only', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--songs', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--songs-check', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args(argv)
@@ -1057,7 +1074,7 @@ def main(argv=None):
             f.reconfigure(errors='replace')  # a title that this console has no letters for
     if a.offer:
         try:
-            offer()
+            offer(drive_only=True) if a.drive_only else offer()
         except KeyboardInterrupt:  # the launcher ends with us: nobody who stopped it wants a helper for the network instead
             print('\nStopped.', file=sys.stderr)
             return 130

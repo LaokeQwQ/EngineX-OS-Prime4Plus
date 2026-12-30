@@ -143,11 +143,10 @@ func langSwitchHref(r *http.Request, target string) string {
 	}
 	q := r.URL.Query()
 	q.Set("lang", target)
-	p := r.URL.Path
-	if p == "" {
-		p = "/"
+	if r.URL.Path == "/login" {
+		return "./?" + q.Encode()
 	}
-	return p + "?" + q.Encode()
+	return "?" + q.Encode()
 }
 
 type i18nErr struct {

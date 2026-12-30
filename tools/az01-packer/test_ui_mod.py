@@ -1200,7 +1200,7 @@ class OnOffSwitchCompatibilityTest(unittest.TestCase):
             "scFineTempoMode": "fineTempoMode",
             "scRollHideTriplets": "rollHideTriplets",
             "scSwapLoopOrder": "swapLoopOrder", "scDualColumn": "browserDualColumn",
-            "scTracklistWaveform": "tracklistWaveform", "scTapWaveformToPreview": "tapWaveformToPreview", "scOmniSource": "omniSource",
+            "scTracklistWaveform": "tracklistWaveform", "scTapWaveformToPreview": "tapWaveformToPreview", "scPlaylistButtons": "playlistButtons", "scOmniSource": "omniSource",
             "scCueCountdown": "cueCountdown", "scRemoteLoad": "remoteLoad",
             "scSdHighSpeed": "sdHighSpeed", "scRemoteAccess": "remoteAccess",
             "scRestoreBpmOnUnsync": "restoreBpmOnUnsync",
@@ -2680,7 +2680,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         self.assertIn("SCPROBE recstream|", probe)
         self.assertIn("SCPROBE recstream|1|1|1|0|0|", gate)
         # all-in-ones: + 8 #206 recording sites + the #207 Reverb decay site; all models: + 2 #336 S17 InstantDouble sites, + 1 #360 Engine Link clock order; NH08: + 2 #381/Filter Reverb Mixstream sites; PRIME 4, PRIME 2, PRIME GO: + 3 sites of the start that does not wait for the sound input
-        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=24 ;; NH08) applied=33 ;; *) applied=34 ;; esac", gate)
+        self.assertIn("case $PRODUCT in JP07|JP08|JP13|JP14) applied=25 ;; NH08) applied=34 ;; *) applied=35 ;; esac", gate)
         self.assertIn("powercut-truncated.qmlc", gate)
 
     def test_gen2_release_gate_expected_edits_for_each_image(self):
@@ -2693,10 +2693,10 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
         script = '\n'.join(("set -eu", model, names, counts, 'echo "$PRODUCT $EXPECT_APPLIED $EXPECT_DSP"'))
 
         cases = (
-            ("SCLIVE4", "JP21", 36), ("SCLIVE2", "JP20", 33),
-            ("PRIME4PLUS", "JC11S", 36), ("PRIMEGOPLUS", "JP11S", 36),
-            ("MIXSTREAMPROPLUS", "NH08S", 35), ("MIXSTREAMPROGO", "NH10", 35),
-            ("PRIME4G2", "JP24", 28), ("SYSTEMONE", "RMZ2", 28),
+            ("SCLIVE4", "JP21", 37), ("SCLIVE2", "JP20", 34),
+            ("PRIME4PLUS", "JC11S", 37), ("PRIMEGOPLUS", "JP11S", 37),
+            ("MIXSTREAMPROPLUS", "NH08S", 36), ("MIXSTREAMPROGO", "NH10", 36),
+            ("PRIME4G2", "JP24", 29), ("SYSTEMONE", "RMZ2", 29),
             ("SCLIVE2", "JP21", None), ("SCLIVE4X", "JP21", None),
         )
         for prefix, product, expected in cases:
@@ -3098,6 +3098,7 @@ for (const amt of [1/63, 2/63, 4/63, 5/63, 8/63, 1.0]) {{
             "Swap Loop / Beat Jump": ("scSwapLoopOrder", "swapLoopOrder", bp.BEAT_JUMP_ENTRIES),
             "Dual-Column Browser": ("scDualColumn", "browserDualColumn", bp.DUAL_COLUMN_ENTRY),
             "Tracklist Waveform": ("scTracklistWaveform", "tracklistWaveform", bp.LIBRARY_ENTRIES),
+            "Playlist Buttons (A B C)": ("scPlaylistButtons", "playlistButtons", bp.LIBRARY_ENTRIES),
             "Analyze Playlist": ("scAnalyzeButtons", "analyzePlaylist", bp.LIBRARY_ENTRIES),
             "OmniSource (Drives in Streaming)": ("scOmniSource", "omniSource", bp.LIBRARY_ENTRIES),
             "Cue Countdown": ("scCueCountdown", "cueCountdown", bp.VIEW_ENTRIES),
@@ -3655,6 +3656,187 @@ console.log('FX481 group PASS');
         res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         self.assertIn("FX481 group PASS", res.stdout)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node for the QML handlers")
+    def test_fx_enabled_by_hand_during_load_is_not_cleared(self):
+        main = bp.SERVICES_MAIN
+
+        def handler(name):
+            mark = name + ":"
+            m = re.search(r"(?m)^\s*" + re.escape(mark) + r"[ \t]*([^\n]+)", main)
+            if not m:
+                return ""  # no Active handler on the old page
+            line = m[1]
+            if line.endswith("{"):
+                return line[:-1] + extract_qml_js_block(main, mark)
+            return line
+
+        script = r"""
+const assert = require('node:assert/strict');
+for (const mask of [0, 31]) {
+    const members = mask ? ['Channel1', 'Channel2', 'Channel3', 'Channel4', 'Main'] : ['Channel1'];
+    const deckIdx = 1, scFxReady = true;
+    let scFxDeckActive, scFxLoaded, scFxLoading, scFxHandEnabledInLoad;
+    const active = new Map(members.map(n => [n, false]));
+    const all = state => members.every(n => active.get(n) === state);
+    function activeChanged() { @ACTIVE@ }
+    function triggerLoading(state) { if (state !== scFxLoading) { scFxLoading = state; @LOADING@ } }
+    function triggerLoaded(state) { if (state !== scFxLoaded) { scFxLoaded = state; @LOADED@ } }
+    function setActive(name, state) {
+        if (active.get(name) === state) return;
+        active.set(name, state);
+        if (name === 'Channel1') { scFxDeckActive = state; activeChanged(); }
+    }
+    const enable = state => members.forEach(n => setActive(n, state));
+    const root = {
+        scFxOffOnLoad: true, scUiLoaded: true, scHasMixer: true, scFxGroup: mask,
+        scFxMarkTrackLoad() {}, scRequestFxLedReplay() {},
+        scFxGroupPaths(group) @PATHS@,
+        scTr(p) {
+            const name = p.split('/')[3];
+            if (!active.has(name)) return null;
+            if (p.endsWith('/Assigned')) return { state: name === 'Channel1' };
+            return { get state() { return active.get(name); }, set state(v) { setActive(name, v); } };
+        },
+        scClearLoadedFx(deck) @CLEAR@
+    };
+    function reset(oldTrack, oldFx) {
+        scFxLoaded = oldTrack; scFxLoading = false; scFxHandEnabledInLoad = false;
+        enable(oldFx);
+    }
+    reset(false, true); triggerLoading(true); triggerLoaded(true); triggerLoading(false);
+    assert.ok(all(false), 'FX already on when load begins is still cleared, mask ' + mask);
+    reset(false, false); triggerLoading(true); enable(true); triggerLoaded(true); triggerLoading(false);
+    assert.ok(all(true), 'mid-load FX enable must survive on an empty deck, mask ' + mask);
+    reset(true, false); triggerLoading(true); enable(true); triggerLoaded(false); triggerLoaded(true); triggerLoading(false);
+    assert.ok(all(true), 'mid-load FX enable must survive while the old track still says loaded, mask ' + mask);
+    triggerLoading(true); triggerLoaded(false); triggerLoaded(true); triggerLoading(false);
+    assert.ok(all(false), 'the next untouched load must clear FX again, mask ' + mask);
+    reset(true, true); triggerLoading(true); enable(false); enable(true); triggerLoaded(false);
+    triggerLoading(false); triggerLoaded(true);
+    assert.ok(all(true), 'off/on and loading falling before new loaded are both preserved, mask ' + mask);
+}
+"""
+        for key, value in {
+            "ACTIVE": handler("onScFxDeckActiveChanged"),
+            "LOADING": handler("onScFxLoadingChanged"),
+            "LOADED": handler("onScFxLoadedChanged"),
+            "PATHS": extract_qml_js_block(main, "function scFxGroupPaths("),
+            "CLEAR": extract_qml_js_block(main, "function scClearLoadedFx("),
+        }.items():
+            script = script.replace("@" + key + "@", value)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node for the QML handlers")
+    def test_fx_enabled_for_a_stream_survives_only_its_stems_swap(self):
+        main = bp.SERVICES_MAIN
+        delegate = main[main.index("property bool scFxHandEnabledInLoad"):main.index("property var scPriorityXhr")]
+
+        def handler(name):
+            mark = name + ":"
+            line = re.search(r"(?m)^\s*" + re.escape(mark) + r"[ \t]*([^\n]+)", delegate)[1]
+            return line[:-1] + extract_qml_js_block(delegate, mark) if line.endswith("{") else line
+
+        script = r"""
+const assert = require('node:assert/strict');
+String.prototype.arg = function(v) { return this.replace('%1', String(v)); };
+const deckIdx = 1, scFxReady = true;
+let scFxDeckActive, scFxLoaded, scFxLoading, scFxHandEnabledInLoad, scUriNew, uri;
+let waiting, command, controller = {}, later, scLoadsOut, scLoadCount;
+const play = {state: false};
+const active = {get state() { return scFxDeckActive; }, set state(v) { turn(v); }};
+function turn(v) { if (scFxDeckActive !== v) { scFxDeckActive = v; @ACTIVE@ } }
+function loading(v) { if (scFxLoading !== v) { scFxLoading = v; @LOADING@ } }
+function loaded(v) { if (scFxLoaded !== v) { scFxLoaded = v; @LOADED@ } }
+function uriChange(v) { if (uri !== v) { uri = v; @URI@ } }
+class XMLHttpRequest {
+    open(method, url) { this.url = url; }
+    send() { waiting = this; }
+    getResponseHeader() { return null; }
+}
+const Planck = {getProperty(p) {
+    if (p.endsWith('/Track/TrackUri')) return {translator: {string: uri}};
+    if (p.endsWith('/PlayState')) return {translator: play};
+    if (p.includes('AddToDatabaseAndLoadToDeck')) return {translator: {set url(v) { command = v; }}};
+    throw Error('unexpected property ' + p);
+}};
+const Qt = {callLater: f => later.push(f)};
+const root = {
+    scFxOffOnLoad: true, scUiLoaded: true, scHasMixer: true, scFxGroup: 0,
+    scTr: p => p.endsWith('/PlayState') ? play : active,
+    scFxMarkTrackLoad() {}, scRequestFxLedReplay() {}, scNoteService() {}, scOff: () => false,
+    scScope: 'deezer', scTidalLoggedIn: false, scFourDeckRole: 'four-deck', scServiceOf: () => '',
+    scLoadPlays, scLoadMark, scSwapStemmed, scSwapOfficial,
+    scFxGroupPaths(group) @PATHS@,
+    scClearLoadedFx(deck) @CLEAR@
+};
+@FUNCTIONS@
+const tidal = 'streaming://TIDAL/Track/7', official = 'streaming://Apple Music/Track/i.8';
+const file = '/data/enginex/Stream/a #7.m4a';
+function reset() {
+    scFxLoaded = scFxLoading = scFxDeckActive = scFxHandEnabledInLoad = scUriNew = false;
+    uri = ''; play.state = false; command = waiting = null; later = []; scLoadsOut = {}; scLoadCount = 0;
+    root.scLoadSeq = {}; root.scFxStemSwap = {};
+}
+function first(source, earlyFx) {
+    reset(); loading(true); uriChange(source);
+    assert.ok(waiting, 'the original streaming load looks up Stems');
+    if (earlyFx) turn(true);
+    loaded(true); loading(false);
+    if (!earlyFx) turn(true);
+    assert.equal(scFxDeckActive, true, 'the DJ’s first FX choice is active');
+}
+function copy() {
+    const x = waiting;
+    Object.assign(x, {readyState: 4, status: 200, responseText: JSON.stringify({ready: true, path: file})});
+    x.onreadystatechange();
+    assert.ok(command && command.startsWith('file:'), 'the ready local copy was queued');
+}
+function land() {
+    const i = command.lastIndexOf('#');
+    controller.objectName = command.slice(i + 1);
+    const next = command.slice(0, i); command = null;
+    scLoadAsked(controller); later.splice(0).forEach(f => f());
+    return controller.objectName.startsWith('enginex-kept=') ? '' : next;
+}
+function complete(next, oldDropsFirst, uriBeforeLoading) {
+    if (oldDropsFirst) loaded(false);
+    if (uriBeforeLoading) uriChange(next);
+    loading(true);
+    if (!oldDropsFirst) loaded(false);
+    if (!uriBeforeLoading) uriChange(next);
+    loading(false); loaded(true);
+}
+for (const source of [tidal, official]) for (const early of [true, false]) for (const oldDropsFirst of [true, false]) for (const earlyUri of [true, false]) for (const hasUri of [true, false]) {
+    first(source, early); copy();
+    const dest = land(); assert.ok(dest);
+    complete(hasUri ? dest : '', oldDropsFirst, earlyUri);
+    assert.equal(scFxDeckActive, true, 'ready Stems must not clear the DJ’s FX: ' + [source, early, oldDropsFirst, earlyUri, hasUri]);
+    complete('file:///media/USB/other.wav', true, false);
+    assert.equal(scFxDeckActive, false, 'a normal song after the swap clears FX');
+}
+first(tidal, true); copy(); play.state = true;
+assert.equal(land(), '', 'a playing deck keeps the stream');
+complete('file:///media/USB/other.wav', true, false);
+assert.equal(scFxDeckActive, false, 'a rejected copy cannot protect the next song’s FX');
+first(official, false); copy();
+complete('file:///media/USB/other.wav', true, false);
+assert.equal(scFxDeckActive, false, 'an unrelated load starting before the pending swap must still clear FX');
+assert.equal(land(), '', 'the stale copy must not replace the unrelated song');
+"""
+        functions = ("scLoadPlays", "scLoadMark", "scLoadAsked", "scSwapStemmed", "scSwapOfficial")
+        exported = "\n".join(f"function {name}" + main.split(f"function {name}", 1)[1].split("{", 1)[0]
+                              + extract_qml_js_block(main, f"function {name}(") for name in functions)
+        for key, value in {"ACTIVE": handler("onScFxDeckActiveChanged"), "LOADING": handler("onScFxLoadingChanged"),
+                           "LOADED": handler("onScFxLoadedChanged"), "URI": handler("onUriChanged"),
+                           "PATHS": extract_qml_js_block(main, "function scFxGroupPaths("),
+                           "CLEAR": extract_qml_js_block(main, "function scClearLoadedFx("),
+                           "FUNCTIONS": exported}.items():
+            script = script.replace("@" + key + "@", value)
+        result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
     def test_djfx_activate_replay_never_repeats_a_value_the_panel_has_issue481(self):
         # The stock FX Enable LED sends every ledValue change itself; the r5 replay pulse made it send the same value
@@ -4535,11 +4717,12 @@ class ShadowDisplayTest(unittest.TestCase):
     """Run the actual QML JS functions with a fake clock and an Engine that rejects all access."""
 
     def js(self, body):
-        names = ("scPhaseMeterOf", "scWaveformPositionOf", "scShadowVisible", "scShadowDeckFor", "scShadowData", "scShadowRate", "scShadowPosition",
+        names = ("scDeckLocked", "scPhaseMeterOf", "scWaveformPositionOf", "scBeatAt", "scBeatWanted", "scShadowVisible", "scShadowDeckFor", "scShadowData", "scShadowRate", "scShadowPosition",
                  "scShadowBeatIndex", "scShadowBeatAt", "scShadowGrid", "scShadowNextCue", "scShadowCuesFor", "scShadowAsset",
-                 "scShadowProperties", "scConsoleSendDecks", "scShadowTick", "scShadowPost", "scShadowPoll", "scShadowPollIdle", "scShadowDisplayFetch", "scShadowSameSample", "scShadowApplyDisplay", "scShadowCovers", "scShadowStands", "scShadowArrivalLook", "scShadowBusy", "scShadowApplyAll", "scNextCueInfo", "scNextCueCompute", "scCueProps", "scCueBeatsLeft", "scCueTickFor", "scCueStep", "scCueTableOf", "scCueCount", "scCueWatch", "scCueFeedTick", "scCueFeedLine", "scCuePlayhead",
-                 "scShadowApply", "scShadowFeed", "scShadowEmpty", "scShadowScratchLine", "scShadowScratchRelease", "scShadowSpeed", "scShadowCues", "scShadowBeat",
-                 "scBrowserVisible", "scFileUrl", "scShadowLoad", "scShadowWrong", "scShadowHolds", "scShadowEndGap", "scShadowEnd",
+                 "scShadowProperties", "scShadowTick", "scShadowPost", "scShadowPoll", "scShadowPollIdle", "scShadowDisplayFetch", "scShadowSameSample", "scShadowApplyDisplay", "scShadowCovers", "scShadowStands", "scShadowArrivalLook", "scShadowBusy", "scShadowApplyAll", "scNextCueInfo", "scNextCueCompute", "scCueProps", "scCueBeatsLeft", "scCueTickFor", "scCueStep", "scCueTableOf", "scCueCount", "scCueWatch", "scCueFeedTick", "scCueFeedLine", "scCuePlayhead",
+                 "scShadowApply", "scShadowFeed", "scShadowEmpty", "scShadowScratchLine", "scShadowScratchRelease", "scShadowSpeed", "scShadowCues", "scShadowOwnCues", "scShadowBeat",
+                 "scBrowserVisible", "scShadowLoad", "scShadowWrong", "scShadowHolds", "scShadowEndGap", "scShadowEnd",
+                 "scConsoleSendDecks", "scFileUrl",
                  "scShadowSeek", "scShadowMirror", "scShadowMirrorOff", "scShadowLink", "scShadowLinkEdge", "scPress", "scGcCheck", "scShadowWake", "scShadowAnyPlaying",
                  "scShadowLine", "scShadowLandingSeek", "scShadowLandingTick", "scShadowBend", "scShadowBendEnd", "scShadowNudgeTick", "scShadowNudgeDrop", "scShadowNudgeEnd", "scShadowLoopTick", "scShadowMasterBack", "scPressWrite", "scMasterPresses",
                  "scLayerPath", "scSingleRoleLayer", "scPinSingleRoleLayer", "scShadowReadLink", "scPairedLanes", "scPairedFollow", "scRoleConflictMask", "scRoleConflictText", "scShadowHeldBy", "scShadowEngineHeld")
@@ -4568,7 +4751,7 @@ Object.assign(globalThis, {
     scShadowCdjMaster: false, scPressQueue: [], scMasterOwn: [0, 0, 0, 0, 0], scShadowEmptyObject: {}, scShadowHead: {},
     scShadowMineRole: "?", scShadowMine: [], scShadowSampleSpare: {}, scShadowDeckProperties: {}, scShadowOwn: [],
     scShadowPostRequest: null, scShadowPollRequest: null, scShadowResponseVersion: "", scShadowPostPending: false,
-    scShadowLinkId: '', scShadowLinkAt: -Infinity, scShadowTextAt: {}, scPhaseMeterKept: {},
+    scShadowLinkId: '', scShadowLinkAt: -Infinity, scShadowTextAt: {}, scPhaseMeterKept: {}, scBeatPairs: {},
     scShadowSent: [], scShadowFullAt: 0, scShadowPostFull: true, scShadowLive: {seen: 0},
     scShadowScratchTimer: {running: false, start() {this.running=true}, stop() {this.running=false}, tick() {}},
     scShadowNudgeTimer: {running: false, start() {this.running=true}, stop() {this.running=false}},
@@ -4580,7 +4763,7 @@ Object.assign(globalThis, {
     scShadowPrev: {}, scShadowCueCache: {}, scShadowPostAt: 0, scShadowPollAt: now, scShadowDebug: false,
     scShadowActiveDeck: 0, scPausedShadowFollow: false, scShadowFeedSent: {}, scShadowFeedPlaying: 0,
     scShadowLead: 0, scShadowPeerLead: 0, scShadowPeerPlaying: false, scShadowMasterAt: 0,
-    scShadowGen: 0, scShadowVer: 0, scShadowIdle: false, scShadowLinePaths: [], scShadowFrame: 17, scCueInfoCache: {}, scCueInfoMemo: {}, scCuePropCache: {}, scCueTexts: [], scCueProbe: 0, scCueNoBeat: 0,
+    scShadowCueSeen: {}, scShadowGen: 0, scShadowVer: 0, scShadowIdle: false, scShadowLinePaths: [], scShadowFrame: 17, scCueInfoCache: {}, scCueInfoMemo: {}, scCuePropCache: {}, scCueTexts: [], scCueProbe: 0, scCueNoBeat: 0,
     scCueInfo1: null, scCueInfo2: null, scCueInfo3: null, scCueInfo4: null, scCueShown1: {}, scCueShown2: {}, scCueShown3: {}, scCueShown4: {}, scCueTable1: null, scCueTable2: null, scCueTable3: null, scCueTable4: null,
     scTr() { throw Error('Engine access forbidden'); },
     Planck: { getProperty() { throw Error('Engine access forbidden'); } }
@@ -4976,6 +5159,102 @@ local = 1.4;
 scShadowBeat(2, at, {bpm: 120, beat: 2.4}, 0, now);
 assert.deepEqual(presses, ['/Engine/Deck2/Track/OffsetPhaseBackward']);
 assert.equal(at.beatTries, 1);
+""")
+
+    OWN_DECK = r"""
+// A deck of this player's own Engine: hot cues, CUE point, and what is pressed on it.
+const own = {}, presses = [];
+scShadowEngineMask = 1 << 2;
+const cue = (i, p) => own[i] = {p: p, n: 'Cue ' + i, c: '#00ff00'};
+let cuePoint = 100;
+globalThis.scPress = path => { presses.push(path); const m = /DeleteQuickCue(\d)$/.exec(path); if (m) delete own[m[1]]; };
+globalThis.scTr = path => {
+    const m = /^\/Engine\/Deck2\/Track\/(?:QuickCue(\d)(Exists|Position|SetPosition|Name|Color)|(CuePosition))$/.exec(path);
+    assert(m, path);
+    if (m[3]) return {get value() { return cuePoint; }, set value(v) { cuePoint = v; }};
+    const i = m[1];
+    return {get state() { return !!own[i]; }, get value() { return own[i] ? own[i].p : 0; },
+        set value(v) { assert.equal(m[2], 'SetPosition'); if (own[i]) own[i].p = v; else own[i] = {p: v, n: '', c: '#ffffff'}; },
+        get string() { return own[i] ? own[i].n : ''; }, set string(v) { own[i].n = v; },
+        get color() { return own[i] ? own[i].c : ''; }, set color(v) { own[i].c = v; }};
+};
+const at = {}, at_ = () => Object.keys(own).map(i => i + ':' + own[i].p).join(' ');
+const says = (list, cuePos, more) => { now += 2000; scShadowCues(2, at, Object.assign({id: 'net://a/STICK/song.wav', ownFile: true,
+    cues: list && list.map(([i, p, n, c]) => ({i: i, p: p, n: n || 'Cue ' + i, c: c || '#00ff00'})), cuePos: cuePos === undefined ? 100 : cuePos}, more), now); };
+"""
+
+    def test_the_other_players_old_list_takes_no_cue_off_this_players_own_drive_606(self):
+        # Two linked players hold one song, and its drive is in this player. The cable is out, a hot cue is set here, the cable is back: the other
+        # player's list does not know it. Until now that list was the truth: the cue went from the deck and from the DJ's drive.
+        self.js(self.OWN_DECK + r"""
+cue(1, 1000); cue(2, 2000);
+says([[1, 1000], [2, 2000]]); says([[1, 1000], [2, 2000]]);
+cue(4, 4000); own[1].p = 1500; cuePoint = 700; // set, moved, and the CUE point moved, while the cable was out
+for (let i = 0; i < 4; i++) says([[1, 1000], [2, 2000]]);
+says([[1, 1000]]); says([]); says([]); // and it lost others of them meanwhile
+assert.deepEqual(presses, []);
+assert.equal(at_(), '1:1500 2:2000 4:4000');
+assert.equal(cuePoint, 700);
+""")
+
+    def test_what_the_other_player_sets_on_this_players_song_comes_over_606(self):
+        # Engine itself no longer brings its cues to this drive once the cable was out.
+        self.js(self.OWN_DECK + r"""
+cue(1, 1000);
+says([[1, 1000]]);
+says([[1, 1000], [5, 5000, 'Drop', '#ff0000']]); // new there
+assert.equal(at_(), '1:1000 5:5000'); assert.deepEqual(own[5], {p: 5000, n: 'Drop', c: '#ff0000'});
+says([[1, 1200], [5, 5000, 'Break', '#ff0000']], 900); // moved, renamed, and the CUE point moved
+assert.equal(at_(), '1:1200 5:5000'); assert.equal(own[5].n, 'Break'); assert.equal(cuePoint, 900);
+own[1].p = 1250; // moved here as well, after its last word: ours stays
+says([[1, 1300], [5, 5000, 'Break', '#ff0000']], 900);
+assert.equal(own[1].p, 1250);
+// A list that comes while Engine loads says nothing, and neither does the first one behind it.
+says(null); cue(6, 6000); says([[1, 1300]]); assert.equal(at_(), '1:1250 5:5000 6:6000');
+// Another song: its first list is only looked at.
+says([[3, 3000]], 50, {id: 'net://a/STICK/other.wav'}); assert.equal(own[3], undefined);
+assert.deepEqual(presses, []);
+""")
+
+    def test_name_and_colour_changes_reconcile_independently(self):
+        self.js(self.OWN_DECK + r"""
+cue(1, 1000);
+says([[1, 1000, 'Remote', '#00ff00']]);
+own[1].n = 'Local name';
+says([[1, 1000, 'Remote again', '#ff0000']]);
+assert.equal(own[1].n, 'Local name'); assert.equal(own[1].c, '#ff0000');
+own[1].n = 'Remote again'; own[1].c = '#0000ff';
+says([[1, 1000, 'Remote final', '#ffff00']]);
+assert.equal(own[1].n, 'Remote final'); assert.equal(own[1].c, '#0000ff');
+""")
+
+    def test_a_cue_the_other_player_sets_comes_with_its_name_and_colour(self):
+        # Engine gives a new cue a name and a colour of its own at once: they are no change that somebody has made here.
+        self.js(self.OWN_DECK.replace("own[i] = {p: v, n: '', c: '#ffffff'}", "own[i] = {p: v, n: 'Cue ' + i, c: '#ffcc00'}") + r"""
+cue(1, 1000); says([[1, 1000]]);
+says([[1, 1000], [4, 4000, 'Drop', '#FF0000']]);
+assert.equal(at_(), '1:1000 4:4000'); assert.equal(own[4].n, 'Drop'); assert.equal(own[4].c, '#FF0000');
+own[4].c = '#ff0000'; // Engine says a colour in small letters
+says([[1, 1000], [4, 4000, 'Drop 2', '#00FFAA']]);
+assert.equal(own[4].n, 'Drop 2'); assert.equal(own[4].c, '#00FFAA');
+""")
+
+    def test_a_copy_still_takes_the_other_players_cues_as_they_are(self):
+        self.js(self.OWN_DECK + r"""
+cue(1, 1000); cue(3, 3000);
+const copy = {ownFile: undefined};
+says([[1, 1100], [2, 2000]], 300, copy); says([[1, 1100], [2, 2000]], 300, copy);
+assert.equal(at_(), '1:1100 2:2000'); assert.deepEqual(presses, ['/Engine/Deck2/Track/DeleteQuickCue3']); assert.equal(cuePoint, 300);
+""")
+
+    def test_the_grid_of_this_players_own_song_is_not_shifted(self):
+        self.js(r"""
+const presses = [];
+scShadowEngineMask = 1 << 2;
+globalThis.scTr = p => p === '/Engine/Deck2/BeatNumber' ? {unnormalized: 1.4} : {};
+globalThis.scPress = p => presses.push(p);
+scShadowBeat(2, {}, {ownFile: true, bpm: 120, beat: 2.4}, 0, now);
+assert.deepEqual(presses, []);
 """)
 
     def test_interpolation_pause_jump_and_expiry(self):
@@ -5819,6 +6098,38 @@ scope.live=true; scope.wave=false; scope.graphical=false; scope.sample=sample(10
 assert.strictEqual(scope.cueInfo,ci); assert.equal(asked,1);
 """)
 
+    def test_a_resting_lane_does_not_go_on_saying_offline(self):
+        # The maintainer, 2026-12-27: a song loads and is analysed here, then the other player shows as disconnected and stays so until the DJ
+        # leaves the view and comes back. This screen had stood still for over 3 s, the view came back before the next answer, and that
+        # answer changes nothing of a deck at rest: nobody looked again.
+        layer = bp.SHADOW_LAYER
+        clock = re.search(r"(?m)^        Timer \{ interval: 200; repeat: true; running: (.*?); onTriggered: \{ (.*?) \} \}$", layer)
+        self.assertIsNotNone(clock)
+        self.js(r"""
+const scroll={running:false,from:0,to:0,duration:0,stop(){this.running=false},start(){this.running=true}}, scMoving={x:0};
+const meta={key:'A',durationMs:200000,waveformDurationMs:200000,beats:[],cues:[],loops:[],detail:true,waveformWidth:20480,tileWidth:2048,waveformTiles:[]};
+const lane=wave=>({live:true,visible:true,wave,overview:!wave,graphical:true,deck:2,sample:null,cues:scShadowEmptyArray,loops:scShadowEmptyArray,meta,
+  position:0,stale:false,cueInfo:null,grid:scShadowEmptyArray,gridAnchor:-Infinity,gridSlots:0,tileLo:0,tileHi:31,scrollSpeed:0,width:1000,
+  scroll,scMoving,root:globalThis,duration:200000,waveformDuration:200000,span:8000,playhead:0.5,start:0,totalPixels:20480,tilePixels:2048});
+for (const wave of [true,false]) {
+  const scope=lane(wave);
+""" + self.layer_js() + r"""
+  const runs=()=>{const scDisplay=scope;return !!(""" + clock.group(1) + r""")}, tick=()=>{const scDisplay=scope;""" + clock.group(2) + r"""};
+  scShadowLive.seen=now;
+  scope.sample={key:'A',meta,positionMs:29310,at:now,playing:false,pitch:0,stale:false}; scope.refreshSample();
+  assert.equal(scope.stale,false); assert.equal(runs(),false);           // at rest: no clock
+  now+=3500;                                                            // a song loads here: no answer was read meanwhile
+  scope.visible=false; scope.visible=true; scope.restartScroll();       // and the DJ is back at the decks
+  assert.equal(scope.stale,true);
+  now+=20; scShadowLive.seen=now;                                       // the next answer: nothing changed, no new sample
+  assert.equal(runs(),true,'nobody looks again');
+  tick(); assert.equal(scope.stale,false,'the lane goes on saying OFFLINE');
+  assert.equal(runs(),false);                                           // and the clock rests again
+  scope.sample=Object.assign({},scope.sample,{stale:true}); scope.refreshSample();
+  assert.equal(scope.stale,true); assert.equal(runs(),false);           // really gone: the service says so, and its next word brings a sample
+}
+""")
+
     def test_shadow_layer_moves_only_on_the_render_thread(self):
         layer = bp.SHADOW_LAYER
         # Hidden stock lanes must not follow the shadow state at all.
@@ -5842,7 +6153,8 @@ assert.strictEqual(scope.cueInfo,ci); assert.equal(asked,1);
         self.assertIn("model: scDisplay.loops", layer)
         # 7c29415: an empty shadow slot runs no 200 ms clock.
         self.assertIn("running: scDisplay.live && scDisplay.visible && scDisplay.sample !== null", layer)
-        self.assertIn("scDisplay.sample !== null && scDisplay.sample.playing && !scDisplay.sample.stale; onTriggered", layer)
+        # Nor does a deck at rest or a player that is gone (what runs when: test_a_resting_lane_does_not_go_on_saying_offline).
+        self.assertIn("scDisplay.sample !== null && !scDisplay.sample.stale && (scDisplay.sample.playing || scDisplay.stale); onTriggered", layer)
         self.assertIn('Binding { target: scDisplay.owner; property: "opacity"; value: 0; when: scDisplay.visible; restoreMode: Binding.RestoreBindingOrValue }', layer)
         self.assertIn("layer.enabled: live && !wave", layer)
         self.assertIn("onVisibleChanged: { restartScroll(); if (visible) refreshDetails() }", layer)
@@ -12098,6 +12410,11 @@ setTimeout(dump, 25000);
                         self.assertIn("stems/run-home-worker.command", znames)
                         cmd_mode = (zf.getinfo("stems/run-home-worker.command").external_attr >> 16) & 0o777
                         self.assertEqual(cmd_mode & 0o111, 0o111)
+                    self.assertEqual("stems/start-stems.sh" in znames, "windows" not in zname, zname)  # the launcher that asks (#597)
+                    for name in ("LAN", "SD", "REMOTE"):  # one double-click for each way to make Stems, on a Mac only
+                        self.assertEqual({f"stems/STEMS-{name}.command", f"stems/icons/STEMS-{name}.png"} <= znames, "macos" in zname, zname)
+                        if "macos" in zname:
+                            self.assertEqual((zf.getinfo(f"stems/STEMS-{name}.command").external_attr >> 16) & 0o111, 0o111)
 
     def test_maestro_tab_reuses_control_center_and_enabled_mod_overlay(self):
         root = bp.ROOT
@@ -12274,6 +12591,77 @@ assert.equal(scDeckClockTimer.interval, 100);
 '''
             res = subprocess.run(["node"], input=script, text=True, capture_output=True)
             self.assertEqual(res.returncode, 0, res.stderr)
+
+    @unittest.skipUnless(shutil.which("node"), "node is needed")
+    def test_deck_clock_tells_the_loop_of_a_deck(self):
+        # Without a linked player the page said nothing of loops: a deck that follows a CDJ was moved out of its loop (#579), and the Stems a computer
+        # makes while the song plays were gone at the turn of a longer loop (#606).
+        m = bp.SERVICES_MAIN
+        fn = m.split("function scDeckClockDeckProps(", 1)[1].split("\t// 25 Hz around every edge", 1)[0]
+        tr_fn = m.split("function scTr(path) {", 1)[1].split("// #151:", 1)[0]
+        script = r'''
+const assert = require('node:assert/strict');
+const root = globalThis;
+var scPropCache = {}, scDeckClock = true, scFourDeckRole = "", scShadowEmptyObject = {}, scDeckClockRequest = null, scDeckClockProps = {},
+    scDeckClockProbeAt = {}, scDeckClockPrevPos = {}, scDeckClockPrevCue = {}, scDeckClockPrevLoaded = {}, scDeckClockPrevLen = {},
+    scDeckClockOut = [], scDeckClockPostAt = 0, scDeckClockSig = "", scLiveStemsMask = 0;
+const scDeckClockTimer = { interval: 100 };
+let posts = [];
+const props = {}, set = (d, p, v) => { props["/Engine/Deck" + d + p] = v; };
+for (const d of [1, 2]) {
+    set(d, "/PlayState", { state: false });
+    set(d, "/Track/SongLoaded", { state: true });
+    set(d, "/Track/TrackLength", { unnormalized: 8820000 });
+    set(d, "/Track/TrackPosition", { unnormalized: 740000 });
+    set(d, "/Track/SampleRate", { value: 44100 });
+    set(d, "/Track/LoopEnableState", { state: false });
+    set(d, "/Track/CurrentLoopStatus", { unnormalized: 0 });
+    set(d, "/Track/CurrentLoopInPosition", { value: -1 });
+    set(d, "/Track/CurrentLoopOutPosition", { value: -1 });
+}
+const Planck = { getProperty(p) { return props[p] ? { translator: props[p] } : null; } };
+class XMLHttpRequest {
+    constructor() { this.readyState = 0; }
+    open(m, u) { this.readyState = 1; }
+    send(body) { this.readyState = 4; posts.push(JSON.parse(body)); }
+    abort() { this.readyState = 0; }
+}
+function scTr(path) {''' + tr_fn + "\nfunction scDeckClockDeckProps(" + fn + r'''
+root.scTr = scTr;
+const said = () => { const n = posts.length; scDeckClockTick(); assert.equal(posts.length, n + 1, "nothing is said"); return posts[n]; };
+let [one, two] = said();
+assert.equal(one.loop, false);
+assert.ok(!("loopIn" in one) && !("loopOut" in one) && !("loopStatus" in one));
+// Both decks stand still, and a loop is set: that alone is news. Where it lies only the deck says whose Stems are being made.
+scLiveStemsMask = 2;
+for (const d of [1, 2]) {
+    props["/Engine/Deck" + d + "/Track/LoopEnableState"].state = true;
+    props["/Engine/Deck" + d + "/Track/CurrentLoopStatus"].unnormalized = 3;
+    props["/Engine/Deck" + d + "/Track/CurrentLoopInPosition"].value = 734511;
+    props["/Engine/Deck" + d + "/Track/CurrentLoopOutPosition"].value = 1068224;
+}
+[one, two] = said();
+assert.equal(one.loop, true);
+assert.ok(!("loopIn" in one));
+assert.equal(two.loop, true);
+assert.equal(two.loopStatus, 3);
+assert.ok(Math.abs(two.loopIn - 16655.578) < 0.01 && Math.abs(two.loopOut - 24222.766) < 0.01, JSON.stringify(two));
+// Left: Engine keeps its ends, the loop is over.
+props["/Engine/Deck2/Track/LoopEnableState"].state = false;
+[one, two] = said();
+assert.equal(two.loop, false);
+assert.equal(two.loopStatus, 3);
+assert.ok(!("loopIn" in two) && !("loopOut" in two));
+// IN is pressed, OUT is still to come.
+props["/Engine/Deck2/Track/CurrentLoopStatus"].unnormalized = 1;
+props["/Engine/Deck2/Track/CurrentLoopOutPosition"].value = -1;
+[one, two] = said();
+assert.equal(two.loop, false);
+assert.equal(two.loopStatus, 1);
+assert.ok(Math.abs(two.loopIn - 16655.578) < 0.01 && !("loopOut" in two));
+'''
+        res = subprocess.run(["node"], input=script, text=True, capture_output=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_deck_clock_and_shadow_report_song_loading_and_wake_immediately(self):
         m = bp.SERVICES_MAIN
@@ -13190,6 +13578,54 @@ assert.deepEqual([0,1,2,3].map(label), ['1 EQ','2 ST','3 --','4 ST']);
 """
         subprocess.run(["node", "-e", js], check=True)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_the_stems_source_label_goes_with_its_web_console_switch_594(self):
+        # #594: Web Console -> Show Stems Source. On as delivered; off, the lists draw the Stems icon alone and nothing is looked up for a row.
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            icon = "".join(new for _, new in bp.edits(False)["Skins/Embedded/Views/BrowseView/Components/Components/StemsIcon.qml"])
+        finally:
+            bp.ROOT = old_root
+        label = next(l.split("scSrcText: ", 1)[1] for l in icon.splitlines() if "property string scSrcText: " in l)
+        parse = extract_qml_js_block(bp.SERVICES_MAIN, "function scParseSettingsConf(")
+        reply = [l for l in bp.SERVICES_MAIN.splitlines() if "v.showStemsSource" in l or "v.show_stems_source" in l]
+        self.assertEqual(len(reply), 2)
+        js = """
+const assert = require('node:assert/strict');
+let looked = 0, scShowStemsSource = true;
+const root = {scIsPlayerBoard: false, scMixstreamFxAll: [], scStemSrcLabel: id => (looked++, 'HTDemucs ft'), scStemSrcName: tag => (looked++, 'Engine')};
+const row = {modelData: {trackId: 42}, scStreamStem: 'engine'};
+let isStemmed = true, scStems = 3;
+const label = () => (""" + label + """);
+assert.equal(label(), 'HTDemucs ft', 'a screen that has read no setting yet shows it');
+root.scShowStemsSource = true;
+assert.equal(label(), 'HTDemucs ft');
+scStems = 0; assert.equal(label(), 'Engine', 'a streamed row');
+root.scShowStemsSource = false; looked = 0;
+assert.equal(label(), '', 'off: a streamed row');
+scStems = 3; assert.equal(label(), '', 'off: a row of a library');
+assert.equal(looked, 0, 'off: nothing is looked up for a row');
+function reply(v) { """ + "\n".join(reply) + """ }
+reply({showStemsSource: false}); assert.equal(scShowStemsSource, false);
+reply({}); assert.equal(scShowStemsSource, false, 'a reply without the key changes nothing');
+reply({showStemsSource: true}); assert.equal(scShowStemsSource, true);
+reply({show_stems_source: '0'}); assert.equal(scShowStemsSource, false);
+let scCueCountdown, scBpmDecimals, scTracklistWaveform, scTransitionHints, scHintSeconds, scHintSize;
+function scFxMsApply() {}
+root.scHintSecondsOf = v => Number(v) || 15;
+root.scHintSizeOf = v => Number(v) || 1;
+root.scNormalizeReadOnlyMedia = v => v;
+function scParseSettingsConf(text) """ + parse + """
+for (const [val, shown] of [['0', false], ['false', false], ['FALSE', false], ['1', true], ['true', true], ['banana', true], ['', true]]) {
+    scParseSettingsConf('show_stems_source=' + val + '\\n');
+    assert.equal(root.scShowStemsSource, shown, 'show_stems_source=' + val);
+}
+scParseSettingsConf('show_stems_source=0\\n');
+scParseSettingsConf('lang=en\\n'); assert.equal(root.scShowStemsSource, true, 'no key: shown');
+"""
+        subprocess.run(["node", "-e", js], check=True)
+
     @needs_stock_qml
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_badges_show_only_with_their_switch_463(self):
@@ -13574,11 +14010,12 @@ class XMLHttpRequest {
         this.onreadystatechange();
     }
 }
-let scReadOnlyDrives = [];
+let scReadOnlyDrives = [], scFullDrives = [];
 const scT = t => "<" + t + ">";
 function scReadOnlyLook() """ + fn("scReadOnlyLook") + r"""
 function scReadOnlyText(text, id) """ + fn("scReadOnlyText") + r"""
-const root = {scSourceNameRole: 257, scReadOnlyText, get scReadOnlyDrives() { return scReadOnlyDrives; }, set scReadOnlyDrives(v) { scReadOnlyDrives = v; }};
+const root = {scSourceNameRole: 257, scReadOnlyText, get scReadOnlyDrives() { return scReadOnlyDrives; }, set scReadOnlyDrives(v) { scReadOnlyDrives = v; },
+              get scFullDrives() { return scFullDrives; }, set scFullDrives(v) { scFullDrives = v; }};
 const row = (id, iconText, more) => {
     const model = {iconText, isDemoDevice: false, isSamplerDemoDevice: false, ...more}, modelIndex = 0, progressBar = {visible: false};
     const ListView = {view: {model: {data: (i, role) => role === 257 ? id : undefined}}};
@@ -13607,6 +14044,19 @@ for (const bad of [[503, answer], [200, "<html>"], [200, "{}"], [0, ""]]) {  // 
 [status, answer] = [200, '{"drives":[]}'];
 scReadOnlyLook();
 assert.equal(row("/media/LOCKED", ""), "", "pulled, and in again as normal");
+// A rekordbox drive without room for its library: used read-only, and the line says why.
+answer = JSON.stringify({drives: ["/media/LOCKED", "/media/FULL"], full: ["/media/FULL"]});
+scReadOnlyLook();
+assert.equal(row("/media/FULL", ""), "<Full: library on this unit>");
+assert.equal(row("/media/FULL/", "Read-only"), "<Full: library on this unit>");
+assert.equal(row("/media/LOCKED", ""), "<Read-only>");
+assert.equal(row("net://1234/media/FULL", "Read-only"), "<Read-only>", "a linked player knows no more");
+const same = scFullDrives;
+scReadOnlyLook();
+assert.equal(scFullDrives, same);
+answer = '{"drives":[]}';
+scReadOnlyLook();
+assert.equal(row("/media/FULL", ""), "");
 """], check=True)
 
     def test_fx_only_for_loaded_channel(self):
@@ -15169,6 +15619,34 @@ const bottom = y + (rows * 104 + Math.max(0, rows - 1) * spacing) * f;
 assert.ok(bottom <= uber.y - spacing + 1e-9, `portrait grid ends at ${bottom}, uber starts at ${uber.y} (f=${f}, rows=${rows}, cols=${cols})`);
 """
         subprocess.run(["node", "-e", script], check=True)
+
+
+class SilentCueTest(unittest.TestCase):
+    """The Censor button's second use. Engine has the property SilentCue on every model, but builds the part that mutes a deck only where its own mark
+    Config.device.hasSilentCue is set, and that is SYSTEM ONE. The choice was shown everywhere and did nothing on ten models with that button (#606)."""
+
+    @staticmethod
+    def marked():
+        hook = (REPO / "tools/ui-mod/engine_ui_hook.c").read_text()
+        body = hook.split("static int silent_cue_board_for(", 1)[1].split("\n}\n", 1)[0]
+        return set(re.findall(r'"((?:JC|JP|NH)\d+[A-Z]?)"', body))
+
+    def test_the_choice_goes_by_engines_own_mark(self):
+        """A property is no proof that a part exists: the page shows the choice where the deck was built with it, and nowhere else."""
+        packs = BUILD_PACKS.read_text()
+        self.assertNotIn('"Entries/CensorBehavior.qml"', packs)
+        self.assertNotIn("hasSilentCue ||", packs)
+        self.assertEqual(self.marked(), {"JC11", "JC16", "JP07", "JP08", "JP13", "JP14", "JC11S", "JP20", "JP21"})
+
+    @unittest.skipUnless((LAB / "systemone-stock/rootfs/usr/Engine/AssignmentFiles").is_dir(), "needs the official files of the firmware lab")
+    def test_every_model_with_a_censor_button_has_it(self):
+        """The list in the hook against the official button files: SYSTEM ONE has the mark from Engine, PRIME 4 G2 gets it in its own configuration."""
+        base = LAB / "systemone-stock/rootfs/usr/Engine/AssignmentFiles/PresetAssignmentFiles"
+        button = set()
+        for m in ("JC11", "JC11S", "JC16", "JP07", "JP08", "JP11", "JP11S", "JP13", "JP14", "JP20", "JP21", "JP24", "NH08", "NH08S", "NH10", "RMZ2"):
+            if re.search(r"^\s*Censor \{", (base / m / (m + "_Controller_Assignments.qml")).read_text(), re.M):
+                button.add(m)
+        self.assertEqual(button, self.marked() | {"JP24", "RMZ2"})
 
 
 class SettingsCopyExtrasTest(unittest.TestCase):
@@ -19048,6 +19526,37 @@ assert.deepStrictEqual(commit('busy'), ['T:Please wait...', [['stream', 99]]]);
                 res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
 
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_row_without_a_preview_draws_the_deck_that_holds_its_song(self):
+        old_root = bp.ROOT
+        try:
+            bp.ROOT = "Skins/Embedded/"
+            new = "".join(n for _, n in bp.edits(False).get(bp.ROOT + self.ROW + "Components/Overview.qml", []))
+        finally:
+            bp.ROOT = old_root
+        # A row with its own preview keeps it and never looks at the decks.
+        self.assertIn("readonly property var deckTrackData: ownTrackData ? null : deckTrackDataOf(row.absolutePath)", new)
+        self.assertIn("readonly property var previewTrackData: ownTrackData || deckTrackData", new)
+        # Engine tells whether there is data only while it draws the item: a row that takes the deck's must not stay hidden.
+        self.assertIn("readonly property bool hasValidData: !!deckTrackData || waveformOverviewLibrary.hasValidData", new)
+        function = new[new.index("function deckTrackDataOf(path)"):]
+        script = """
+const assert = require('assert');
+const Planck = {trackDataDeck1: {path: '/media/A/one.mp3'}, trackDataDeck2: {path: '/media/A/two.mp3'}, trackDataDeck3: null};
+""" + function + """
+assert.strictEqual(deckTrackDataOf('/media/A/two.mp3'), Planck.trackDataDeck2);
+assert.strictEqual(deckTrackDataOf('/media/A/one.mp3'), Planck.trackDataDeck1);
+assert.strictEqual(deckTrackDataOf('/media/B/two.mp3'), null);  // the same name on another drive is another song
+assert.strictEqual(deckTrackDataOf(''), null);  // a button or a streamed row
+Planck.trackDataDeck2 = {path: ''};
+assert.strictEqual(deckTrackDataOf(''), null);
+assert.strictEqual(deckTrackDataOf('/media/A/two.mp3'), null);  // taken off the deck
+Planck.trackDataDeck4 = {path: '/media/A/four.mp3'};
+assert.strictEqual(deckTrackDataOf('/media/A/four.mp3'), Planck.trackDataDeck4);
+"""
+        res = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
     def test_row_edits_are_in_the_patch_table_without_lab(self):
         old_root = bp.ROOT
         try:
@@ -22058,6 +22567,8 @@ console.log('ok');
         self.assertIn("ok", out)
 
     ARROWS = r"""
+const behaviorDefault = Planck.getProperty('/Client/Preferences/Profile/Application/StemFxBehavior');
+if (behaviorDefault && behaviorDefault.translator) behaviorDefault.translator._s = true;
 const A = @ARROW@, S = '/Engine/Deck1/Stems/';
 const loops = [];
 const arrow = (direction, src = A.own) => { // one Parameter button: Engine's ValueNoteAssignment gives setValue the note, and 0 when it comes up
@@ -22115,6 +22626,21 @@ device.shift = true; tap('Left'); device.shift = false; tap('Right'); assert.dee
 writes = []; const a = arrow('Left'); a.down(); device.shift = false; a.up(); assert.deepEqual(only([writes]), echo('Acapella')); assert.deepEqual(plays(), [1, 0, 0, 0]);
 device.shift = true; deckConfig.activeDeckPath = '/Engine/Deck3/';
 assert.deepEqual(only(tap('Right')), [['/Engine/Deck3/Stems/AcapellaEcho state=true', '/Engine/Deck3/Stems/Instrumental state=true']], 'the deck of the active layer'); assert.deepEqual(out(3), [1, 0, 0, 0]);
+console.log('ok');
+"""))
+
+    def test_arrow_echo_choice_follows_the_official_stem_fx_behavior(self):
+        self.assertIn("ok", self.run_arrows(r"""
+const path = '/Client/Preferences/Profile/Application/StemFxBehavior';
+const behavior = { state: true };
+const get = Planck.getProperty;
+Planck.getProperty = p => p === path ? { translator: behavior } : get(p);
+globalConfig.scStemsFx = true; stems(true); engine(1);
+device.shift = false; assert.ok(!tap('Left')[0][0].includes('AcapellaEcho'), 'Primary: plain arrow is dry');
+device.shift = true; engine(1); assert.ok(tap('Left')[0][0].includes('AcapellaEcho'), 'Primary: Shift arrow echoes');
+behavior.state = false;
+device.shift = false; engine(1); assert.ok(tap('Left')[0][0].includes('AcapellaEcho'), 'Acapella/Instrumental FX: plain arrow echoes');
+device.shift = true; engine(1); assert.ok(!tap('Left')[0][0].includes('AcapellaEcho'), 'Acapella/Instrumental FX: Shift arrow is dry');
 console.log('ok');
 """))
 
@@ -22267,11 +22793,16 @@ for (const b of ['JP07', 'JP08', 'JP13', 'JP14', 'JC11', 'JC16', 'JP11', 'NH08',
 }
 for (const b of ['JP24', 'RMZ2', '']) assert.equal(scope(b, false, false, true).scStemsFxOn, false, b); // Hardware reason: they have Engine's own
 const value = { state: null }, prop = { translator: { set state(v) { value.state = v }, get state() { return value.state } } };
-const root = { scStemsFxOn: true, scStemsFxSynced: false, scStemsFxProp: null };
+const rollProp = {translator: {state:false}};
+const root = { scStemsFxOn: true, scStemsFxSynced: false, scStemsFxProp: null,
+               scStemRollRef: true, scStemRollEnabled: true };
 let there = false;
-const sync = fn([root, { Planck: { getProperty: () => there ? prop : null }, root }], @SYNC@);
+const sync = fn([root, { Planck: { getProperty: key => !there ? null : key.endsWith('StemRollEnabled') ? rollProp : prop }, root }], @SYNC@);
 sync(); assert.equal(root.scStemsFxSynced, false); // tried again until Engine's property is there
 there = true; sync(); assert.equal(value.state, true); assert.equal(root.scStemsFxSynced, true);
+assert.equal(rollProp.translator.state, true);
+root.scStemRollEnabled = false; sync();
+assert.equal(rollProp.translator.state, false); assert.equal(value.state, true); // DSP guards off, regular FX unchanged
 root.scStemsFxOn = false; sync(); assert.equal(value.state, false);
 // Leaving the Stems pad mode ends what rings on that deck, entering it does not.
 const deck = { scStemsPads: false, scDeckPath: '/Engine/Deck2/' };
@@ -22286,9 +22817,24 @@ console.log('ok');
         self.assertIn('scFxTile: index > 3 && padsLayout.padViewMode === "STEMS" && typeof root !== "undefined" && !!root.scStemsFxOn', tiles)
         self.assertIn("padViews[scFxTile && index > 3 ? index - 4 : index]", tiles)
         self.assertIn('scRawLabel + (pad.scFxTile ? " FX" : "")', (Path(self._tmp) / "packs/en/Skins/EngineOS/UI/Controls/Pad.qml").read_text(encoding="utf-8"))
+        stem_behavior = (Path(self._tmp) / "packs/en/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Entries/StemFxBehavior.qml").read_text(encoding="utf-8")
+        self.assertIn("root.scStemsFxOn", stem_behavior)
+        # Only where the unit has the arrows: a Mixstream or a PRIME GO would show a choice that does nothing.
+        active = next(l.split("active: ", 1)[1] for l in stem_behavior.splitlines() if l.strip().startswith("active: (Planck.stemsFxFeature"))
+        subprocess.run(["node", "-e", """
+const assert = require('node:assert/strict');
+let Planck = {stemsFxFeature: false}, Config = {device: {hasStemsOverrideButtons: false}}, root;
+const shown = () => !!(""" + active + """);
+root = {scStemsFxOn: true, scHasParameterButtons: true}; assert.equal(shown(), true, 'pads on, arrows');
+root = {scStemsFxOn: true, scHasParameterButtons: false}; assert.equal(shown(), false, 'pads on, no arrows');
+root = {scStemsFxOn: false, scHasParameterButtons: true}; assert.equal(shown(), false, 'pads off');
+root = undefined; assert.equal(shown(), false, 'no root yet');
+Planck.stemsFxFeature = true; Config.device.hasStemsOverrideButtons = true; assert.equal(shown(), true, "Engine's own row on the 64-bit models");
+"""], check=True)
         entries = bp.PLAYBACK_ENTRIES
         self.assertLess(entries.index('text: "Stems EQ Mode"'), entries.index('text: "Stems FX Pads"'))
         self.assertLess(entries.index('text: "Stems FX Pads"'), entries.index('text: "Hot Cue Parameter Arrows"'))
+        self.assertIn('Acapella/Instrumental FX', stem_behavior)
         # A type that is not where the tab looks for it leaves the deck without its whole settings screen (seen in the real Engine).
         prefs = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/"
         tab = (Path(self._tmp) / "packs/en" / prefs / "PlaybackTabContent.qml").read_text(encoding="utf-8")
@@ -24919,8 +25465,8 @@ class OfflineLibraryBrowserTest(unittest.TestCase):
                 self.assertIn("http://127.0.0.1:8080/v1/enginex/offline/prepare", text)
                 self.assertIn("browseView.scOfflineLoadToDeck(firstDeck, scTrackRow.trackItem)", text)
                 self.assertIn("browseView.scOfflineLoadToDeck(modelData, scTrackRow.trackItem)", text)
-                self.assertIn("scOfflineDispatchDeckLoad(deck, loadPath)", text)
-                self.assertIn("scOfflineDispatchDeckLoad(deck, trackPath)", text)
+                self.assertIn("scOfflineDispatchDeckLoad(deck, loadPath, wasPlaying, playingTrack)", text)
+                self.assertIn("scOfflineDispatchDeckLoad(deck, trackPath, wasPlaying, playingTrack)", text)
                 self.assertIn("root.scTidalLoggedIn", text)
                 self.assertIn('root.scT("TIDAL (Engine)")', text)
                 # Zero background polling timers (only one-shot toast/confirm timers with repeat: false).
@@ -29127,23 +29673,26 @@ scParseSettingsConf("sync_guard_pct=10\\n");
 assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true);
 assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), true);
 
-// 11. Half/double-tempo ratios [1, 0.5, 2, 0.25, 4] (Smart Sync parity)
+// 11. #595: Engine's SYNC plays a song at the master's own tempo, never at half or double of it (measured in the real Engine),
+// so a half or double match is as far apart as any other: it would run at +100 % or -50 %.
 props["/Engine/Deck2/DeckIsMaster"].state = false;
-props["/Engine/Deck1/CurrentBPM"].unnormalized = 70;
-props["/Engine/Master/MasterTempo"].unnormalized = 140;
-scParseSettingsConf("sync_guard_pct=10\\n");
-assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false, "70 vs 140 BPM (2x) must not be blocked at 10%");
-assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), false, "main.qml: 70 vs 140 BPM (2x) must not be blocked");
-props["/Engine/Deck1/CurrentBPM"].unnormalized = 140;
-props["/Engine/Master/MasterTempo"].unnormalized = 70;
-assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false, "140 vs 70 BPM (0.5x) must not be blocked at 10%");
-assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), false, "main.qml: 140 vs 70 BPM (0.5x) must not be blocked");
-props["/Engine/Deck1/CurrentBPM"].unnormalized = 70;
-props["/Engine/Master/MasterTempo"].unnormalized = 120;
-assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true, "70 vs 120 BPM (min 14.3%) must be blocked at 10%");
-assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), true, "main.qml: 70 vs 120 BPM must be blocked at 10%");
-scParseSettingsConf("sync_guard_pct=15\\n");
-assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), false, "70 vs 120 BPM (min 14.3%) must be allowed at 15%");
+for (const [own, master] of [[70, 140], [140, 70], [65, 130], [130, 65], [87, 174]]) {{
+    props["/Engine/Deck1/CurrentBPM"].unnormalized = own;
+    props["/Engine/Master/MasterTempo"].unnormalized = master;
+    for (const pct of [10, 15, 20]) {{
+        scParseSettingsConf("sync_guard_pct=" + pct + "\\n");
+        assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), true, `${{own}} beside ${{master}} must be blocked at ${{pct}}%`);
+        assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), true, `main.qml: ${{own}} beside ${{master}} must be blocked at ${{pct}}%`);
+    }}
+}}
+// the limit itself is still the tempo the song would run at
+props["/Engine/Deck1/CurrentBPM"].unnormalized = 120;
+for (const [master, pct, blocked] of [[132, 10, false], [134, 10, true], [134, 15, false], [108, 10, false], [106, 10, true], [106, 15, false]]) {{
+    props["/Engine/Master/MasterTempo"].unnormalized = master;
+    scParseSettingsConf("sync_guard_pct=" + pct + "\\n");
+    assert.equal(scSyncGuardBlocks("/Engine/Deck1/"), blocked, `120 beside ${{master}} at ${{pct}}%`);
+    assert.equal(scMainSyncGuardBlocks("/Engine/Deck1/"), blocked, `main.qml: 120 beside ${{master}} at ${{pct}}%`);
+}}
 console.log("OK");
 """
             node_proc = subprocess.run(["node", "-e", js], capture_output=True, text=True)
@@ -29375,7 +29924,7 @@ assert.equal(props["/Engine/Deck2/SpeedRange"].index, 0, "must NOT widen SpeedRa
 d2.setSyncMode("Off");
 assert.equal(props["/Engine/Deck2/Speed"].value, 0.5, "Speed resets to 0.5 on subsequent blocked load");
 
-// 3. Half/double-time harmonic match (64 BPM vs 128 BPM Master -> 0% diff -> allowed)
+// 3. #595: half time is no match for Engine (64 BPM beside 128 would play at +100 %): blocked like any other
 d2.setLoading(true);
 d2.setFile("t64.wav");
 d2.setLoaded(false);
@@ -29385,14 +29934,28 @@ d2.setLoading(false);
 d2.setOrigBpm(64);
 d2.setAnalyzed(true);
 d2.setSyncMode("BeatOrBarSync");
-assert.equal(props["/Engine/Deck2/UnSync"].writes, 2, "64 BPM vs 128 BPM (2x) must be allowed");
+d2.fireUnSync();
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 3, "64 BPM beside 128 BPM must be blocked: Engine would play it at +100 %");
+d2.setSyncMode("Off");
+
+// 3b. A song at the master's tempo stays synced
+d2.setLoading(true);
+d2.setFile("t128.wav");
+d2.setLoaded(false);
+d2.setAnalyzed(false);
+d2.setLoaded(true);
+d2.setLoading(false);
+d2.setOrigBpm(128);
+d2.setAnalyzed(true);
+d2.setSyncMode("BeatOrBarSync");
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 3, "128 BPM beside 128 BPM must stay synced");
 
 // 4. Mid-mix MasterTempo drift >10% AFTER sgLoadPending settles must NOT unsync
 d2.fireSettle();
 assert.equal(d2.state().sgLoadPending, false);
 props["/Engine/Deck2/SyncMode"].string = "BeatOrBarSync";
 d2.setMasterTempo(150);
-assert.equal(props["/Engine/Deck2/UnSync"].writes, 2, "settled deck must never UnSync on mid-mix Master drift");
+assert.equal(props["/Engine/Deck2/UnSync"].writes, 3, "settled deck must never UnSync on mid-mix Master drift");
 
 // 5. scSyncGuardPct === 0 (Off) never blocks
 d2.setMasterTempo(128);
@@ -29761,6 +30324,173 @@ assert.deepEqual(loaded, [], 'no deck is free: a row tap names no deck, so none 
 set(true); tapRow([1, 2]); answer();
 assert.deepEqual(loaded.map(l => l[0]), ['1']);
 """)
+
+
+class ADeckStartedBeforeALoadLandsTest(unittest.TestCase):
+    """Follow-up of #536: Engine imports a file before it gives it to the deck, 10 ms to seconds. A song the DJ started in that time was thrown
+    out, with Lock Playing Deck on too. The shipped functions of every place that loads run here; land() is the hook's part
+    (deck_keeps_its_song in engine_ui_hook.c), tested against the three Engines in test_stems_import_only.c."""
+
+    NAMES = ("scFileUrl", "scLoadMark", "scLoadPlays", "scLoadTrackIdentity", "scLoadMarkTap", "scLoadHint", "scLoadAsked", "scRemoteLock", "scRemoteKept", "scRemoteExecute", "scRemoteReport",
+             "scSwapStemmed", "scSwapOfficial", "scLineKeepLoad", "scLineKeepUrl", "scLineKeepDrop", "scLineKeepAbort", "scLineKeepLog",
+             "scLineKeepLoadOut", "scLineKeepLoaded", "scLineKeepLoading", "scLineKeepGet")
+    HARNESS = r"""
+const assert = require('node:assert/strict');
+globalThis.root = globalThis;
+String.prototype.arg = function(v) { return this.replace('%1', v); };
+const props = {}, commands = [], later = [], xhrs = [];
+for (let d = 1; d <= 4; d++) {
+    for (const p of ['/PlayState', '/NeedleDropSafetyHint', '/Track/SongLoaded', '/Track/SongLoading', '/Track/TrackUri']) props['/Engine/Deck' + d + p] = {state: false, string: ''};
+    props['/Client/Librarian/AddToDatabaseAndLoadToDeck' + d] = {set url(u) { commands.push([d, u]) }};
+}
+const lock = props['/Client/Preferences/Profile/Application/LockPlayingDeck'] = {string: 'On'};
+const plays = d => props['/Engine/Deck' + d + '/PlayState'], hint = d => props['/Engine/Deck' + d + '/NeedleDropSafetyHint'];
+const uri = d => props['/Engine/Deck' + d + '/Track/TrackUri'];
+const controller = {name: '', get objectName() { return this.name }, set objectName(v) { this.name = v; if (typeof scLoadAsked === 'function') scLoadAsked(this) }};
+Object.assign(globalThis, {
+    scTr: p => props[p] || null, Planck: {getProperty: p => props[p] ? {translator: props[p]} : null}, Qt: {callLater: f => later.push(f)}, scT: s => s,
+    scOff: name => off === name, scLoadsOut: {}, scLoadCount: 0, scLoadHintTimer: {restart() { this.runs = true }}, scLoadSeq: {}, scScope: 'deezer', scTidalLoggedIn: false,
+    scFourDeckRole: 'x', scNoteService() {}, scServiceOf() { return '' }, scRemoteActive: null, scRemoteUpdates: [], scRemoteLocal: () => true, scRemoteHeld: () => '', scRemoteBusy: d => busy || plays(d).state,
+    dialogOpen: false, scLineKeepDeck: {}, scShadowEmptyObject: {},
+});
+let off = '', busy = false;
+globalThis.XMLHttpRequest = class {
+    constructor() { this.readyState = 0 } open(m, url) { this.url = url; this.readyState = 1 } setRequestHeader() {} abort() {}
+    send() { xhrs.push(this) } getResponseHeader() { return null }
+};
+function answer(body) { const x = xhrs.pop(); Object.assign(x, {readyState: 4, status: 200, responseText: JSON.stringify(body)}); x.onreadystatechange() }
+// Engine has imported the file and gives it to the deck: 'kept' or 'loaded'.
+function land() {
+    assert.equal(commands.length, 1, 'one command');
+    const [d, u] = commands.pop(), m = /#(.*)$/.exec(u);
+    assert.ok(!m || /^enginex-load=\d+$/.test(m[1]), u);
+    if (m) { controller.objectName = m[1]; const kept = controller.objectName.startsWith('enginex-kept='); controller.objectName = ''; for (const f of later.splice(0)) f(); if (kept) return 'kept' }
+    return 'loaded';
+}
+"""
+
+    def play(self, scenario):
+        main = bp.SERVICES_MAIN.replace("@ICONS@", "Skins/UIKit/Icons")
+        functions = "\n".join(PrimeGoTidalQRTest.function(main, n) for n in self.NAMES if "function " + n + "(" in main)
+        page = "\n".join(m.group(0) for m in re.finditer(r"^    function scOffline\w+\(.*?^    \}$", bp.OFFLINE_LIBRARY_OVERLAY, re.M | re.S))
+        done = subprocess.run(["node", "-e", self.HARNESS + functions + "\n" + page + "\n" + """
+let scOfflineToast = '', scOfflinePrepareXhr = null, scOfflineActive = true, scOfflineSelectedService = 'beatport';
+const scOfflineToastTimer = {restart() {}}, song = {path: '/data/enginex/Stream/New #1 Song.m4a', service: 'beatport', id: '7'};
+const tap = () => { hint(1).state = false; scOfflineToast = ''; scOfflineLoadToDeck(1, song); answer({path: song.path}) };
+""" + scenario], capture_output=True, text=True)
+        self.assertEqual(0, done.returncode, done.stderr[-1500:])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_a_tap_in_the_downloads_and_play_before_the_song_is_there(self):
+        self.play(r"""
+for (lock.string of ['On', 'Off']) { // as between the tap and the command
+    plays(1).state = false; tap(); plays(1).state = true;
+    assert.equal(land(), 'kept', 'the song the DJ started stays, lock ' + lock.string);
+    assert.ok(hint(1).state && scLoadHintTimer.runs && !hint(2).state, 'the hint of the official software on that deck');
+    assert.equal(scOfflineToast, 'Pause playback to enable', 'and on the page, in place of "Loaded to Deck 1"');
+}
+lock.string = 'On'; plays(1).state = false; tap(); plays(2).state = true;
+assert.equal(land(), 'loaded', 'another deck was started');
+assert.ok(!hint(1).state && scOfflineToast === 'Loaded to Deck 1');
+tap(); plays(1).state = true; plays(1).state = false;
+assert.equal(land(), 'loaded', 'started and stopped again');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_unknown_playing_identity_still_counts_as_was_playing_when_lock_is_off(self):
+        self.play(r"""
+lock.string = 'Off'; plays(1).state = true; uri(1).string = '';
+tap(); assert.equal(land(), 'loaded', 'empty identities are inconclusive, not a different song');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_the_button_does_what_load_does_on_a_deck_that_played_when_it_was_pressed(self):
+        self.play(r"""
+lock.string = 'Off'; plays(1).state = true; uri(1).string = 'file:///media/CARD/first.mp3'; tap();
+assert.equal(land(), 'loaded', 'the lock is off and the deck played at the tap');
+assert.ok(!hint(1).state);
+tap(); lock.string = 'On';
+assert.equal(land(), 'kept', 'the lock was switched on since');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_a_different_playing_song_keeps_its_deck_during_offline_load(self):
+        self.play(r"""
+lock.string = 'Off'; plays(1).state = true; uri(1).string = 'file:///media/CARD/a.mp3';
+scOfflineLoadToDeck(1, song);
+uri(1).string = 'file:///media/CARD/b.mp3';
+answer({path: song.path});
+assert.equal(commands.length, 0, 'prepare would replace a different playing song');
+assert.equal(scOfflineToast, 'Pause playback to enable', 'preparation shows the page hint');
+uri(1).string = 'file:///media/CARD/a.mp3'; tap();
+uri(1).string = 'file:///media/CARD/b.mp3';
+assert.equal(land(), 'kept', 'import would replace a different playing song');
+assert.ok(hint(1).state && scLoadHintTimer.runs, 'landing shows the stock deck hint');
+assert.equal(scOfflineToast, 'Pause playback to enable', 'landing also updates the page hint');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_the_page_may_be_gone_and_an_old_number_stops_nothing(self):
+        self.play(r"""
+tap(); plays(1).state = true; scOfflineShowHint = () => { throw new TypeError('the page is gone') };
+assert.equal(land(), 'kept');
+assert.ok(hint(1).state, 'the deck shows it all the same');
+plays(1).state = true;
+controller.objectName = 'enginex-load=999';
+assert.equal(controller.objectName, 'enginex-load=999', 'a number nobody knows (the screen was built anew): Engine loads');
+plays(1).state = false; off = 'gateway'; tap();
+assert.ok(!/#/.test(commands[0][1]), 'without the hook\'s part no number: ' + commands[0][1]);
+assert.equal(land(), 'loaded');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_remote_load_is_told_that_the_deck_plays(self):
+        self.play(r"""
+const ask = id => { scRemoteUpdates = []; scRemoteExecute({id, deck: 2, file: '/media/USB/a#b.wav', path: 'a#b.wav'}) };
+ask('r1'); assert.equal(scRemoteActive.id, 'r1'); plays(2).state = true;
+assert.equal(land(), 'kept');
+assert.equal(scRemoteActive, null, 'the next request is not kept waiting');
+assert.deepEqual(scRemoteUpdates, [{id: 'r1', status: 'rejected', reason: 'deck playing'}]);
+plays(2).state = false; ask('r2'); busy = true; // CUE held, or the platter turned: PlayState says nothing
+assert.equal(land(), 'kept'); busy = false;
+ask('r3'); assert.equal(land(), 'loaded'); assert.equal(scRemoteActive.id, 'r3', 'confirmed by the deck, as before');
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_the_copy_with_stems_never_takes_the_place_of_a_started_stream(self):
+        self.play(r"""
+for (const [uri, swap] of [['streaming://TIDAL/Track/7', scSwapStemmed], ['streaming://Apple Music/Track/i.8', scSwapStemmed]]) for (lock.string of ['On', 'Off']) {
+    props['/Engine/Deck3/Track/TrackUri'].string = uri; plays(3).state = false;
+    swap(3, uri); answer({ready: true, path: '/data/enginex/Stream/7.m4a'}); plays(3).state = true;
+    assert.equal(land(), 'kept', uri + ' plays on from the stream, lock ' + lock.string);
+    assert.ok(!hint(3).state, 'the DJ asked for nothing: no hint');
+    plays(3).state = false; swap(3, uri); answer({ready: true, path: '/data/enginex/Stream/7.m4a'});
+    assert.equal(land(), 'loaded', 'at rest it gets its Stems');
+}
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required for QML handlers")
+    def test_the_track_kept_over_a_line_switch_comes_back_only_to_a_deck_that_is_still_empty(self):
+        self.play(r"""
+const keep = () => { scLineKeepDeck[1] = {net: 'net://x/y/z.wav', path: '/media/USB/z.wav', phase: 'asking', load: null}; scLineKeepLoad(1, scLineKeepDeck[1], Date.now()) };
+keep(); assert.equal(land(), 'loaded');
+keep(); plays(1).state = true; assert.equal(land(), 'kept', 'the DJ loaded a song and plays it'); plays(1).state = false;
+keep(); scLineKeepDrop(1, 'the DJ was quicker'); assert.equal(land(), 'kept', 'the keeper has let go of the deck');
+""")
+
+    def test_the_screen_listens_to_the_name_the_hook_writes(self):
+        main, hook = bp.SERVICES_MAIN, (REPO / "tools/ui-mod/engine_ui_hook.c").read_text(encoding="utf-8")
+        self.assertRegex(main, r"target: Planck\.librarianController \? Planck\.librarianController\.collectionController : null\n\t\tignoreUnknownSignals: true\n"
+                               r"\t\tfunction onObjectNameChanged\(\) \{ root\.scLoadAsked\(target\) \}")
+        for word in ("enginex-load", "enginex-kept"):
+            self.assertIn(f'"{word}"', hook)
+            self.assertIn(word + "=", main)
+        # Every place that loads through the import either carries a number, or says why not: the shadow copy is stopped first, an import touches no deck.
+        text = (REPO / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
+        self.assertEqual(4, text.count("root.scLoadMark ? root.scLoadMark("))
+        self.assertEqual(1, text.count("root.scLoadMarkTap ? root.scLoadMarkTap("))
+        # 8: the Folder view's import for Stems (#592) is one more that touches no deck.
+        self.assertEqual(8, len(re.findall(r"(?:getProperty|scTr)\(\"/Client/Librarian/AddToDatabaseAndLoadToDeck", text)))
 
 
 class AnalyzerChoiceDeckTest(unittest.TestCase):
@@ -30262,8 +30992,8 @@ assert.deepEqual([low(4).value, mode(4)], [0.5, 1], "a model without LINE");
     def test_live_stems_mask_sync_and_control_surface_patches(self):
         m = bp.SERVICES_MAIN
         self.assertIn('Planck.createProperty("EngineXLiveStemsMask", 0.0, 0)', m)
-        self.assertIn('root.scApplyLiveStemsReply(x.responseText)', m)
-        self.assertIn('root.scApplyLiveStemsReply(post.responseText)', m)
+        self.assertIn('root.scApplyLiveStemsReply(x.responseText, root.scDeckClockOut, false)', m)
+        self.assertIn('root.scApplyLiveStemsReply(post.responseText, root.scShadowSent, true)', m)
         self.assertIn('const live = !!((typeof scLiveStemsMask !== "undefined" ? scLiveStemsMask : 0) & (1 << (ch - 1)))', m)
 
         old_root = bp.ROOT
@@ -30687,8 +31417,8 @@ for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, fal
         "UI Scale": [75, 80, 85, 90, 95, 100, 105, 110],
         "Pad LED Brightness": [20, 40, 60, 80, 100],
         "StageLinQ Timeout": [5, 10, 15, 20, 30],
-        "Auto Mix Length": ["2 Bars", "4 Bars", "8 Bars"],
-        "Back to Own BPM": ["Off", "4 Bars", "8 Bars", "16 Bars"],
+        "Auto Mix Length": ["2 Bars", "4 Bars", "8 Bars", "16 Bars"],
+        "Back to Own BPM": ["Off", "Auto", "2 Bars", "4 Bars", "8 Bars", "16 Bars"],
         "Hint Duration": [5, 10, 15, 30, 60, "Until dismissed"],
         "Hint Text Size": ["Small", "Medium", "Large", "Extra Large"],
         "PX Delay Time (ms)": [10, 18, 33, 60, 110, 200, 364, 500, 663, 1207, 2197, 4000],
@@ -30843,6 +31573,59 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         self.assertIn('values: ["Off", "Auto", "Serato", "Traktor", "Pioneer"]', src)
         self.assertIn('ExternalScratchWheelScratchEnable', src)
 
+    def test_a_deck_beside_a_turning_record_says_why(self):
+        """#506: a PRIME 4 owner's Deck 4 stood for nine minutes beside a turning control record, and nothing on the unit said why. The record service has a word for it
+        (one side of the record does not arrive, a record it does not know, sound that is none), and the screen has a sentence for each, in four languages, with the deck."""
+        repo = Path(__file__).resolve().parents[2]
+        src = (repo / "tools/ui-mod/build_packs.py").read_text(encoding="utf-8")
+        rows = {l.split("\t")[0]: l.split("\t") for l in (repo / "tools/ui-mod/i18n.tsv").read_text(encoding="utf-8").splitlines()}
+        page = (repo / "pkg/webui/index.html").read_text(encoding="utf-8")
+        words = re.findall(r'\[DVS_WHY_[A-Z]+\] = "([a-z]+)"', (repo / "tools/dvs/dvsd.c").read_text(encoding="utf-8"))
+        kinds = re.search(r"DVS_WHY_NOTHING = 0,(.*?)DVS_WHY_KINDS", (repo / "tools/dvs/dvs_why.h").read_text(encoding="utf-8"), re.S)[1]
+        self.assertEqual(len(words), len(re.findall(r"^\s*DVS_WHY_", kinds, re.M)))
+        functions = {n: PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, n) for n in ("scDvsWhy", "scDvsSong", "scDvsWhyText", "scDvsMissingText", "scDvsMissingTell")}
+        said = dict(re.findall(r'case "([a-z]+)": return scT\("(.*?)"\)\.replace\("%1", deck\)', functions["scDvsWhyText"]))
+        self.assertEqual(sorted(said), sorted(words))
+        for word, text in said.items():
+            self.assertEqual(len(set(rows[text])), 4, word)
+            self.assertTrue(all(row.count("%1") == 1 for row in rows[text]), word)
+            self.assertRegex(page, r"(?m)^dvsWhy_%s:\[" % word)
+        self.assertEqual(src.count("/^(left|right|record|sound)"), 2)
+        self.assertEqual(sorted(words), ["left", "record", "right", "sound"])
+        script = '''const assert = require("node:assert/strict");
+let scDvsMissing = "", scDvsMissingShown = false, scDvsMissingSaid = "", scDvsDeck1 = "off", scDvsSnap = null, restarts = 0;
+const scT = t => t, scDvsMissingTimer = {restart() { restarts++ }}, song = {1: "a", 2: "b", 3: "c", 4: "d"}, line = {}, scDvsWhySaid = {};
+const scLineKeepOnLine = d => !!line[d];
+%s
+const root = {scDvsAnyActive: true, scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]}), scDvsWhy, scDvsSong};
+const decks = (...a) => { scDvsSnap = {}; a.forEach((why, i) => { scDvsSnap[i + 1] = {deck: i + 1, active: why !== null, why: why || undefined} }) };
+function tell(word, shown, is) { scDvsMissingShown = false; scDvsMissingTell(word); assert.equal(scDvsMissingShown, shown); assert.equal(scDvsMissing, is); return scDvsMissingText() }
+assert.equal(tell("", false, ""), ""); // nothing is known yet
+decks(null, null, "", ""); assert.equal(tell("", false, ""), "");
+decks(null, null, "", "left");
+assert.match(tell("", true, "left4"), /^Deck 4: only the left side of its record arrives, the right side is silent/);
+tell("", false, "left4"); // it stands there, and is not said over and over
+song[3] = "other"; tell("", false, "left4"); // another deck's song
+song[4] = "new"; tell("", true, "left4"); // the DJ is about to use this deck
+line[4] = true; assert.equal(tell("", false, ""), ""); // on LINE the DJ hears the input itself
+line[4] = false; tell("", true, "left4");
+decks(null, null, "record", "left"); assert.match(tell("", true, "record3"), /^Deck 3: its control record is not recognised/);
+line[3] = true; tell("", true, "left4"); line[3] = false;
+decks(null, null, "", "sound"); assert.match(tell("", true, "sound4"), /^Deck 4: there is sound on its input, but no control record/);
+assert.match(tell("mic2", true, "mic2"), /^Only MIC 1/); // what the hook knows of its sockets comes first
+decks(null, null, "", ""); tell("", false, "");
+decks(null, null, "left", "right"); // both decks at once: one after the other, and the first keeps its time on the screen
+tell("", true, "left3"); scDvsMissingShown = true; scDvsMissingTell(""); assert.equal(scDvsMissing, "left3");
+tell("", true, "right4"); tell("", false, "right4");
+song[3] = "a third"; tell("", true, "left3"); tell("", false, "left3");
+decks(null, null, "left", ""); tell("", false, "left3"); decks(null, null, "left", "right"); tell("", true, "right4"); // gone for a while, and there again
+decks(null, null, "", ""); assert.equal(tell("", false, ""), "");
+decks("right"); assert.match(tell("", true, "right1"), /^Deck 1: only the right side/);
+root.scDvsAnyActive = false; assert.equal(tell("", false, ""), ""); // DVS goes off: the last status is an old one
+''' % "\n".join(functions.values())
+        run = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr[-1500:])
+
     def test_a_silent_input_is_said_in_plain_words(self):
         """#333, SC LIVE 4: a deck whose turntable cannot arrive (the switch on the back, one of two cables) says so on the screen: the decoder's words and
         the page's are the same, each has its sentence in four languages, and it is the one the Web Console shows."""
@@ -30870,7 +31653,8 @@ class DvsSettingsAndFollowerTest(unittest.TestCase):
         script = '''const assert = require("node:assert/strict");
 let scDvsMissing = "", scDvsMissingShown = false, scDvsMissingSaid = "", scDvsDeck1 = "auto", restarts = 0;
 const scT = t => t, scDvsMissingTimer = {restart() { restarts++ }}, song = {1: "a", 2: "b"};
-const root = {scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]})};
+const root = {scTr: p => ({string: song[p.match(/Deck([1-4])/)[1]]}), scDvsSong};
+%s
 %s
 %s
 function tell(word, again) { scDvsMissingShown = false; scDvsMissingTell(word); assert.equal(scDvsMissingShown, again, word + JSON.stringify(song)); assert.equal(scDvsMissing, word) }
@@ -30880,7 +31664,7 @@ tell("mic2switch", true); song[1] = "e"; tell("mic2switch", false); song[2] = "f
 tell("oneonly", true); song[1] = "g"; tell("oneonly", true); song[2] = "h"; tell("oneonly", true); tell("oneonly", false);
 scDvsDeck1 = "off"; tell("aux", true); song[1] = "i"; tell("aux", false); song[2] = "j"; tell("aux", true); // Deck 2 alone is on AUX
 tell("", false); tell("something new", false); tell("aux", true);
-''' % (function, PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, "scDvsMissingTell"))
+''' % (function, *(PrimeGoTidalQRTest.function(bp.SERVICES_MAIN, n) for n in ("scDvsSong", "scDvsMissingTell")))
         run = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr[-1500:])
         self.assertIn('ExternalScratchWheelTouch', src)
@@ -33905,8 +34689,9 @@ class MicTwoRowsTest(unittest.TestCase):
 const assert = require('node:assert/strict');
 const rows = %(rows)s;
 function state(board, mic, mic2, aux) {
-    const root = {scBoard: board, scMicFx: mic, scMic2Fx: mic2, scMicAuxTr: null, scHasMicFx: ['JP20', 'JP21'].includes(board)};
+    const root = {scBoard: board, scMicFx: mic, scMic2Fx: mic2, scMicAuxTr: null};
     const PlanckGUI = {views: {micFx: null}}, scOff = () => false;
+    root.scHasMicFx = new Function('scBoard', 'scOff', 'PlanckGUI', 'return ' + %(own)s)(board, scOff, PlanckGUI);
     // only the SC LIVE 4 is asked for its selector
     root.scMicAuxTr = new Function('scHasMicFx', 'scBoard', 'root', 'return ' + %(auxTr)s)(root.scHasMicFx, board, {scTr: () => ({index: aux})});
     root.scHasMic2Fx = new Function('scHasMicFx', 'scBoard', 'scMicAuxTr', 'return ' + %(has)s)(root.scHasMicFx, board, root.scMicAuxTr);
@@ -33927,8 +34712,14 @@ assert.deepEqual(shown('JP21', 'reverb', 'echo', 0), ['Mic FX', hint, 'Mic FX Am
 // SC LIVE 4 with the second input on AUX: no Mic 2 rows, and no echo time for an effect that does not run
 assert.deepEqual(shown('JP21', 'reverb', 'echo', 1), ['Mic FX', 'Mic FX Amount']);
 assert.deepEqual(shown('JP21', 'echo', 'reverb', 1), ['Mic FX', 'Mic FX Amount', 'Mic Echo Beats']);
+// #589: the Mixstream Pro, Pro+ and Pro Go have one microphone, so their page is the SC LIVE 2's
+for (const board of ['NH08', 'NH08S', 'NH10']) {
+    assert.deepEqual(shown(board, 'off', 'same', 0), ['Mic FX'], board);
+    assert.deepEqual(shown(board, 'reverb', 'reverb', 0), ['Mic FX', 'Mic FX Amount'], board);
+    assert.deepEqual(shown(board, 'echo', 'reverb', 0), ['Mic FX', 'Mic FX Amount', 'Mic Echo Beats'], board);
+}
 // no other model has the rows
-for (const board of ['JC11', 'JC11S', 'NH08S', 'JP07', '']) assert.deepEqual(shown(board, 'reverb', 'echo', 0), [], board);
+for (const board of ['JC11', 'JC11S', 'JC16', 'JP11', 'JP11S', 'JP24', 'RMZ2', 'JP07', 'JP13', 'NH08X', '']) assert.deepEqual(shown(board, 'reverb', 'echo', 0), [], board);
 // the button that is lit
 const lit = v => new Function('root', 'values', 'ids', 'return ' + %(current)s)({scMic2Fx: v}, ['Same as Mic 1', 'Off', 'Reverb', 'Echo'], ['same', 'off', 'reverb', 'echo']);
 assert.deepEqual(['same', 'off', 'reverb', 'echo'].map(lit), ['Same as Mic 1', 'Off', 'Reverb', 'Echo']);
@@ -33937,7 +34728,7 @@ for (const [v, want] of [[{}, 'same'], [{micFx2: 'same'}, 'same'], [{micFx2: 'of
     assert.equal(new Function('v', 'let ' + %(applied)s + '; return scMic2Fx')(v), want, JSON.stringify(v));
 for (const [val, want] of [['off', 'off'], ['echo', 'echo'], ['same', 'same'], ['x', 'same']])
     assert.equal(new Function('key', 'val', 'let scMic2Fx; ' + %(keyed)s + '; return scMic2Fx')('micFx2', val), want, val);
-""" % {"rows": json.dumps([{"text": r["text"], "visible": r["visible"]} for r in self.rows()]),
+""" % {"rows": json.dumps([{"text": r["text"], "visible": r["visible"]} for r in self.rows()]), "own": json.dumps(self.expression("scHasMicFx")),
        "auxTr": json.dumps(self.expression("scMicAuxTr")), "has": json.dumps(self.expression("scHasMic2Fx")),
        "current": json.dumps(current), "applied": json.dumps(applied), "keyed": json.dumps(keyed)}
         result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)

@@ -81,12 +81,14 @@ func diagSSMPassScalar(x, buf, params, state []float32, T, hPad int, backward bo
 }
 
 func geluInplaceScalar(x []float32, n int) {
+	initActLUTs()
 	for i := 0; i < n; i++ {
 		x[i] = fastGelu32(x[i])
 	}
 }
 
 func addBiasGeluRowsScalar(data, bias []float32, rows, cols, stride int) {
+	initActLUTs()
 	for r := 0; r < rows; r++ {
 		row := data[r*stride : r*stride+cols]
 		for c := 0; c < cols; c++ {
@@ -118,6 +120,7 @@ func sgemmPackedI8Scalar(a []float32, m, lda int, w *packedMatrix, c []float32, 
 }
 
 func gluResidualRowScalar(x, oA, oG, bA, bG []float32, h int) {
+	initActLUTs()
 	_ = x[h-1]
 	_ = oA[h-1]
 	_ = oG[h-1]

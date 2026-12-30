@@ -7,6 +7,7 @@ The same steps on every model, written to out/browse.json, so that two models (o
     SHADOW_TWIN_WORK=/var/tmp/b24 SHADOW_TWIN_BOARD=JP24 python3 tools/shadow-twin/check_rb_browse.py
     ... check_rb_browse.py --compare /var/tmp/b07/out/browse.json          # exit 1 where this model shows something else
     ... check_rb_browse.py --export DIR [--groups list]                    # a real export: DIR/PIONEER and what is named there
+    ... check_rb_browse.py --full 0 [--fs exfat]                           # a drive with 0 KB free: its library is on the unit, and moves onto it later
 
 Without --export the stick is made here (rb_stick.py): keys, artists, cues, loops, waveforms. No rekordbox file is used.
 Exit code 1 when something a rekordbox stick has is not there: see verdict(), or what --compare found.
@@ -184,6 +185,37 @@ class Browse(Bench):
             time.sleep(0.05)
         print("no screenshot", name, flush=True)
 
+    def source_line(self, volume: str, shot: str | None = None) -> str:
+        """What the Source page says under the drive, as its own line works it out."""
+        if shot:
+            twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = false; PlanckGUI.views.sourceScreenView.onQuickSourceButtonClicked(); 'open'")
+            time.sleep(2.0)
+            self.shot(shot)
+            twin.ev(SIDE, "Planck.getProperty('/GUI/CloseDialogs').translator.state = true; 'shut'")
+        twin.ev(SIDE, "root.scReadOnlyLook(); 'look'")
+        time.sleep(1.0)
+        return twin.evj(SIDE, f'JSON.stringify(root.scReadOnlyText("", "/media/{volume}"))')
+
+    def cue_again(self, file: str, tracks: int) -> int:
+        """The place of hot cue E on the track, loaded anew."""
+        twin.ev(SIDE, "root.rtTr('/GUI/ShowBrowseView').state = true; 'open'")
+        time.sleep(1.0)
+        for _ in range(4):  # a list that is still being filled puts its cursor back to the top
+            for first in range(0, tracks, 200):  # all 3,000 rows in one go took a busy build host longer than an answer may
+                rows = self.list_rows(first, 200)
+                at = next((first + i for i, row in enumerate(rows["rows"]) if row.get(FILE) == file), None)
+                if at is not None:
+                    break
+            assert at is not None, f"{file} is not in the list"
+            twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{rows["who"]}/CurrentIndex").unnormalized = {at}; "row"')
+            time.sleep(0.5)
+            twin.ev(SIDE, 'root.rtPress("/Client/Librarian/LoadToDeck1"); "load"')
+            wait_for(lambda: (s := deck_info(SIDE, 1))["loaded"] and s["analyzed"], timeout=20, interval=0.1, label="the track with the DJ's cue")
+            time.sleep(1.0)
+            if deck_info(SIDE, 1)["fn"].endswith(file):
+                return self.deck_state()["cues"][4][1]
+        raise AssertionError(f"{file} was not loaded, but {deck_info(SIDE, 1)['fn']}")
+
     def deck_state(self, deck: int = 1) -> dict:
         return twin.evj(SIDE, r"""
 (() => {
@@ -237,6 +269,41 @@ def make_image(b: Browse, volume: str, content: Path, mb: int, fs: str = "vfat")
     return image
 
 
+def on_computer(image: Path, do):
+    """The drive in a computer: do(its folder)."""
+    mnt = twin.WORK / f"computer-{image.stem}"
+    mnt.mkdir(exist_ok=True)
+    subprocess.run(["mount", "-o", "loop", str(image), str(mnt)], check=True)
+    try:
+        return do(mnt)
+    finally:
+        subprocess.run(["umount", str(mnt)], check=True)
+
+
+def fill_up(image: Path, kb: int) -> None:
+    def do(mnt: Path) -> None:
+        st = os.statvfs(mnt)
+        with (mnt / "filler.bin").open("wb") as f:
+            for _ in range((st.f_bavail * st.f_frsize - kb * 1024) >> 20):
+                f.write(bytes(1 << 20))
+            f.flush()
+            st = os.statvfs(mnt)
+            f.write(bytes(max(0, st.f_bavail * st.f_frsize - kb * 1024)))
+    on_computer(image, do)
+
+
+def files_of(image: Path) -> dict[str, str]:
+    """Every file of the drive but the filler and what EngineX makes: its library, and the first original of a file it writes a cue into."""
+    def do(mnt: Path) -> dict[str, str]:
+        out = {}
+        for f in (p for p in mnt.rglob("*") if p.is_file()):
+            rel = f.relative_to(mnt)
+            if rel.parts[0] not in ("filler.bin", "Engine Library", ".enginex-backup"):
+                out[str(rel)] = hashlib.sha256(f.read_bytes()).hexdigest()
+        return out
+    return on_computer(image, do)
+
+
 TITLE, KEY, BPM, FILE = "257", "261", "264", "274"  # roles of Engine's list model
 # Nothing a DJ sees: whether the row has its analysis yet (no screen draws it), Engine's row number, the stick's path, dates.
 OF_THIS_RUN = ("265", "273", "275", "280", "281", "283", "289", "291")
@@ -260,7 +327,22 @@ def verdict(got: dict, made_here: bool) -> list[str]:
     if any(not f or f[0][:2] != ["Stems", 5] for f in folders):
         bad.append("no Stems row on top")
     if got.get("drive unchanged") is False:
-        bad.append("the write-protected drive was changed")
+        bad.append("the drive was changed")
+    if "full" in got and got["full"].get("own library"):
+        if got["full"].get("shown") != ["", ""] or not got["full"].get("on the drive"):
+            bad.append(f"a full drive with its library is not used as ever: {got['full']}")
+        # Engine cannot write a byte there: a new cue is not kept, and a song never loaded before comes without its cues. As ever, too.
+        print("not kept on it:", json.dumps({"own cue": got.get("own cue"), "songs without their cues": [x.get("file") for x in loads if not any(at for _, at, _ in x["deck"]["cues"])]}))
+        return bad
+    elif "full" in got:
+        full = got["full"]
+        if full.get("shown") != ["Full: library on this unit"] * 2:
+            bad.append(f"the Source page says {full.get('shown')}")
+        if full.get("on the drive"):
+            bad.append("a library was made on the full drive")
+        if not full.get("moved") or full.get("cue") != got["own cue"]["set"] or full.get("shown with room") != "" or \
+                len({Path(f).parent for f in full.get("files changed", [])}) != 1 or not {Path(f).suffix for f in full["files changed"]} <= {".DAT", ".EXT", ".2EX"}:
+            bad.append(f"the library did not move onto the drive as it was: {full}")
     if "own cue" in got and not (got["own cue"]["set"] and got["own cue"].get("again") == got["own cue"]["set"]):
         bad.append(f"the DJ's own hot cue is gone after the drive was put back: {got['own cue']}")
     for load in loads:
@@ -301,6 +383,8 @@ def main() -> int:
     ap.add_argument("--tracks", type=int, default=3000, help="tracks of the big stick")
     ap.add_argument("--read-only", nargs="?", const="once", choices=("once", "never", "setting"),
                     help="the drive is write-protected: since it was in the deck once (the default), before it ever was, or by \"Always read-only\" in EngineX")
+    ap.add_argument("--full", type=int, metavar="KB", help="the drive has that much free and no library yet; then room is made and it goes in once more")
+    ap.add_argument("--own-library", action="store_true", help="with --full: the drive was in with room before, so it has its library, and is used as ever (what Engine cannot keep on it is only told)")
     ap.add_argument("--fs", default="vfat", choices=("vfat", "exfat"))
     ap.add_argument("--compare", type=Path, help="browse.json of another run: both have to say the same (each in a new SHADOW_TWIN_WORK: one that has seen the stick imports it another way)")
     ap.add_argument("--shots", action="store_true", help="screenshots into out/shots")
@@ -316,6 +400,10 @@ def main() -> int:
     b = Browse(args)
     b.build = twin.prepare_build_source(local=True)
     twin.ensure_base_artifacts(*b.build, build_suite=not args.reuse, build_packs=not args.reuse, build_hook=not args.reuse)
+    if args.full is not None:
+        # Another sandbox that starts while the drive is in "the computer" takes that mount along and keeps the drive's last writes in memory.
+        os.unshare(os.CLONE_NEWNS)
+        subprocess.run(["mount", "--make-rprivate", "/"], check=True)
     twin.setup_network()
     twin.write_instance_configs(SIDE, "auto", *b.build)
     twin.start_namespace_holder(SIDE, b.build[0])
@@ -331,15 +419,25 @@ def main() -> int:
             write_big(content, args.tracks)
         size = sum(f.stat().st_size + 8192 for f in content.rglob("*") if f.is_file()) >> 20
         image = make_image(b, volume, content, max(size * 5 // 4, 64) + 64, args.fs)
-        how = "setting" if args.read_only == "setting" else "locked"
+        how = "writable" if args.full is not None else "setting" if args.read_only == "setting" else "locked"
+        hooked = args.read_only or args.full is not None
         if args.read_only == "once":
             b.insert(volume, image, "writable")
             b.eject_drive(volume)
-        untouched = drive_sum(image)
-        if not args.read_only:
+        if args.full is not None:
+            if args.own_library:  # used with room before: Engine has its own files beside the library
+                b.insert(volume, image, how)
+                b.start([volume])
+                b.select(volume, 1)
+                b.stop()
+                b.eject_drive(volume)
+            fill_up(image, args.full)
+        unchanged = files_of if args.full is not None else drive_sum
+        untouched = unchanged(image)
+        if not hooked:
             b.mount(volume, image)
         t0 = time.monotonic()
-        said = b.insert(volume, image, how) if args.read_only else b.bridge(volume)
+        said = b.insert(volume, image, how) if hooked else b.bridge(volume)
         note(got, "bridge", {"seconds": round(time.monotonic() - t0, 1), "said": said.strip().splitlines()[-1:]})
         b.start([volume])
         t0 = time.monotonic()
@@ -350,6 +448,8 @@ def main() -> int:
         time.sleep(3)
         note(got, "rows", b.list_rows()["rows"])
         note(got, "tree", b.tree())
+        if args.full is not None:
+            got["full"] = {"own library": args.own_library, "shown": [b.source_line(volume, args.shots and "source-full")]}
         if args.shots:
             for style in ("rgb", "denon", args.style):
                 b.set_style(style)
@@ -400,7 +500,7 @@ def main() -> int:
             print("load", json.dumps(loads[-1], ensure_ascii=False)[:700], flush=True)
             if args.shots and at < 3:
                 b.shot(f"deck-{at}")
-        if args.read_only and loads and "error" not in loads[-1]:
+        if hooked and loads and "error" not in loads[-1]:
             # The DJ sets hot cue E on the last track: it has to be there when the drive comes back.
             twin.ev(SIDE, 'root.rtTr("/Engine/Deck1/Track/QuickCue5SetPosition").value = 220500; "cue"')
             time.sleep(1.5)
@@ -410,14 +510,16 @@ def main() -> int:
         note(got, "hook", sorted({ln.split("engine-ui-hook: ", 1)[1][:100] for ln in b.engine_log().splitlines() if "engine-ui-hook: " in ln and "rekordbox" in ln and ln.rstrip().endswith(("enabled", "installed"))}))
         # Pulled and put back, with Engine started again (the sandbox has no udev, so Engine sees a stick only at its start).
         b.stop()
-        if args.read_only:
+        if hooked:
             b.eject_drive(volume)
-            note(got, "drive unchanged", drive_sum(image) == untouched)
+            note(got, "drive unchanged", unchanged(image) == untouched)
+            if args.full is not None:
+                got["full"]["on the drive"] = on_computer(image, lambda mnt: (mnt / "Engine Library").exists())
         else:
             wait_for(lambda: not b.in_ns("umount", str(twin.WORK / SIDE / "root/media" / volume), check=False).returncode, timeout=10, interval=0.5, label="the stick let go")
             b.mount(volume, image)
         t0 = time.monotonic()
-        b.insert(volume, image, how) if args.read_only else b.bridge(volume)
+        b.insert(volume, image, how) if hooked else b.bridge(volume)
         note(got, "bridge again", round(time.monotonic() - t0, 1))
         b.start([volume])
         b.select(volume, 1)
@@ -426,18 +528,32 @@ def main() -> int:
         # A stick with both libraries has its three folders by now, each with Engine's own Stems list first.
         note(got, "tree again", b.tree())
         if "own cue" in got:
-            rows = b.list_rows(0, args.tracks)
-            at = next(i for i, row in enumerate(rows["rows"]) if row.get(FILE) == got["own cue"]["file"])
-            twin.ev(SIDE, f'root.rtTr("/Client/Librarian/{rows["who"]}/CurrentIndex").unnormalized = {at}; "row"')
-            time.sleep(0.3)
-            twin.ev(SIDE, 'root.rtPress("/Client/Librarian/LoadToDeck1"); "load"')
-            wait_for(lambda: (s := deck_info(SIDE, 1))["loaded"] and s["analyzed"], timeout=20, interval=0.1, label="the track with the DJ's cue")
-            time.sleep(1.0)
-            note(got, "own cue", {**got["own cue"], "again": b.deck_state()["cues"][4][1]})
+            note(got, "own cue", {**got["own cue"], "again": b.cue_again(got["own cue"]["file"], args.tracks)})
+        if args.full is not None:
+            got["full"]["shown"].append(b.source_line(volume))
         note(got, "folder row", "a rekordbox folder shows Engine's Stems row" in b.engine_log())
         if args.shots:
             b.shot_list("list-again")
         b.stop()
+        if args.full is not None and not args.own_library:
+            full = got["full"]
+            b.eject_drive(volume)
+            on_computer(image, lambda mnt: (mnt / "filler.bin").unlink())
+            b.insert(volume, image, how)
+            b.start([volume])
+            b.select(volume, 1)
+            time.sleep(2)
+            full["shown with room"] = b.source_line(volume, args.shots and "source-room")
+            b.select(volume, 1)
+            full["cue"] = b.cue_again(got["own cue"]["file"], args.tracks) if "own cue" in got else None
+            note(got, "deck with room", b.deck_state())
+            b.stop()
+            b.eject_drive(volume)
+            full["moved"] = on_computer(image, lambda mnt: (mnt / "Engine Library/Database2/m.db").is_file())
+            # With room the Eject has written the DJ's cue into rekordbox's files of that one song.
+            now = files_of(image)
+            full["files changed"] = sorted(f for f in now.keys() | untouched.keys() if now.get(f) != untouched.get(f))
+            note(got, "full", full)
     finally:
         (out / "browse.json").write_text(json.dumps(got, indent=1, ensure_ascii=False))
         for name in ("engine.log", "stream-sync.log"):

@@ -341,7 +341,10 @@ func (s *Server) shadowSourceWorker() {
 			job.size.Store(st.Size())
 		}
 		var envelope *analyzer.ShadowEnvelope
-		err := ticker.Tick()
+		err := s.along.hold(context.Background(), path) // a song that still comes in is read when it is whole
+		if err == nil {
+			err = ticker.Tick()
+		}
 		if err == nil {
 			// PCM full scale for every band. Stretched to trackData's own band peaks
 			// (0.63/0.36/0.19 on a real track) the three bands stacked past the lane

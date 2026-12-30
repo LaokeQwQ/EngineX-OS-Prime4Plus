@@ -7,10 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"hash/maphash"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 type tokKind uint8
@@ -40,7 +41,7 @@ var puncts = func() (by [5][]string) {
 var openWords = map[string]bool{"return": true, "typeof": true, "case": true, "in": true, "of": true, "delete": true, "void": true,
 	"instanceof": true, "new": true, "else": true, "do": true, "throw": true, "await": true, "yield": true}
 
-var escape = regexp.MustCompile(`^\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})`)
+var escape = lazyre.New(`^\\u(?:[0-9a-fA-F]{4}|\{[0-9a-fA-F]+\})`)
 
 // escaped: how long the sign \uXXXX is that a name may be written with; 0 when there is none.
 func escaped(src string) int {

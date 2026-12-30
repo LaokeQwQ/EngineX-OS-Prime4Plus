@@ -19,7 +19,8 @@ engine-guardian --status --mount-root /media
 ```
 
 `--normalize-reserve`, the way Engine's start takes for the internal library, also
-writes that library's queued edits, after a check of it.
+writes that library's queued edits, after a check of it, and the analysis that its
+history lacks.
 
 Commands emit a JSON array and return nonzero for a failed library.
 `--status` always opens databases read-only and does not repair anything.
@@ -44,9 +45,28 @@ track paths, in portions that each shorten the queue: `queued-edits: applied=167
 left=3325 (11.8s) the mount's time ended, goes on at the next mount` (#505). The
 track paths may stop `at its own limit`; the steps behind them run all the same,
 and only a library of 4,096 songs or more puts them off, once. The JSON
-report is unchanged. On a deck the mount hook runs the heal as a child of
-`edisksd`, before the volume becomes visible, so the line is in that unit's
-journal: `journalctl -u edisksd -g "engine-guardian: heal"` (the journal is
+report is unchanged.
+
+A mount does not look twice at what was in order. `Engine Library/Database2/.enginex-checked`
+keeps, for this library alone (its uuid stands in the file), which songs' values and
+which covers were found in order; a song or a cover that has changed since is another
+entry and is looked at (`known=5700`). One in 64 known covers is looked at all the same,
+others each time. The songs get 3 s of a mount and the covers 2 s; the rest goes on at
+the next one (`its share of the time ended`), beginning where this one ended, also when
+the mount's time ran out. Without the file, or with a damaged one, everything is looked at.
+
+The check of the whole library reads every page of it. Two notes keep a very large
+library from paying for that at every insertion: `Database2/.enginex-check-tried` (a
+check that came to its end but took 5 s or more is left out at the next three mounts, one
+whose time ended at the next seven, and at one mount at most when there is a verified
+snapshot) and `.enginex-backup/db/copy.tried` (the same for a snapshot that was cut off).
+Such a mount says `left out: ...`. Queued Web Console edits never wait for good: they get
+all the time of a mount but what writing them takes, and into a library whose check no
+mount comes to the end of they go without it, with SQLite's `cell_size_check` on, so that
+a damaged page ends the write and nothing of it is kept.
+
+On a deck the mount hook runs the heal as a child of `edisksd`, before the volume
+becomes visible, so the line is in that unit's journal: `journalctl -u edisksd -g "engine-guardian: heal"` (the journal is
 kept in memory and starts empty after a reboot). No line means no heal ran:
 the hook runs `rb-bridge` in its place on a volume with a rekordbox export,
 skips a library it has marked as too large to heal inside the mount budget
@@ -127,6 +147,12 @@ runs `--watch`, so the flag stays accepted.
   and the size and time of the song's file with what they were when the picture was
   made: when either differs, the song is looked at again. A picture that cannot be
   moved stays in the list for three mounts.
+- Engine copies a song's row into the history thirty seconds after the song has
+  begun and never again. A song whose analysis came later (it still came in, or
+  is long and new) gets BPM, key, beat grid and waveform there from the library's
+  row: on a drive at its next mount, in the unit's own memory when Engine starts
+  (`--normalize-reserve`; streamed songs are found in `stm.db` by their address).
+  Cues, loops and everything else in the row stay as they were when it was played.
 - History supports listId/historylistId references and recognized session date
   columns, with descending ID as a fallback/tiebreaker. An explicit full heal
   retains the newest 50 visible sessions by default (sessions deleted on the

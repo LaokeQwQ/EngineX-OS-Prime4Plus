@@ -316,6 +316,24 @@ func TestLogDownloadKeepsWhatWasLateAtEachGap_506(t *testing.T) {
 	}
 }
 
+// #506: so do the moments in which the screen stood still, and what became of Key Lock on a record: a DJ notes the time and sends the log of the evening.
+func TestLogDownloadKeepsScreenAndKeyLock_506(t *testing.T) {
+	setBootID(t, "boot-now")
+	const now = 1797600000
+	var lines []journalLine
+	for i := range 30 {
+		lines = append(lines, journalLine{sec: int64(now - 120*i), unit: "engine.service", message: fmt.Sprintf("engine-ui-hook: the screen stood still for %d ms: a picture was asked for after 16 ms; drawing: 3 ms of work, 240 ms ready for a core; main thread: 0 ms of work, 3 ms ready, in call 336; busy then: OfflineAnalyzer/1", 200+i)},
+			journalLine{sec: int64(now - 120*i - 60), unit: "engine.service", message: fmt.Sprintf("engine-ui-hook: DVS: Key Lock: deck 3 let go of it for a hand %d, for a click 1, without its record 0; kept it over a click 4, over a scratch of Engine's 0", i)})
+	}
+	fakeDeckJournal(t, lines, nil)
+	s := New(Config{AccessToken: "console-code", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	events := section(downloadLogText(t, s), "Events this boot")
+	if a, b := strings.Count(events, "the screen stood still for "), strings.Count(events, "DVS: Key Lock: deck 3"); a != 30 || b != 30 {
+		t.Errorf("%d and %d of 30 in the events", a, b)
+	}
+}
+
 // #451: the journal is in RAM on these decks, so the hour before a reboot was gone. The
 // copy saved during the boot (and when stream-sync stops) is in the next boot's download,
 // and it holds no credential.

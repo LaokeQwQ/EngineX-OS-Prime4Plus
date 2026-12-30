@@ -16,6 +16,7 @@
 
 #include "dvs_cores.h"
 #include "dvs_decoder.h"
+#include "dvs_why.h"
 #include "../ui-mod/dvs_rt.h"
 #include "../ui-mod/dvs_missing.h"
 #include "../ui-mod/flush_zero.h"
@@ -114,6 +115,7 @@ struct dvs_capture_tel {
     uint8_t drive, heard; /* bit per deck: the hook moves it itself; its record turned a moment ago */
     uint8_t phono;        /* and its record is on a microphone input */
     uint8_t rests;        /* and when it was silent last, it had run down to a stop */
+    uint8_t why[4];       /* DVS_WHY_*: something arrives on the deck's input, and no place is read from it */
     uint32_t dropped;
     uint32_t dup_frames;
 };
@@ -170,6 +172,8 @@ static void publish_status(const char *status_path,
         double pos = (active && isfinite(st->position_ms)) ? st->position_ms : -1.0;
         double db = (active && isfinite(st->signal_dbfs)) ? st->signal_dbfs : -120.0;
         double nms = (active && isfinite(st->needle_ms)) ? st->needle_ms : -1.0;
+        static const char *const whys[DVS_WHY_KINDS] = {[DVS_WHY_LEFT] = "left", [DVS_WHY_RIGHT] = "right", [DVS_WHY_RECORD] = "record", [DVS_WHY_SOUND] = "sound"};
+        const char *why = active && tel && tel->why[d] < DVS_WHY_KINDS ? whys[tel->why[d]] : NULL;
         int pair = tel ? tel->pair[d] : 0;
         unsigned peak = pair_peaks && pair >= 1 && pair <= 4 ? pair_peaks[pair - 1] : 0u;
         /* Set once the hook has moved this deck on the audio thread; until then the UI sends jog ticks. */
@@ -178,7 +182,7 @@ static void publish_status(const char *status_path,
         int took = active && tel && (tel->drive & (16u << d)) != 0u;
         fprintf(fp,
                 "%s{\"deck\":%d,\"mode\":\"%s\",\"active\":%s,\"signal\":%s,"
-                "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,%s%s%s%s\"profile\":\"%s\","
+                "\"locked\":%s,\"stopped\":%s,\"swapped\":%s,%s%s%s%s%s%s%s\"profile\":\"%s\","
                 "\"pair\":%d,\"pairPeak\":%u,\"drive\":%s,\"heard\":%s,\"carrierHz\":%d,\"speed\":%.5f,\"pitch\":%.5f,\"positionMs\":%.2f,\"signalDb\":%.1f,"
                 "\"needleSeq\":%u,\"needleMs\":%.2f,\"needleSkipMs\":%.2f,\"leadMs\":%.0f}",
                 d ? "," : "",
@@ -193,6 +197,7 @@ static void publish_status(const char *status_path,
                 (active && st->turned) ? "\"turned\":true," : "",
                 (active && tel && (tel->rests & (1u << d))) ? "\"rests\":true," : "",
                 took ? "\"took\":true," : "",
+                why ? "\"why\":\"" : "", why ? why : "", why ? "\"," : "",
                 prof,
                 pair, peak,
                 drive ? "true" : "false",
@@ -315,6 +320,9 @@ struct dvsd_ctx {
     uint64_t tell_from;              /* tell_record(): the journal lines up to now are paid from here */
     uint8_t cables[4], cables_told[4]; /* tell_cables() */
     unsigned cables_ms[4], cables_lines;
+    struct dvs_why why[4];           /* tell_why() */
+    uint8_t why_told[4];
+    uint64_t why_from;
     uint32_t next_at;                /* dvs_ipc_hdr.at of the block that should come next */
     int at_known;
     int any_luts_used;
@@ -333,6 +341,8 @@ static void ctx_reset_all(struct dvsd_ctx *ctx, const char *status_path, int fre
         ctx->states[d].position_ms = -1.0;
         ctx->states[d].signal_dbfs = -120.0;
         ctx->states[d].needle_ms = -1.0;
+        memset(&ctx->why[d], 0, sizeof ctx->why[d]);
+        ctx->tel.why[d] = ctx->why_told[d] = DVS_WHY_NOTHING;
     }
     if (free_luts && ctx->any_luts_used) {
         dvs_decoder_free_all_luts();
@@ -381,6 +391,22 @@ static void tell_cables(struct dvsd_ctx *ctx, int d, unsigned ms) {
     ctx->cables_told[d] = now;
 }
 
+/* A deck stands beside a record that turns: what is on its input, for whoever helps the DJ with nothing but a log (#506). At most 20 lines, and one more a minute. */
+static void tell_why(struct dvsd_ctx *ctx, int d) {
+    static const char *const says[DVS_WHY_KINDS] = {
+        [DVS_WHY_LEFT] = "only the left side of its record arrives", [DVS_WHY_RIGHT] = "only the right side of its record arrives",
+        [DVS_WHY_RECORD] = "a control record that is not recognised", [DVS_WHY_SOUND] = "sound on its input, and no control record in it"};
+    const uint8_t now = ctx->why[d].word;
+    if (now == ctx->why_told[d] || (now == DVS_WHY_NOTHING && !ctx->states[d].locked)) return; /* silence is no answer, and a word that comes back is no news */
+    ctx->why_told[d] = now;
+    const uint64_t t = mono_ms();
+    if (ctx->why_from == 0u || t - ctx->why_from > 20u * 60000u) ctx->why_from = t - 20u * 60000u;
+    if (t - ctx->why_from < 60000u) return;
+    ctx->why_from += 60000u;
+    if (now == DVS_WHY_NOTHING) fprintf(stderr, "enginex-dvsd: Deck %d: its record is read now\n", d + 1);
+    else fprintf(stderr, "enginex-dvsd: Deck %d: %s: left %.0f dB, right %.0f dB (set to %s)\n", d + 1, says[now], (double)ctx->why[d].db[0], (double)ctx->why[d].db[1], mode_name_u8(ctx->cur_mode[d]));
+}
+
 /* Tells the hook which record each deck reads, when that changed. */
 static void ctx_answer(struct dvsd_ctx *ctx) {
     struct dvs_ipc_reply r;
@@ -389,7 +415,10 @@ static void ctx_answer(struct dvsd_ctx *ctx) {
     for (int d = 0; d < 4; d++) {
         r.carrier[d] = ctx->dec[d] && ctx->cur_mode[d] ? ctx->states[d].carrier_hz : 0;
         r.pair[d] = ctx->tel.pair[d];
-        if (ctx->dec[d] && ctx->cur_mode[d] && ctx->states[d].curve) r.curve |= (uint8_t)(1u << d);
+        if (ctx->dec[d] && ctx->cur_mode[d] && ctx->states[d].curve) {
+            r.curve |= (uint8_t)(1u << d);
+            r.dull |= (uint16_t)(ctx->states[d].dull << 4 * d);
+        }
     }
     if (ctx->fd < 0 || memcmp(&r, &ctx->said, sizeof r) == 0) return;
     /* 28 bytes into an empty local socket: all of it, or the hook is gone and the next read says so. */
@@ -419,12 +448,15 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
     tel.rests = hdr->rests;
     tel.dropped = hdr->dropped;
     tel.dup_frames = hdr->dup_frames;
+    memcpy(tel.why, ctx->tel.why, sizeof tel.why);
     /* Another input is another record: decode it from scratch. */
     for (int d = 0; d < 4; d++)
         if (tel.pair[d] != ctx->tel.pair[d]) {
             if (ctx->dec[d]) dvs_decoder_reset(ctx->dec[d]);
             ctx->states[d].locked = false;
             ctx->states[d].carrier_hz = 0; /* also when this packet brings no audio: the old record is not on the new input */
+            memset(&ctx->why[d], 0, sizeof ctx->why[d]);
+            tel.why[d] = ctx->why_told[d] = DVS_WHY_NOTHING;
             urgent = 1;
         }
     ctx->tel = tel;
@@ -458,6 +490,8 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
             ctx->states[d].position_ms = -1.0;
             ctx->states[d].signal_dbfs = -120.0;
             ctx->states[d].needle_ms = -1.0;
+            memset(&ctx->why[d], 0, sizeof ctx->why[d]);
+            ctx->tel.why[d] = ctx->why_told[d] = DVS_WHY_NOTHING;
             continue;
         }
 
@@ -501,6 +535,11 @@ static void ctx_handle_packet(struct dvsd_ctx *ctx,
             }
             tell_record(ctx, d, prev_carrier, prev_seq);
             tell_cables(ctx, d, rate ? hdr->frames * 1000u / rate : 0u);
+            if (dvs_why_hear(&ctx->why[d], pcm + (size_t)d * hdr->frames * 2u, hdr->frames, rate, ctx->states[d].locked, ctx->states[d].carrier_hz != 0)) {
+                ctx->tel.why[d] = ctx->why[d].word;
+                urgent = 1;
+            }
+            tell_why(ctx, d);
         }
     }
 

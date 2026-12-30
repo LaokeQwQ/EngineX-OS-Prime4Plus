@@ -81,9 +81,11 @@ struct ls_deck_rt_state {
     size_t bytes;
     uint64_t generation, seq;
     int64_t next_frame;
-    unsigned mode; /* 0 = original mix; otherwise slot index + 1 */
-    unsigned remaining, fade_len, from_mix;
+    unsigned mode; /* 0 = no piece is read; otherwise slot index + 1 */
+    unsigned remaining, fade_len; /* the fade from the last sample that was played, over a jump or a joint that breaks */
+    float gain[4], wet, apart[2]; /* each part's level now, how far Engine's mix is replaced and by what it differs (as ls_single has them) */
     float edge[2], source[2];
+    float steps[2]; /* the largest step from one sample to the next at the end of the last block */
     float (*scratch)[2]; /* LS_MAX_BLOCK of them; do not commit before validation */
 };
 
@@ -119,6 +121,7 @@ static inline int ls_rt_bind(struct ls_deck_rt_state *rt,
     rt->bytes = bytes;
     rt->generation = rt->bound ? LS_LOAD(shm->header.generation) : 0;
     rt->mode = rt->remaining = 0;
+    rt->wet = 0.f;
     rt->next_frame = -1;
     return rt->bound != NULL;
 }
@@ -176,12 +179,20 @@ static inline float ls_s16(uint32_t word)
     return (float)(int16_t)word * (1.f / 32768.f);
 }
 
-/* Read each stereo pair once. Mono uses tight (possibly odd) plane lengths.
- * The checked span and immutable capacity bound all reads even if evicted. */
-static inline void ls_stage(const struct ls_span *p, unsigned channels,
-                            unsigned offset, unsigned n, const float gains[4],
-                            const float *l, const float *r, float (*dst)[2])
+/* One level towards what is asked for, by `step` at most. */
+static inline float ls_by(float v, float to, float step)
 {
+    return v < to - step ? v + step : v > to + step ? v - step : to;
+}
+
+/* Read each stereo pair once. Mono uses tight (possibly odd) plane lengths.
+ * The checked span and immutable capacity bound all reads even if evicted.
+ * Each part's level moves towards `to` by `step` a frame; returns how many frames, from the first on, ended with one still on its way. */
+static inline unsigned ls_stage(const struct ls_span *p, unsigned channels, unsigned offset, unsigned n, float gain[4], const float to[4],
+                                const float step[4], const float *l, const float *r, float (*dst)[2])
+{
+    unsigned moved = 0;
+    int moving = gain[0] != to[0] || gain[1] != to[1] || gain[2] != to[2] || gain[3] != to[3];
     for (unsigned i = 0; i < n; i++) {
         float v[4][2];
         for (unsigned k = 0; k < p->planes; k++) {
@@ -194,30 +205,48 @@ static inline void ls_stage(const struct ls_span *p, unsigned channels,
             v[3][0] = l[i] - (v[0][0] + v[1][0] + v[2][0]);
             v[3][1] = r[i] - (v[0][1] + v[1][1] + v[2][1]);
         }
+        if (moving) {
+            moving = 0;
+            for (unsigned k = 0; k < 4; k++) {
+                gain[k] = ls_by(gain[k], to[k], step[k]);
+                moving |= gain[k] != to[k];
+            }
+            moved += (unsigned)moving;
+        }
         for (unsigned c = 0; c < 2; c++)
-            dst[i][c] = gains[0] * v[0][c] + gains[1] * v[1][c] +
-                        gains[2] * v[2][c] + gains[3] * v[3][c];
+            dst[i][c] = gain[0] * v[0][c] + gain[1] * v[1][c] +
+                        gain[2] * v[2][c] + gain[3] * v[3][c];
     }
+    return moved;
 }
 
-static inline void ls_transition(struct ls_deck_rt_state *rt,
-                                const struct ls_span *p, int seek)
+/* The largest step between neighbours in n samples, `stride` floats apart. */
+enum { LS_NEAR = 16 };
+static inline float ls_largest_step(const float *x, unsigned stride, unsigned n)
 {
-    unsigned mode = p ? p->mode : 0;
-    if (rt->mode == mode && (!mode || (!seek && rt->seq == p->seq)))
-        return;
-    unsigned n = rt->fade_frames ? rt->fade_frames : 128;
-    int dry = !rt->mode && !rt->remaining;
-    rt->fade_len = rt->remaining = n < 256 ? n : 256;
-    /* Fade in from the actual mix. For a seek, slot switch or fade out,
-     * keep only the last emitted edge, never old separated sample buffers. */
-    rt->from_mix = dry && (!seek || rt->next_frame < 0);
-    if (!rt->from_mix) {
-        rt->source[0] = rt->edge[0];
-        rt->source[1] = rt->edge[1];
+    float most = 0.f;
+    for (unsigned i = 1; i < n; i++) {
+        const float d = __builtin_fabsf(x[i * stride] - x[(i - 1) * stride]);
+        if (d > most)
+            most = d;
     }
-    rt->mode = mode;
-    rt->seq = p ? p->seq : 0;
+    return most;
+}
+
+/* Does what comes now (n samples of each side, `stride` floats apart) go on from the last sample that was played? The step into it is no larger than
+ * twice the steps around it. The pieces of a song are cut out of one sound, so the next one does; a fade there held one sample for 128 frames: a thump
+ * every four seconds, plain to hear beside a muted bass. */
+static inline int ls_goes_on(const struct ls_deck_rt_state *rt, const float before[2], const float *l, const float *r, unsigned stride, unsigned n)
+{
+    if (n > LS_NEAR)
+        n = LS_NEAR;
+    const float *const side[2] = {l, r};
+    for (unsigned c = 0; c < 2; c++) {
+        const float after = ls_largest_step(side[c], stride, n);
+        if (!(__builtin_fabsf(side[c][0] - rt->edge[c]) <= 2.f * (before[c] > after ? before[c] : after)))
+            return 0;
+    }
+    return 1;
 }
 
 /* Like dsp_smooth.h, do not allow finite-math assumptions to erase guards. */
@@ -227,18 +256,27 @@ static inline int ls_finite(float x)
     return (u.bits & UINT32_C(0x7f800000)) != UINT32_C(0x7f800000);
 }
 
-static inline float ls_sample(float input, float target, float source, float t)
+/* Engine's sample with the part sum `y` in its place as far as `wet` says. */
+static inline float ls_mixed(float input, float y, float wet)
 {
-    if (!ls_finite(input))
-        return 0;
-    float y = t == 1.f ? target : (1.f - t) * source + t * target;
-    return ls_finite(y) ? y : 0;
+    return wet == 1.f ? y : wet == 0.f ? input : (1.f - wet) * input + wet * y;
 }
 
-/* 1: validated separated block, 0: original mix (possibly fading back).
+/* Fade from the last sample that was played to what comes now. */
+static inline void ls_from_edge(struct ls_deck_rt_state *rt)
+{
+    const unsigned n = rt->fade_frames ? rt->fade_frames : 128;
+    rt->fade_len = rt->remaining = n < 256 ? n : 256;
+    rt->source[0] = rt->edge[0];
+    rt->source[1] = rt->edge[1];
+}
+
+/* 1: validated separated block, 0: original mix (possibly taking over again).
  * in-place L/R supported. Call with stable audio-thread-local gain snapshot.
- * Hard off/unbound or changed generation invalidates all old audio at once;
- * ordinary coverage loss, slot changes, seeks and unity use bounded fades. */
+ * Hard off/unbound or changed generation invalidates all old audio at once.
+ * A pad moves its part by 1/fade_frames a sample. From the mix the parts are faded in; back to the mix the levels go to 1 first and the mix then takes
+ * over, as packed parts do not add up to it exactly. Where a piece is missing the mix goes on, and what the parts differed by is held and faded away.
+ * Only a jump, and a joint where the sound really breaks, fade from the last sample that was played. */
 static inline int ls_mix_block(const struct ls_shm_region *shm,
                                struct ls_deck_rt_state *rt,
                                int64_t start_frame, uint32_t frames,
@@ -268,43 +306,102 @@ static inline int ls_mix_block(const struct ls_shm_region *shm,
         if (__builtin_fabsf(g - 1.f) >= 1e-6f)
             unity = 0;
     }
+    const unsigned len = !rt->fade_frames ? 128 : rt->fade_frames < 256 ? rt->fade_frames : 256;
+    const float was = rt->wet;
+    const int jump = rt->next_frame >= 0 && start_frame != rt->next_frame;
     struct ls_span p[2];
     p[0].slot = p[1].slot = NULL;
-    unsigned cut = frames;
+    unsigned cut = frames, moved = 0;
     int64_t end = start_frame + frames;
-    int wet = !unity && ls_find(shm, stride, gen, start_frame, end, p, &cut);
-    if (wet) {
-        ls_stage(&p[0], shm->header.channels, (unsigned)(start_frame - p[0].start),
-                 cut, stem_gains, in_l, in_r, rt->scratch);
+    int there = (!unity || was > 0.f) && ls_find(shm, stride, gen, start_frame, end, p, &cut);
+    float before_stage[4], step[4];
+    if (there) {
+        for (unsigned k = 0; k < 4; k++) {
+            if (was == 0.f) /* so far the mix, with every part in it: the fade from it is enough */
+                rt->gain[k] = stem_gains[k];
+            before_stage[k] = rt->gain[k];
+            const float far = __builtin_fabsf(stem_gains[k] - rt->gain[k]); /* a boost of more than 1 takes `len` samples, too */
+            step[k] = (far > 1.f ? far : 1.f) / (float)len;
+        }
+        moved = ls_stage(&p[0], shm->header.channels, (unsigned)(start_frame - p[0].start),
+                         cut, rt->gain, stem_gains, step, in_l, in_r, rt->scratch);
         if (cut < frames)
-            ls_stage(&p[1], shm->header.channels, 0, frames - cut, stem_gains,
-                     in_l + cut, in_r + cut, rt->scratch + cut);
+            moved += ls_stage(&p[1], shm->header.channels, 0, frames - cut, rt->gain, stem_gains, step,
+                              in_l + cut, in_r + cut, rt->scratch + cut);
         if (LS_LOAD(p[0].slot->seq) != p[0].seq ||
-            (cut < frames && LS_LOAD(p[1].slot->seq) != p[1].seq))
-            goto bypass;
+            (cut < frames && LS_LOAD(p[1].slot->seq) != p[1].seq)) {
+            there = 0; /* replaced while it was read: as if it were not there */
+            for (unsigned k = 0; k < 4; k++)
+                rt->gain[k] = before_stage[k];
+        }
     }
     if (LS_LOAD(shm->header.active) != 1 || LS_LOAD(shm->header.generation) != gen)
         goto bypass;
+    if (!there)
+        cut = frames;
 
-    ls_transition(rt, wet ? p : NULL, start_frame != rt->next_frame);
-    for (unsigned i = 0; i < frames; i++) {
-        if (i == cut)
-            ls_transition(rt, p + 1, 0);
-        float t = 1.f;
-        if (rt->remaining)
-            t -= (float)--rt->remaining / rt->fade_len;
-        float l = in_l[i], r = in_r[i];
-        float sl = rt->from_mix ? l : rt->source[0];
-        float sr = rt->from_mix ? r : rt->source[1];
-        out_l[i] = rt->edge[0] = ls_sample(l, wet ? rt->scratch[i][0] : l, sl, t);
-        out_r[i] = rt->edge[1] = ls_sample(r, wet ? rt->scratch[i][1] : r, sr, t);
+    if (jump && (was > 0.f || there)) { /* another place of the song: from the sample that was played to what is there */
+        ls_from_edge(rt);
+        rt->wet = there ? 1.f : 0.f;
     }
+    for (unsigned i = 0; i < frames; i++) {
+        if (i == 0 || i == cut) {
+            const struct ls_span *now = there ? &p[i ? 1 : 0] : NULL;
+            const unsigned mode = now ? now->mode : 0;
+            /* A new piece in the place of one that was being heard. The pieces of a song are cut out of one sound, so it goes on. */
+            if (now && !jump && rt->next_frame >= 0 && (rt->wet > 0.f || rt->remaining) && (rt->mode != mode || rt->seq != now->seq)) {
+                float first[LS_NEAR][2], w = rt->wet, before[2];
+                unsigned n = (i ? frames : cut) - i;
+                if (n > LS_NEAR)
+                    n = LS_NEAR;
+                for (unsigned j = 0; j < n; j++) {
+                    w = ls_by(w, unity && i + j >= moved ? 0.f : 1.f, 1.f / (float)len);
+                    first[j][0] = ls_mixed(in_l[i + j], rt->scratch[i + j][0], w);
+                    first[j][1] = ls_mixed(in_r[i + j], rt->scratch[i + j][1], w);
+                }
+                const unsigned had = i < LS_NEAR ? i : LS_NEAR;
+                before[0] = ls_largest_step(out_l + i - had, 1, had);
+                before[1] = ls_largest_step(out_r + i - had, 1, had);
+                if (had < LS_NEAR)
+                    for (unsigned c = 0; c < 2; c++)
+                        if (rt->steps[c] > before[c])
+                            before[c] = rt->steps[c];
+                if (!ls_goes_on(rt, before, &first[0][0], &first[0][1], 2, n)) {
+                    ls_from_edge(rt);
+                    rt->wet = 1.f;
+                }
+            }
+            rt->mode = mode;
+            rt->seq = now ? now->seq : 0;
+        }
+        const float l = in_l[i], r = in_r[i];
+        float y[2] = {l + rt->apart[0], r + rt->apart[1]};
+        if (there) {
+            y[0] = rt->scratch[i][0];
+            y[1] = rt->scratch[i][1];
+            rt->apart[0] = ls_finite(y[0] - l) ? y[0] - l : 0.f;
+            rt->apart[1] = ls_finite(y[1] - r) ? y[1] - r : 0.f;
+        }
+        rt->wet = ls_by(rt->wet, there && !(unity && i >= moved) ? 1.f : 0.f, 1.f / (float)len);
+        float v[2] = {ls_mixed(l, y[0], rt->wet), ls_mixed(r, y[1], rt->wet)};
+        if (rt->remaining) {
+            const float t = 1.f - (float)--rt->remaining / rt->fade_len;
+            for (unsigned c = 0; c < 2; c++)
+                v[c] = ls_mixed(rt->source[c], v[c], t);
+        }
+        out_l[i] = rt->edge[0] = ls_finite(l) && ls_finite(v[0]) ? v[0] : 0.f;
+        out_r[i] = rt->edge[1] = ls_finite(r) && ls_finite(v[1]) ? v[1] : 0.f;
+    }
+    const unsigned n = frames < LS_NEAR ? frames : LS_NEAR;
+    rt->steps[0] = ls_largest_step(out_l + frames - n, 1, n);
+    rt->steps[1] = ls_largest_step(out_r + frames - n, 1, n);
     rt->next_frame = end;
-    return wet;
+    return there && !unity;
 
 bypass:
     if (rt) {
         rt->mode = rt->remaining = 0;
+        rt->wet = 0.f;
         rt->next_frame = -1;
     }
     for (unsigned i = 0; i < frames; i++) {
@@ -364,23 +461,31 @@ struct ls_single {
     struct sr_reader *reader;       /* where it keeps them; NULL: Engine's curve */
 };
 
-/* Key lock switched while a part is out: the other way of reading goes on from here, or the part would flash up. */
+/* Key lock switched while a part is out or on its way: the other way of reading goes on from the same levels, or the part would flash up. */
 static inline void ls_to_single(struct ls_single *s, struct ls_deck_rt_state *rt, const float gains[4])
 {
-    if (rt->mode) {
-        s->wet = 1.f;
+    (void)gains; /* the levels are those the blocks had reached; ls_single_frame goes on towards what is asked for */
+    if (rt->wet > 0.f) {
+        s->wet = rt->wet;
         for (unsigned k = 0; k < 4; k++)
-            s->gain[k] = gains[k];
+            s->gain[k] = rt->gain[k];
+        s->apart[0] = rt->apart[0];
+        s->apart[1] = rt->apart[1];
     }
     rt->mode = rt->remaining = 0;
+    rt->wet = 0.f;
     rt->next_frame = -1;
 }
 static inline void ls_to_blocks(struct ls_single *s, struct ls_deck_rt_state *rt)
 {
-    if (s->wet > 0.f && !rt->mode) {
-        rt->mode = LS_MAX_SLOTS + 1; /* no slot has this one: ls_transition fades from the edge */
-        rt->edge[0] = s->edge[0];
-        rt->edge[1] = s->edge[1];
+    if (s->wet > 0.f && rt->wet == 0.f) {
+        rt->wet = s->wet;
+        for (unsigned k = 0; k < 4; k++)
+            rt->gain[k] = s->gain[k];
+        rt->apart[0] = s->apart[0];
+        rt->apart[1] = s->apart[1];
+        rt->mode = rt->remaining = 0;
+        rt->next_frame = -1; /* the blocks ask for other places than the frames did: nothing to compare with */
     }
     s->wet = 0.f;
 }
@@ -442,8 +547,7 @@ static inline int ls_fetch(void *from, int64_t at, uint32_t n, uint32_t channels
 
 static inline float ls_towards(float v, float to)
 {
-    const float step = 1.f / LS_RAMP;
-    return v < to - step ? v + step : v > to + step ? v - step : to;
+    return ls_by(v, to, 1.f / LS_RAMP);
 }
 
 /* out: Engine's frame at `at` of the track, left and right. shm NULL: the deck has no Live Stems (any more), or they do not count now. */

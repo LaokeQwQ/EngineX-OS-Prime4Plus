@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/releasesig"
 )
@@ -407,6 +408,20 @@ func TestInstallerUsesItsOwnVersionBesideTheExecutable(t *testing.T) {
 			} else if err != nil || path != filepath.Join(dir, filepath.Base(c.path)) || o.release != "v5.3.0.5-r2" {
 				t.Fatalf("own-version selection: path=%q release=%q err=%v", path, o.release, err)
 			}
+			if c.path == b.Path && !c.unsigned {
+				// This signed list is for the bundle alone. A stale image from a
+				// different revision beside it must not shadow it in either folder.
+				if err := os.WriteFile(filepath.Join(dir, filepath.Base(b.ImagePath)), []byte("stale image"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				o.release = ""
+				if got, err := ownVersionPackage(o, c.prefix); err != nil || got != path || o.release != "v5.3.0.5-r2" {
+					t.Fatalf("signed bundle beside stale image: path=%q release=%q err=%v", got, o.release, err)
+				}
+				if got := localBundle(dir, c.prefix); got != path {
+					t.Fatalf("offline, signed bundle beside stale image: got %q, want %q", got, path)
+				}
+			}
 		})
 	}
 }
@@ -704,5 +719,68 @@ func TestInstallerStopsWhenItCannotReadTheInstalledRelease(t *testing.T) {
 			sd := setup(t, o, "inmusic,jp07\x00", c.state)
 			check(t, sd, modeA(ctxT(t), o, deck{IP: "127.0.0.1"}), c.refused, "az01-update --file")
 		})
+	}
+}
+
+// A re-release has its number in its file names (...-JP07-r02-Update.img, discussion 554), so a folder can hold several of one
+// version, but only one signed list. The installer takes the file that list names, whatever comes first in the alphabet or was
+// written last; before, r10 beside r9 and the first release beside r2 were taken in the wrong order and then refused.
+func TestInstallerTakesTheFileOfTheReleaseItHasTheListOf(t *testing.T) {
+	oldVersion, oldExecutable := installerVersion, installerExecutable
+	t.Cleanup(func() { installerVersion, installerExecutable = oldVersion, oldExecutable })
+	installerVersion = "5.4.0.6"
+	name := func(rev string) string {
+		return "SC5000-5.4.0.6-EngineX-OS-Denon-SC5000-Prime-JP07" + rev + "-Update.img"
+	}
+	for _, c := range []struct {
+		have []string
+		list string // the release whose list is in the folder
+	}{
+		{[]string{"", "-r02"}, "-r02"},
+		{[]string{"", "-r02"}, ""},
+		{[]string{"-r09", "-r10"}, "-r10"},
+		{[]string{"-r09", "-r10", "-r02"}, "-r09"},
+	} {
+		dir := t.TempDir()
+		installerExecutable = func() (string, error) { return filepath.Join(dir, "enginex-installer"), nil }
+		var want string
+		for i, rev := range c.have {
+			raw := []byte("AZ01 build" + rev)
+			p := filepath.Join(dir, name(rev))
+			if err := os.WriteFile(p, raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			when := time.Now().Add(time.Duration(i-10) * time.Hour)
+			if err := os.Chtimes(p, when, when); err != nil {
+				t.Fatal(err)
+			}
+			if rev == c.list {
+				want = p
+				writeSidecars(t, dir, map[string]string{name(rev): hexSHA(raw)}, testReleasePriv, "v5.4.0.6"+strings.Replace(rev, "-r0", "-r", 1))
+			}
+		}
+		o := testOpts(t)
+		o.defaults()
+		useRelease(o, offlineRelease(t))
+		if got, err := gen1Image(ctxT(t), o, "SC5000"); err != nil || got != want || o.release != "v5.4.0.6"+strings.Replace(c.list, "-r0", "-r", 1) {
+			t.Errorf("with %q and the list of %q: took %q as %q, %v", c.have, c.list, filepath.Base(got), o.release, err)
+		}
+		if got := localBundle(dir, "SC5000"); got != want {
+			t.Errorf("offline, with %q and the list of %q: took %q", c.have, c.list, filepath.Base(got))
+		}
+	}
+	// Without any list the newest number is the one the message is about.
+	dir := t.TempDir()
+	installerExecutable = func() (string, error) { return filepath.Join(dir, "enginex-installer"), nil }
+	for _, rev := range []string{"", "-r09", "-r10"} {
+		if err := os.WriteFile(filepath.Join(dir, name(rev)), []byte("AZ01"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := testOpts(t)
+	o.defaults()
+	useRelease(o, offlineRelease(t))
+	if _, err := gen1Image(ctxT(t), o, "SC5000"); err == nil || !strings.Contains(err.Error(), "-r10-Update.img") {
+		t.Errorf("no list at all: %v", err)
 	}
 }

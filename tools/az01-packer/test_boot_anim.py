@@ -9,6 +9,7 @@ Fails on the old static start screen (integrate/1216):
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import pathlib
 import re
@@ -367,20 +368,30 @@ class BootAnimationPlumbingTest(unittest.TestCase):
 
     WAITS = " && !scBootAnim.stays"  # only where a first-generation deck plays its film
 
-    def _splash_goes(self, qml, first_film=False):
+    def _film_stays(self, qml, left):
+        """ms from the moment Engine's own thread is free until our timer says the film is done, with `left` ms of it to go: the timer's own JavaScript."""
+        timer = re.findall(r"\n        Timer \{\n(.*?)\n        \}\n", "\n" + qml, re.S)
+        self.assertEqual(len(timer), 1)
+        self.assertIn("running: scBootAnim.stays && PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n", timer[0])
+        self.assertIn("property bool asked: false\n", timer[0])
+        self.assertIn("interval: 1; repeat: true\n", timer[0])
+        body = re.search(r"onTriggered: \{\n(.*?)\n            \}", timer[0], re.S)[1]
+        script = "let asked = false, interval = 1, t = 0; const scBootAnim = {filmDone: false, filmLeft: () => %d}\n" % left
+        script += "for (let i = 0; i < 9 && !scBootAnim.filmDone; i++) { t += interval; (() => {\n%s\n})() }\nconsole.log(scBootAnim.filmDone ? t : -1)" % body
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout
+        self.assertGreaterEqual(int(out), 0, "it would never go")
+        return int(out)
+
+    def _splash_goes(self, qml, first_film=None):
         """(ms from the moment Engine's own thread is free until touches reach the decks, until the picture is gone), hold or no hold.
-        first_film: a first-generation deck whose film plays, and nobody touches it."""
+        first_film: a first-generation deck whose film has this many ms to go, and nobody touches it."""
         block = re.search(r"\n        SequentialAnimation \{\n(.*?)\n        \}\n", "\n" + qml, re.S)[1]
         running = re.search(r"^            running: ([^\n]*)$", block, re.M)[1]
         self.assertEqual(running.removesuffix(self.WAITS), "PlanckGUI.views.splashScreenController.viewModel.isUnlocked", "waits for something else than Engine")
         stays = 0
-        if first_film:
+        if first_film is not None:
             self.assertTrue(running.endswith(self.WAITS))
-            timer = re.findall(r"\n        Timer \{\n(.*?)\n        \}\n", "\n" + qml, re.S)
-            self.assertEqual(len(timer), 1)
-            self.assertIn("running: scBootAnim.stays && PlanckGUI.views.splashScreenController.viewModel.isUnlocked\n", timer[0])
-            self.assertIn("onTriggered: scBootAnim.filmDone = true", timer[0])
-            stays = int(re.search(r"interval: (\d+)\n", timer[0])[1])
+            stays = self._film_stays(qml, first_film)
         out = []
         for confirm in ("true", "false"):
             now = stays
@@ -418,15 +429,19 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         for word in ("TapHandler", "handOver", "finaleShown", "splashscreenLoader.active ="):
             self.assertNotIn(word, qml)
 
-    def test_the_film_of_a_first_generation_deck_stays_no_longer_than_the_official_picture(self):
-        # There the film can only begin with Engine's first picture, 2 to 3 s before Engine is ready: gone at once, no DJ would see the car (maintainer on
-        # 5.4.0.4: "only the final enginex"). So it stays for as long as stock's own picture does, and ends with the first touch.
+    @unittest.skipUnless(shutil.which("node"), "Node runs the timer's JavaScript")
+    def test_the_film_of_a_first_generation_deck_comes_to_its_end(self):
+        # Their film once began with Engine's first picture, in the middle, and went 2.4 s after Engine was ready: an owner's own log had 5.6 to 5.7 s of 18.7, and never the
+        # end ("only displays the first few seconds and never plays through to the end"). It runs from power-on on now and is over, or nearly, when Engine is ready.
         bp = _load_mod("test_bp_splash_stays", BUILD_PACKS)
         mine = self.STOCK_GOES
         for old, new in dict(bp.edits(False))[bp.ROOT + "Items/SplashScreen.qml"]:
             mine = mine.replace(old, new) if old in mine else mine
-        official, (touch, gone) = self._splash_goes(self.STOCK_GOES)[1], self._splash_goes(mine, first_film=True)
-        self.assertTrue(2000 <= touch < gone <= official, (touch, gone, official))
+        over = self._splash_goes(mine, first_film=0)
+        self.assertTrue(over[0] <= 60 and over[1] <= 400, "the film is over: as on every other deck, at once")
+        for left in (100, 1500, 4000):  # what is left plays, then the picture goes as it always does
+            touch, gone = self._splash_goes(mine, first_film=left)
+            self.assertEqual((touch, gone), (over[0] + left, over[1] + left))
         sa = _load_mod("test_splash_anim_stays", SPLASH_ANIM)
         qml = sa.build_splash_qml_snippet()
         self.assertEqual(re.findall(r"MouseArea \{ ([^\n]*) \}", qml),
@@ -444,17 +459,89 @@ class BootAnimationPlumbingTest(unittest.TestCase):
         self.assertFalse(holds(visible=False), "the stock acknowledgement screen")
         # Without the video part of the pack nothing stays.
         self.assertIn("readonly property bool stays: false\n", sa.build_splash_qml_snippet(include_video=False))
-        # The film begins where the car comes, in the player as in the splash's clock for title and version, at a picture that stands by itself.
+        # How much is left: the width of the player's small picture, one point for every tenth of a second and one more (test_start_film.c). None: nothing, and 4 s at the
+        # longest, however late the film began.
+        path = re.search(r'readonly|scBootFilmLeft\.source = "file://([^"]+)"', qml[qml.index("function filmLeft()"):])[1]
+        self.assertIn(f"--left {path} ", self._start_film_unit())
+        body = re.search(r"function filmLeft\(\) \{\n(.*?)\n\t\t\t\}", qml, re.S)[1]
+        self.assertIn("Image { id: scBootFilmLeft; asynchronous: false; cache: false; visible: false }\n", qml)
+        script = "for (const w of [0, 1, 2, 16, 41, 90]) { const scBootFilmLeft = {implicitWidth: w}; console.log((() => {%s})()) }" % body
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual([int(x) for x in out], [0, 0, 100, 1500, 4000, 4000])
+
+    def _start_film_unit(self):
+        return (REPO_ROOT / "rootfs-overlay/etc/systemd/system/enginex-start-film.service").read_text(encoding="utf-8")
+
+    def test_the_start_film_service_of_the_first_generation(self):
+        unit = self._start_film_unit()
+        # Begins beside Engine, long before it draws, and holds nobody up: Engine wants it, waits for it nowhere, and it asks for no official unit.
+        drop_in = (REPO_ROOT / "rootfs-overlay/etc/systemd/system/engine.service.d/60-ui-hook.conf").read_text(encoding="utf-8")
+        self.assertRegex(drop_in, r"(?m)^Wants=.*\benginex-start-film\.service\b")
+        self.assertNotRegex(drop_in, r"(?m)^(After|Requires|BindsTo)=.*enginex-start-film")
+        self.assertNotRegex(unit, r"(?m)^(Requires|BindsTo|Requisite)=")
+        self.assertEqual(re.findall(r"(?m)^After=(.*)$", unit), ["enginex-prepare.service"])  # test_az01_packer.py OverlayOrderingTests
+        self.assertNotRegex(unit, r"(?m)^(Before|DefaultDependencies)=")
+        self.assertIn("RequiresMountsFor=/data /tmp\n", unit)
+        for where in ("/data/enginex/ui", "/run/enginex/guard"):  # there the official software starts, and nobody would end the film
+            self.assertIn(f"ConditionPathExists=!{where}/safe-mode\n", unit)
+        self.assertNotIn("ConditionPathExists=/dev/fb0", unit)  # just switched on, the screen may come a moment later: the player waits for it (test_start_film.c)
+        # Its share of the processor is told beside system.slice: a weight in there would divide the processor anew between Engine and every other service.
+        self.assertIn("Slice=-.slice\nCPUWeight=10\n", unit)
+        # It writes a picture to the frame buffer and never takes the screen.
+        start = re.search(r"(?m)^ExecStart=(.*)$", unit)[1].split()
+        self.assertEqual(start[:2], ["/usr/local/lib/enginex/enginex-bootvid", "start"])
+        self.assertNotIn("/dev/dri", unit)
+        given = dict(zip(start[3::2], start[4::2]))
+        # The boot loader shows our still picture there: the film begins where that stands in it (START_STILL_MS), not with the official one.
+        player = (REPO_ROOT / "tools/bootvid/start_film.h").read_text(encoding="utf-8")
+        self.assertEqual(given["--from-ms"], re.search(r"#define START_STILL_MS (\d+)", player)[1])
+        self.assertEqual(given["--fb"], "/dev/fb0")
+        for option in given:
+            self.assertIn(f'!strcmp(a, "{option}")', player)
+        # The hook looks for the running film where this one puts it.
         hook = (REPO_ROOT / "tools/ui-mod/bootvid_hook.h").read_text(encoding="utf-8")
-        begins = int(re.search(r'#define BV_FIRST_FROM_MS "(\d+)"', hook)[1])
-        self.assertEqual(begins, round((sa.FIRST_FROM_S - 5) * 1000))
-        first = re.search(r"\n\t\t\tComponent \{\n\t\t\t\tid: scBootAnimFirst\n(.*?)\n\t\t\t\}\n", qml, re.S)[1]
-        for word in ("scPrologue", "logo.png", "stock.png", "Timer", "MouseArea"):
-            self.assertNotIn(word, first)
-        if shutil.which("ffprobe"):
-            out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-skip_frame", "nokey", "-show_entries", "frame=pts_time", "-of", "csv=p=0",
-                                  str(SPLASH_DIR / "clips/gen1-960x600.mp4")], capture_output=True, text=True, check=True).stdout
-            self.assertIn(begins, [round(float(t.strip(",")) * 1000) for t in out.split()])
+        shm = (REPO_ROOT / "tools/bootvid/bootvid_shm.h").read_text(encoding="utf-8")
+        self.assertIn(f'env : "{given["--shm"]}"', hook)
+        self.assertIn(f'"{given["--sentinel"]}"', shm)
+        self.assertIn(f'BOOTVID_DEFAULT_STOP_FILE     "{given["--stop-file"]}"', shm)
+        # Nothing of the film before it is taken for its own.
+        before = re.search(r"(?m)^ExecStartPre=/bin/sh -c '([^'\n]*)'$", unit)[1]
+        for name in ("--shm", "--sentinel", "--left", "--stop-file"):
+            self.assertIn(given[name], before.split("rm -f ")[1].split())
+        # The clip and the version lie in the image, for /data has them only after the packs are unpacked.
+        self.assertEqual((start[2], given["--overlay"]), ("/usr/share/enginex/start-film/start.mp4", "/usr/share/enginex/start-film/start.ovl"))
+
+    def test_the_first_generation_image_has_the_start_film_and_no_other(self):
+        # Both clips do not fit: the root file system fell to 13.6 MB, under its margin of 16. The two snippets of build-release.sh are run here as they are.
+        # The drawn start's field goes, too (row 1533): two of the three groups had 16 097 and 16 251 of 16 384 KiB left. No first-generation screen draws it.
+        script = (REPO_ROOT / "tools/az01-packer/build-release.sh").read_text(encoding="utf-8")
+        snippets = re.findall(r"\npython3 - \"\$WORK/packs\.tar\.gz\"[^\n]*<<'PY'[^\n]*\n(.*?)\nPY(?=\n)", script, re.S)
+        self.assertEqual(len(snippets), 2)
+        with tempfile.TemporaryDirectory(prefix="gen1-film-") as tmp:
+            tmp = pathlib.Path(tmp)
+            packs = tmp / "packs.tar.gz"
+            art = SPLASH_DIR / "1280x800"
+            with tarfile.open(packs, "w:gz") as tf:
+                for arc, src in (("packs/en/x.qml", art / "spec.json"), ("icons/splash/version.png", SPLASH_DIR / "version.png"), ("icons/splash/1280x800/spec.json", art / "spec.json"),
+                                 ("icons/splash/1280x800/version_new.png", art / "version_new.png"), ("icons/splash/1280x800/intro.mp4", SPLASH_DIR / "clips/gen1-960x600.mp4"),
+                                 ("icons/splash/1280x800/field_canvas.jpg", art / "field_canvas.jpg"),
+                                 ("icons/splash/800x1280/intro.mp4", art / "logo.png")):
+                    tf.add(src, arc)
+            run = lambda code, *args: subprocess.run([sys.executable, "-", str(packs), *map(str, args)], input=code.encode(), capture_output=True, cwd=REPO_ROOT)
+            res = run(snippets[0])
+            self.assertEqual(res.returncode, 0, res.stderr)
+            with tarfile.open(fileobj=io.BytesIO(res.stdout)) as tf:
+                self.assertEqual(sorted(tf.getnames()), ["icons/splash/1280x800/spec.json", "icons/splash/1280x800/version_new.png", "icons/splash/version.png", "packs/en/x.qml"])
+            film = tmp / "stage/start-film"
+            res = run(snippets[1], film)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(sorted(p.name for p in film.iterdir()), ["start.mp4", "start.ovl"])
+            self.assertEqual((film / "start.mp4").read_bytes(), (SPLASH_DIR / "clips/gen2-start.mp4").read_bytes())
+            self._check_overlay((film / "start.ovl").read_bytes())
+            # Without the version pictures there is no film, and no image.
+            with tarfile.open(packs, "w:gz") as tf:
+                tf.add(art / "spec.json", "packs/en/x.qml")
+            self.assertNotEqual(run(snippets[1], tmp / "other").returncode, 0)
 
     def test_the_ultra_pack_lets_go_of_the_start_picture_too(self):
         # Ultra has stock's screen and stock's splash, so stock's 2.5 s.
@@ -652,12 +739,14 @@ assert.equal(r.updates, 10, r.log.join('\n'));
 
         def says(prop, status, size):
             expr = self._js(re.search(r"readonly property bool %s: ([^\n]*)" % prop, qml)[1].replace("scBootFilmSwitch.", "sw_"))
+            if prop == "filmFirst":
+                expr = expr.replace("filmRuns", str(says("filmRuns", status, size)))
             return bool(eval(expr, {"__builtins__": {}}, {"Image": Status, "sw_status": status, "sw_implicitWidth": size[0], "sw_implicitHeight": size[1]}))
 
         self.assertEqual({n: tuple(says(p, "Ready", v) for p in ("filmOff", "filmRuns", "filmFirst")) for n, v in sizes.items()},
-                         {"play": (False, False, False), "off": (True, False, False), "runs": (False, True, False), "first": (False, False, True)})
+                         {"play": (False, False, False), "off": (True, False, False), "runs": (False, True, False), "first": (False, True, True)})
         self.assertFalse(says("filmRuns", "Error", (0, 0)) or says("filmFirst", "Error", (0, 0)))
-        self.assertIn("sourceComponent: scBootAnim.filmRuns ? scBootAnimRunning : scBootAnim.filmFirst ? scBootAnimFirst : (PlanckGUI.views.isPortrait", qml)
+        self.assertIn("sourceComponent: scBootAnim.filmRuns ? scBootAnimRunning : (PlanckGUI.views.isPortrait", qml)
         running = re.search(r"\n\t\t\tComponent \{\n\t\t\t\tid: scBootAnimRunning\n(.*?)\n\t\t\t\}\n", qml, re.S)[1]
         for of_its_own in ("scPrologue", "scFinale", "scBootTitle", "scBootVersion", "delay"):
             self.assertNotIn(of_its_own, running)
@@ -722,19 +811,36 @@ assert.equal(r.updates, 10, r.log.join('\n'));
             self.assertTrue(2.2 <= next(t for t in at if t >= 2.2) < 2.6, "the still start picture is taken from here (START_STILL_MS)")
 
     def test_early_boot_player_service_obeys_the_film_switch(self):
-        # #475: enginex-bootvid.service plays the clip before Engine; its ExecCondition is run here as written.
-        unit = (REPO_ROOT / "rootfs-overlay/etc/systemd/system/enginex-bootvid.service").read_text(encoding="utf-8")
-        found = re.findall(r"^ExecCondition=/bin/sh -c '([^'\n]*)'$", unit, re.M)
+        # #475: enginex-start-film.service plays the film before Engine; its ExecCondition is run here as written. Not when Engine has just crashed: a DJ needs the decks then.
+        # Only then: the guard's count of crashes stays in /data until a clean Turn Off, so on a player that is always switched off at the plug one crash would have been the
+        # end of the film for good.
+        found = re.findall(r"^ExecCondition=/bin/sh -c '([^'\n]*)'$", self._start_film_unit(), re.M)
         self.assertEqual(len(found), 1, "the service must stay out of the way when the film is off")
         with tempfile.TemporaryDirectory() as tmp:
-            conf = pathlib.Path(tmp) / "settings.conf"
-            cmd = found[0].replace("/data/enginex/ui/settings.conf", str(conf))
+            ui, guard = pathlib.Path(tmp) / "ui", pathlib.Path(tmp) / "guard"
+            cmd = found[0].replace("/data/enginex/ui", str(ui)).replace("/run/enginex/guard", str(guard))
+            self.assertEqual(cmd.count(tmp), 2)
             run = lambda: subprocess.run(["sh", "-c", cmd], capture_output=True).returncode
+            self.assertEqual(run(), 0, "the very first start: nothing in /data yet")
+            ui.mkdir()
+            guard.mkdir()
+            conf = ui / "settings.conf"
             self.assertEqual(run(), 0, "no settings.conf: as before")
             conf.write_text("lang=en\n")
             self.assertEqual(run(), 0, "no key: as before")
             conf.write_text("lang=en\nboot_film=0\n")
             self.assertEqual(run(), 1, "off: the service is skipped")
+            for mode, wanted in (("standard", 0), ("club", 0), ("minimal", 0), ("ultra", 1)):
+                conf.write_text(f"lang=en\nperformance_mode={mode}\n")
+                self.assertEqual(run(), wanted, mode)
+            conf.write_text("lang=en\n")
+            for where in (ui, guard):
+                (where / "last-crash").write_text("")
+                self.assertEqual(run(), 1, "Engine has just crashed")
+                (where / "last-crash").unlink()
+                (where / "boot-failures").write_text("1\n")
+                (where / "boot-window").write_text("1798390000\n")
+            self.assertEqual(run(), 0, "a crash of some other day")
 
     def test_doc_shots_render_without_the_held_splash_unless_asked(self):
         # The film keeps Engine's splash up until its finale; under llvmpipe its timeline runs slow, so documentation shots
@@ -797,6 +903,25 @@ assert.equal(r.updates, 10, r.log.join('\n'));
         self.assertIn("file:///data/enginex/ui/icons/splash/bootvid.frag.qsb", qml)
         self.assertIn("file:///data/enginex/ui/icons/splash/title.png", qml)
 
+    def test_start_pictures_carry_their_own_huffman_tables(self):
+        # The first image of 5.4.0.6 with the start film beside the packs left 16 368 of the 16 384 KiB that have to stay free on a
+        # first-generation unit. The pictures of the start had been saved with the standard's tables (162 codes); with their own the same
+        # coefficients take 100 KB less there and 150 KB less on the upright models: `jpegtran -copy all -optimize`.
+        for picture in sorted(SPLASH_DIR.glob("*x*/*.jpg")):
+            b = picture.read_bytes()
+            at, codes = 2, []
+            while b[at] == 0xFF and b[at + 1] != 0xDA:
+                end = at + 2 + int.from_bytes(b[at + 2:at + 4], "big")
+                if b[at + 1] == 0xC4:
+                    t = at + 4
+                    while t < end:
+                        codes.append(sum(b[t + 1:t + 17]))
+                        t += 17 + codes[-1]
+                at = end
+            with self.subTest(picture=f"{picture.parent.name}/{picture.name}"):
+                self.assertGreaterEqual(len(codes), 2, "no tables found")
+                self.assertNotIn(162, codes, "saved with the standard's tables: run jpegtran -copy all -optimize")
+
     def test_option_c_placeholder_clips_and_opt_in_fbdev_service(self):
         # Qt 6 QShader v9 .qsb YUV->RGB fragment shader is valid and contains BT.709 GLSL ES 1.00.
         qsb = SPLASH_DIR / "bootvid.frag.qsb"
@@ -844,20 +969,6 @@ assert.equal(r.updates, 10, r.log.join('\n'));
             bp.copy_icons(ic9, splash_prologue_version=p9)
             for rel in ("splash/1280x800/version_new.png", "splash/1280x800/logo.png", "splash/800x1280/version_grey.png", "splash/800x1280/logo.png"):
                 self.assertNotEqual((ic3 / rel).read_bytes(), (ic9 / rel).read_bytes(), f"{rel} did not update dynamically")
-
-        # Gen-1 optional /dev/fb0 early-boot service must be strictly opt-in and OFF by default.
-        svc = REPO_ROOT / "rootfs-overlay/etc/systemd/system/enginex-bootvid.service"
-        self.assertTrue(svc.is_file(), f"missing {svc}")
-        txt = svc.read_text(encoding="utf-8")
-        self.assertIn("ConditionPathExists=/data/enginex/early-bootvid.enabled", txt)
-        self.assertIn("ConditionPathExists=!/data/enginex/ui/safe-mode", txt)
-        self.assertIn("--fb /dev/fb0", txt)
-        self.assertIn("--rot auto", txt)
-        self.assertIn("--stop-file /run/enginex/bootvid.stop", txt)
-        self.assertNotIn("/dev/dri/card", txt)
-        # Never auto-enabled in multi-user.target.wants (must wait for real-deck verification).
-        wants = REPO_ROOT / "rootfs-overlay/etc/systemd/system/multi-user.target.wants/enginex-bootvid.service"
-        self.assertFalse(wants.exists() or wants.is_symlink(), "enginex-bootvid.service must NOT be enabled by default")
 
     def test_build_packs_wires_animated_splash_and_preserves_175(self):
         bp = _load_mod("test_bp_splash_anim", BUILD_PACKS)

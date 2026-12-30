@@ -131,7 +131,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px
 <h1>{{T .Lang "bp.title"}}</h1><p class="sub">{{T .Lang "sub.qr"}}</p><p class="trust">{{T .Lang "brand.trust"}}</p>
 {{if .Done}}<div class="ok">{{T .Lang "bp.done"}}</div>{{end}}
 {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
-<form class="card" method="post" action="/m/beatport?t={{.Token}}&amp;lang={{.Lang}}">
+<form class="card" method="post" action="beatport?t={{.Token}}&amp;lang={{.Lang}}">
 <label for="bp-user">{{T .Lang "bp.user"}}</label>
 <input id="bp-user" name="user" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="{{T .Lang "bp.userPh"}}">
 <label for="bp-pass" style="margin-top:12px">{{T .Lang "bp.pass"}}</label>
@@ -166,7 +166,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px
 </div></div>
 <script>
 (()=>{
- const token={{.Token}}, lang={{.Lang}}, base='/m/deezer', query='?t='+encodeURIComponent(token)+'&lang='+encodeURIComponent(lang);
+ const token={{.Token}}, lang={{.Lang}}, base='deezer', query='?t='+encodeURIComponent(token)+'&lang='+encodeURIComponent(lang);
  const i18n={done:{{T .Lang "dz.jsDone"}},unavail:{{T .Lang "dz.jsUnavail"}},frameErr:{{T .Lang "dz.jsFrameErr"}},prompt:{{T .Lang "dz.jsPrompt"}},stopped:{{T .Lang "dz.jsStopped"}},starting:{{T .Lang "dz.jsStarting"}}};
  const start=document.getElementById('dz-start'), win=document.getElementById('dz-window'), img=document.getElementById('dz-frame'), status=document.getElementById('dz-status'), input=document.getElementById('dz-text');
  let active=false, timer, blobURL, chain=Promise.resolve();

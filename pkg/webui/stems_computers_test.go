@@ -580,7 +580,8 @@ func TestRecalculateKeepsTheOldStemsUntilTheNewOnesAreThere_548(t *testing.T) {
 	g.recalc("recalculate", 1, 2)
 	g.wait("it is being made", func(v farmState) bool { return c.got.Load() > 0 })
 	g.stands("library", smDeckStem, "stem-"+smDeckStem)
-	v := g.wait("the first is made", func(v farmState) bool { return v.of(1) == "done made" && g.isEngines(2) })
+	g.wait("the first is made", func(v farmState) bool { return v.of(1) == "done made" && g.isEngines(2) })
+	v := g.state() // taken anew: the one the wait gives back is a moment older than what isEngines saw
 	g.stands("library", smDeckStem, "")
 	if !g.good(1, 60) {
 		t.Error("the new ones are not there")

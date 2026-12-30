@@ -79,3 +79,41 @@ func TestDiscoverNormalizedSQLiteAndM3UPaths(t *testing.T) {
 		}
 	}
 }
+
+// Linux exports can contain a username before the volume name. The first
+// candidate would match a different track if it were case-folded immediately.
+func TestDesktopTrackPathsTryExactAliasesBeforeIndexing(t *testing.T) {
+	mount := t.TempDir()
+	const want = "Music/Live/2025/set.mp3"
+	createDummyAudio(t, filepath.Join(mount, want))
+	createDummyAudio(t, filepath.Join(mount, "STICK", "music/live/2025/SET.mp3"))
+	r := newTrackPathResolver(mount)
+	for _, raw := range []string{
+		"/media/dj/STICK/" + want,
+		"/run/media/dj/STICK/" + want,
+		"file://LOCALHOST/D:/" + want,
+		"D:\\Music\\Live\\2025\\set.mp3",
+		"Music\\Live\\2025\\set.mp3",
+	} {
+		_, got, ok := r.resolve(raw)
+		if !ok || got != want || r.index != nil {
+			t.Fatalf("%q: got (%q, %v), indexed=%v; want literal %q without scanning", raw, got, ok, r.index != nil, want)
+		}
+	}
+}
+
+func TestDesktopTrackPathsReuseUnicodeIndex(t *testing.T) {
+	mount := t.TempDir()
+	const want = "Music/Café.mp3"
+	createDummyAudio(t, filepath.Join(mount, want))
+	r := newTrackPathResolver(mount)
+	_, got, ok := r.resolve("D:\\music\\" + norm.NFD.String("café.mp3"))
+	if !ok || got != want || r.index == nil {
+		t.Fatalf("drive path: got (%q, %v), indexed=%v", got, ok, r.index != nil)
+	}
+	idx := r.index
+	_, got, ok = r.resolve("file:///run/media/dj/STICK/MUSIC/CAF%C3%89.mp3")
+	if !ok || got != want || r.index != idx {
+		t.Fatalf("Linux media path: got (%q, %v), same index=%v", got, ok, r.index == idx)
+	}
+}

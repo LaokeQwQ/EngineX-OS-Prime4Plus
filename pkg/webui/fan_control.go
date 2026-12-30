@@ -472,6 +472,19 @@ func (fc *fanController) readTemps() (cpuC, gpuC, maxC float64, valid bool) {
 	return cpuC, gpuC, maxC, valid
 }
 
+// schedulerTemp needs no fan tachometer/state read. Use readTemps' maximum
+// directly: when the named zones are missing, only the fallback zones have a
+// reading, so max(cpuC, gpuC) would miss a real thermal clamp.
+func (fc *fanController) schedulerTemp() (float64, bool) {
+	if fc == nil {
+		return 0, false
+	}
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	_, _, maxC, valid := fc.readTemps()
+	return maxC, valid
+}
+
 // step runs one control cycle (safe to call directly in unit tests).
 func (fc *fanController) step() {
 	fc.mu.Lock()
@@ -490,7 +503,8 @@ func (fc *fanController) step() {
 		}
 	}
 	schedTier := ""
-	if getSchedTier != nil {
+	// Auto and Max never evaluate a fan curve or need a second settings read.
+	if getSchedTier != nil && (mode == "cool" || mode == "quiet") {
 		schedTier = getSchedTier()
 	}
 
@@ -664,16 +678,17 @@ func (s *Server) notifyFanMode() {
 
 func (s *Server) thermalHealthSnapshot() ThermalHealthSnapshot {
 	s.uiMu.Lock()
-	v := s.loadUI()
+	v := s.loadRuntimeTuning()
 	s.uiMu.Unlock()
 
 	fanMode := v.FanMode
-	if s.inSafeMode() {
+	safeMode := s.inSafeMode()
+	if safeMode {
 		fanMode = "auto"
 	}
 	avail, tempValid, cpuC, gpuC, state, maxState, pct := s.fan.snapshot(fanMode)
 	mem := s.reclaim.memorySnapshot()
-	schedTier, sliceQuota, _ := s.sched.snapshot(v.PerfProfile, v.AutoSched, s.inSafeMode())
+	schedTier, sliceQuota, _ := s.sched.snapshot(v.PerfProfile, v.AutoSched, safeMode)
 	return ThermalHealthSnapshot{
 		Available:     avail,
 		TempValid:     tempValid,

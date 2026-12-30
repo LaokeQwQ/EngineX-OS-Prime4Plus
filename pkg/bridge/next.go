@@ -420,14 +420,17 @@ func (n *nextBuild) mirror(live, next, liveUUID, uuid string, commit int64) erro
 		// The snapshot before the mirror: a cut between the two has the same rows taken again.
 		_, s.Commit = nextIdentity(n.ctx, n.mount, next)
 		if err = s.SaveCtx(n.ctx, sdir); err != nil {
-			return err
+			return localStageErr{err}
 		}
 		log.Printf("rb-bridge: next library took %d rows of the stick's library (%d read, lists %v)", len(ch.Tracks), ch.Rows, ch.Lists)
 	}
 	if err = base.SaveCtx(n.ctx, filepath.Join(sdir, "base")); err != nil {
-		return err
+		return localStageErr{err}
 	}
-	return writeGob(filepath.Join(sdir, "mirror"), &m)
+	if err := writeGob(filepath.Join(sdir, "mirror"), &m); err != nil {
+		return localStageErr{err}
+	}
+	return nil
 }
 
 // stickFree is what the filesystem of dir has free; a variable for the tests.

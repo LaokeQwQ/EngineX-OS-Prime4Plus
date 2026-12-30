@@ -25,6 +25,14 @@ hook-memory-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/t
 hook-thread-stacks-armhf arm32 $A32 -O2 -w -fPIC -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -funwind-tables -fcallgraph-info=su -c tools/ui-mod/engine_ui_hook.c -o $W/hook.o && python3 tools/ui-mod/check_thread_stacks.py $W/hook.ci
 hook-static-memory any echo 'static char big_table[3 << 20]; void *f(int i) { return big_table + i; }' > $W/t.c && gcc -shared -fPIC $W/t.c -o $O && ! python3 tools/ui-mod/check_static_memory.py $O 1048576 2> $W/said && grep -q '3145728  big_table' $W/said && python3 tools/ui-mod/check_static_memory.py $O 3200000
 
+hold-echo-off any gcc -std=c11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_hold_echo_off.c -o $O && $O
+hold-echo-off-armhf arm32 $A32 -std=c11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_hold_echo_off.c -o $O && $O
+filter-endstop any gcc -std=c11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_filter_endstop.c -o $O && $O
+filter-endstop-armhf arm32 $A32 -std=c11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_filter_endstop.c -o $O && $O
+
+unicode-like any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_unicode_like.c -lsqlite3 -lpthread -o $O && $O
+unicode-like-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_unicode_like.c $SQLITE32 -lpthread -ldl -o $O && $O
+
 # --- audio thread rules and budgets
 rt-budget any,alone gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_rt_budget.c -lm -o $O && $O
 rt-budget-armhf arm32,alone $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_rt_budget.c -lm -o $O && $O
@@ -77,6 +85,9 @@ reverb-time-armhf arm32 $A32 -O2 -mfpu=neon-vfpv4 -Wall -Wextra -Werror tools/ui
 output-eq-mic-fx any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_output_eq_mic_fx.c -lm -o $O && $O
 output-eq-mic-fx-asan any gcc -std=gnu11 $ASAN tools/ui-mod/test_output_eq_mic_fx.c -lm -o $O && $O
 output-eq-mic-fx-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_output_eq_mic_fx.c -lm -o $O && $O
+auto-gain-headroom arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_auto_gain_headroom.c $LIBS -o $O && $O
+auto-gain-headroom-asan arm gcc -std=gnu11 $ASAN tools/ui-mod/test_auto_gain_headroom.c $LIBS -o $O && $O
+auto-gain-headroom-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_auto_gain_headroom.c $LIBS -o $O && $O
 headphone-gain arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_headphone_gain.c $LIBS -o $O && $O
 headphone-gain-asan arm gcc -std=gnu11 $ASAN tools/ui-mod/test_headphone_gain.c $LIBS -o $O && $O
 headphone-gain-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_headphone_gain.c $LIBS -o $O && $O
@@ -94,12 +105,14 @@ stems-plain arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems
 stems-plain-asan arm gcc -std=gnu11 $ASAN tools/ui-mod/test_stems_plain.c $LIBS -o $O && $O
 stems-plain-armhf arm32 $A32 $NEON -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_plain.c $LIBS -o $O && $O
 mic-fx-hook arm gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic_fx_hook.c $LIBS -o $O && $O
-mic-fx-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic_fx_hook.c $LIBS -o $O && $O $ENGINE_SCLIVE4
+mic-fx-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic_fx_hook.c $LIBS -o $O && $O $ENGINE_SCLIVE4 $ENGINE_GEN1
 mic2-fx-hook arm gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic2_fx_hook.c $LIBS -o $O && $O
 mic-echo-beat arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_mic_echo_beat.c $LIBS -o $O && $O && $O $ENGINE_AZ04
 mic-echo-beat-asan arm gcc -std=gnu11 $ASAN tools/ui-mod/test_mic_echo_beat.c $LIBS -o $O && $O
 mic-echo-beat-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic_echo_beat.c $LIBS -o $O && $O
 mic2-fx-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_mic2_fx_hook.c $LIBS -o $O && $O
+stem-roll-control any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_roll_control.c -pthread -o $O && $O
+stem-roll-control-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_roll_control.c -pthread -o $O && $O
 stem-fx any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_fx.c -lm -o $O && $O
 stem-fx-asan any gcc -std=gnu11 $ASAN tools/ui-mod/test_stem_fx.c -lm -o $O && $O
 stem-fx-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_fx.c -lm -o $O && $O
@@ -172,6 +185,8 @@ local-sources arm gcc -std=gnu11 -O2 -rdynamic -Wall -Wextra tools/ui-mod/test_l
 local-sources-armhf arm32 $A32 -std=gnu11 -O2 -rdynamic -Wall -Wextra tools/ui-mod/test_local_sources.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 stagelinq-wlan-armhf arm32 $A32 -O2 -Wall -Wextra -o $O tools/ui-mod/test_stagelinq_wlan.c $LIBS && $O $ENGINE_SCLIVE4
 battery-brightness-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_battery_brightness.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
+screen-gap arm,alone gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_screen_gap.c $LIBS -o $O && $O
+screen-gap-armhf arm32,alone $A32 $NEON -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_screen_gap.c $LIBS -o $O && $O
 rest-hidden-waveforms arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_rest_hidden_waveforms.c $LIBS -o $O && $O
 rest-hidden-waveforms-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_rest_hidden_waveforms.c $LIBS -o $O && $O
 bootvid-hook any gcc -std=gnu11 -O2 tools/bootvid/test_bootvid_hook.c $LIBS -o $O && $O
@@ -193,6 +208,8 @@ profile-sso arm gcc -O2 -Wall -Wextra tools/ui-mod/test_profile_sso.c $LIBS -o $
 profile-sso-armhf arm32 $A32 -O2 -Wall -Wextra tools/ui-mod/test_profile_sso.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 az04-hook arm gcc -O2 -o $O tools/ui-mod/test_az04_hook.c -ldl -lpthread && $O $ENGINE_AZ04
 gen2-img arm gcc -O2 -Wall -o $O tools/ui-mod/test_gen2_img.c -ldl -lpthread && $O
+play-along arm gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_play_along.c $LIBS -o $O && $O
+play-along-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_play_along.c $LIBS -o $O && $O
 drive-protect arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_drive_protect.c $LIBS -o $O && $O $ENGINE_AZ04
 drive-protect-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_drive_protect.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 link-socket arm gcc -std=gnu11 $ASAN -Wall -Wextra -Werror -o $O tools/ui-mod/test_link_socket.c -ldl -lpthread && $O
@@ -217,11 +234,17 @@ track-turns-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/t
 waveform-guard arm gcc -O2 -Wall -Wextra -o $O tools/ui-mod/test_waveform_guard.c -ldl -lpthread && $O
 waveform-guard-armhf arm32 $A32 -O2 -Wall -Wextra -o $O tools/ui-mod/test_waveform_guard.c -ldl -lpthread && $O
 rekordbox-browse any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_rekordbox_browse.c -lpthread -o $O && $O
+rekordbox-list-link any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -pthread tools/ui-mod/test_rekordbox_list_link.c -o $O && $O
 rekordbox-clock any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-unused-function -pthread tools/ui-mod/test_rekordbox_clock.c -o $O && $O
 rekordbox-unwind-armhf arm32 sh tools/ui-mod/test_rekordbox_unwind.sh
 shadow-analysis any gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tools/ui-mod/test_shadow_analysis.c -lsqlite3 -lpthread -o $O && $O
+# #470: the statements for a copy with Stems, on Engine's own connection
+stems-carry any gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined tools/ui-mod/test_stems_carry.c -lsqlite3 -lpthread -o $O && $O
+stems-carry-hook arm gcc -std=gnu11 -O2 -Wall -Wextra -o $O tools/ui-mod/test_stems_carry_hook.c -lsqlite3 -ldl -lpthread && $O
+stems-carry-hook-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -o $O tools/ui-mod/test_stems_carry_hook.c $SQLITE32 -ldl -lpthread -lm && $O
 shadow-master-armhf arm32 $A32 -O2 tools/ui-mod/test_shadow_master.c $LIBS -o $O && $O $ENGINE_GEN1
 layer-colours-armhf arm32 $A32 -O2 tools/ui-mod/test_layer_colours.c $LIBS -o $O && $O $ENGINE_GEN1
+announce-ready-armhf arm32 $A32 -O2 -Wall -Wextra tools/ui-mod/test_announce_ready.c $LIBS -o $O && $O
 shadow-position-follow-armhf arm32 $A32 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -static-libasan -static-libubsan -o $O tools/ui-mod/test_shadow_position_follow.c $LIBS && $O
 shadow-line-armhf arm32 $A32 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -static-libasan -static-libubsan -o $O tools/ui-mod/test_shadow_line.c $LIBS && $O
 
@@ -233,6 +256,9 @@ stems-folder-row any gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_
 stems-folder-row-armhf arm32 $A32 -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_folder_row.c -o $O && $O
 stems-import-only arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_import_only.c $LIBS -o $O && $O $ENGINE_AZ04
 stems-import-only-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stems_import_only.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
+# the counts inside a library row's beatData and overview, and the two places of the official programs they are checked at
+field-guard arm gcc -O2 -Wall -Wextra -Werror tools/ui-mod/test_field_guard.c $LIBS -o $O && $O $ENGINE_AZ04
+field-guard-armhf arm32 $A32 -O2 -Wall -Wextra -Werror tools/ui-mod/test_field_guard.c $LIBS -o $O && $O $ENGINE_GEN1 $ENGINE_SCLIVE4
 live-stems any gcc -O2 -Wall -Wextra -Werror -DLS_POISON_RT -pthread tools/ui-mod/test_live_stems.c -lm -o $O && $O
 live-stems-asan any gcc $ASAN -pthread tools/ui-mod/test_live_stems.c -lm -o $O && $O
 live-stems-tsan any gcc $TSAN -pthread tools/ui-mod/test_live_stems.c -lm -o $O && $O
@@ -253,6 +279,8 @@ dvs-inputs any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/dvs/test_dv
 dvs-inputs-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/dvs/test_dvs_inputs.c $DVS_SRC -lm -o $O && $O serato_2a traktor_mk2_b
 dvs-change any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/dvs/test_dvs_change.c third_party/xwax/*.c -lm -o $O && $O
 dvs-change-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/dvs/test_dvs_change.c third_party/xwax/*.c -lm -o $O && $O 35 2
+dvs-why any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/dvs/test_dvs_why.c $DVS_SRC -lm -o $O && $O
+dvs-why-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/dvs/test_dvs_why.c $DVS_SRC -lm -o $O && $O 1
 dvs-rt any gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread $DVS_INC tools/ui-mod/test_dvs_rt.c $DVS_SRC -lm -o $O && $O
 dvs-rt-tsan any gcc -std=c11 $TSAN -pthread $DVS_INC tools/ui-mod/test_dvs_rt.c $DVS_SRC -lm -o $O && $O
 dvs-missing any gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_missing.c -o $O && $O
@@ -264,6 +292,8 @@ dvs-rest-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tool
 # a platter and its deck are joined and parted by several threads: every order of the steps; and what the hook calls and replaces there, in the official programs themselves
 platter-join any python3 tools/ui-mod/test_platter_join.py
 dvs-scratch-site any ln -s $ENGINE_GEN1 $W/engine-5.4.0-gen1 && ln -s $ENGINE_SCLIVE4 $W/engine-5.4.0-sclive4 && ln -s $ENGINE_AZ04 $W/engine-5.4.0-az04 && ENGINEX_ENGINES=$W python3 tools/ui-mod/test_dvs_scratch_site.py
+dvs-dust any gcc -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_dust.c $DVS_SRC -lm -o $O && $O
+dvs-dust-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror $DVS_INC tools/ui-mod/test_dvs_dust.c $DVS_SRC -lm -o $O && $O
 dvs-run any gcc -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_run.c -lm -o $O && $O
 dvs-run-armhf arm32 $A32 $NEON -std=c11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_run.c -lm -o $O && $O
 dvs-read any gcc -std=gnu11 -O2 -Wall -Wextra -Werror -Itools/ui-mod tools/ui-mod/test_dvs_read.c -lm -o $O && $O

@@ -13,6 +13,12 @@
  * The tracker is position-locked: its output adds up to exactly the measured turn, so a scratch loses no groove and a
  * steady record runs at its true speed; only quick changes are rounded off, by about DVS_MOTION_HZ.
  *
+ * The second generation of Traktor's records (2500 Hz, the CD 3000 Hz) says its bits with the middle of the tone: both channels move to one side and back, by half of the tone as a
+ * rule and by more than all of it at times (measured on a real one, #506). An angle around a middle that stands still misses one turn in eight there, and the deck wavers by 9 %.
+ * But the way from one moment to the next has no middle: it points a quarter turn ahead of the place halfway between the two. So on these records the angle is that of the
+ * difference between now and a little earlier, about a quarter of a turn of the tone: a single sample when a hand spins the record, 128 when it creeps. Where the record is turned
+ * round, that difference shrinks to nothing and comes out on the other side: half a turn, which the record did not make, and which no record makes in a sample.
+ *
  * A record that is spun back by hand turns up to fifteen times as fast as it plays, and the tone of a Traktor record (2000 and
  * 2500 Hz) is then more than a sound input can carry (#333). Just above half the sampling rate it is heard mirrored, turning the
  * other way: no hand turns a record round within a sample, so it is taken for what it is. Above that it is gone, and the
@@ -78,12 +84,24 @@
 #define DVS_MOTION_GOES 0.12f        /* and as fast as this it starts. Hum, a platter that creeps, a table that is bumped stay below: test_dvs_rest.c has the numbers */
 #endif
 #define DVS_MOTION_VOICE 0.06f       /* and as loud, as a part of the record's own level: at that speed the tone is twice as loud, hum and rumble are not */
+#define DVS_MOTION_ARM 128u          /* the longest way back for a record whose middle moves, samples; a power of two, and */
+#define DVS_MOTION_PAST 256u         /* so many are kept: twice that */
+#define DVS_MOTION_FAR 0.45f         /* turns of the tone: a way back that is longer than this is halved, */
+#define DVS_MOTION_NEAR 0.11f        /* and one that is shorter is doubled: either way it is then twice as far from the next change */
+#ifndef DVS_MOTION_PLAIN
+#define DVS_MOTION_PLAIN 0.06f       /* slower than this the high-pass has taken the middle away, and the place itself is the better one: it needs no way to be seen.
+                                      * From 0.07 on hum makes it lose waves on such a record */
+#endif
+#ifndef DVS_MOTION_UNSURE
+#define DVS_MOTION_UNSURE 0.1f       /* steps as uneven as this say nothing about the speed: noise makes 0.25 */
+#endif
+#define DVS_MOTION_ROUND 0.12f       /* turns a sample: up to this speed a record may be turned round, and half a turn in a sample is that */
 #define DVS_DEGREES_PER_SECOND 200.0f /* 33 1/3 rpm */
 
 struct dvs_motion_coef {
     unsigned rate, box;
-    int carrier;
-    float highpass, sharp, power, decay, alpha, beta, per_box, per_look, rough, slow, spin, back, leap, catches, creep, turned, out, rests, usual, goes;
+    int carrier, swims;              /* swims: the middle of its tone moves */
+    float highpass, sharp, power, decay, alpha, beta, per_box, per_look, rough, slow, spin, back, leap, catches, creep, turned, out, rests, usual, goes, plain;
     unsigned blind, slows, evens, hop, look;
 };
 
@@ -91,6 +109,9 @@ struct dvs_motion {
     float in[2], out[2], sharp[2];   /* high-pass state; and of the sharper one that keeps the thumps of the arm out while the needle hops */
     float power, ref;                /* carrier power now, and the highest heard lately */
     float phase;                     /* last angle, in turns */
+    float past[DVS_MOTION_PAST][2];  /* of a record that swims: its last samples, */
+    unsigned now, arm, round, quick; /* where the next one goes, how far back it is compared (0: not at all, it is slow), so many half turns in a row were left out, and for so
+                                      * many samples it has asked for another way back */
     float box[DVS_MOTION_BOX], sum, fresh;
     unsigned at;
     float speed, lag;                /* tracker: turns per sample, and turns still owed */
@@ -102,7 +123,7 @@ struct dvs_motion {
     float went;                      /* how far the deck went meanwhile, */
     unsigned heard; float hears;     /* and since it is heard again: samples, turns. A needle that hops is lost again soon: then it is all one spin */
     float from, back, rise, owed;    /* the speed when it went and when it came back, how fast it rose; turns that are still to be made up for */
-    float part, last, older;         /* the steps since the last look; the mean step at that look and at the one before, */
+    float part, last, older, oldest; /* the steps since the last look; the mean step at that look and at the two before, */
     unsigned parts, good;            /* and one bit for each of the last looks: was it a record's, and as fast as at the look before? */
     float runs, ran, climbs;         /* out of hearing: as fast as this the deck goes on, so far it went, and how fast it rose before */
     unsigned even;                   /* samples in a row that sounded like a record */
@@ -124,11 +145,13 @@ static inline void dvs_motion_coef_set(struct dvs_motion_coef *k, unsigned rate,
     if (hz < 500u || hz > 6000u) hz = 1000u;
     k->rate = rate;
     k->carrier = carrier;
+    k->swims = hz == 2500u || hz == 3000u;
     k->box = (rate + hz / 2u) / hz;
     if (k->box > DVS_MOTION_BOX) k->box = DVS_MOTION_BOX;
     if (k->box < 1u) k->box = 1u;
     float dt = 1.0f / (float)rate, w = 6.2831853f * DVS_MOTION_HZ * dt;
     k->highpass = 1.0f - 6.2831853f * DVS_MOTION_HIGHPASS_HZ * dt;
+    k->plain = DVS_MOTION_PLAIN * (float)hz * dt;
     k->sharp = 1.0f / (1.0f + 6.2831853f * (float)hz * dt); /* the tone at playing speed: a record that spins is above it */
     k->power = 1000.0f * dt;         /* 1 ms */
     k->decay = 1.0f - 0.1f * dt;     /* 10 s */
@@ -168,13 +191,14 @@ static inline float dvs_motion_turn(float y, float x) {
 
 static inline void dvs_motion_stand(struct dvs_motion *m) {
     for (unsigned i = 0u; i < DVS_MOTION_BOX; i++) *(volatile float *)&m->box[i] = 0.0f; /* volatile: never a memset call */
-    m->sum = m->fresh = m->speed = m->lag = m->rough = m->held = m->slow = m->owed = m->part = m->last = m->older = 0.0f;
+    m->sum = m->fresh = m->speed = m->lag = m->rough = m->held = m->slow = m->owed = m->part = m->last = m->older = m->oldest = 0.0f;
     m->at = m->blind = m->after = m->even = m->good = m->parts = 0u;
     m->moving = m->sure = m->fades = 0;
     m->usual = m->went_by = 0.0f;
     m->bit = m->net = m->all = 0.0f;
     m->ticks = 0u;
     m->run = 0;
+    m->arm = m->round = m->quick = 0u;
 }
 
 /* Another input is another record: how the last one fell silent says nothing about it. */
@@ -212,15 +236,57 @@ static inline int dvs_motion_spins(const struct dvs_motion_coef *k, float v) {
     return on > k->spin || on < -k->back;
 }
 
+/* As far back as the record needs a quarter of a turn or so. Another way back has another middle, and its angle is that of another moment: how far the record went from the
+ * one to the other is owed to the deck, as every step is, and the next step is measured with the new one from both its ends. (Taken for a step it would look like another
+ * speed, and that would ask for the next way back.) No hand doubles the speed of a record within a millisecond: what does is a needle that comes down or is lifted, or a hum in both
+ * channels alike, which jumps by half a turn each time it passes zero. */
+static inline void dvs_motion_arm(struct dvs_motion *m, const struct dvs_motion_coef *k, float mean) {
+    if (m->rough > DVS_MOTION_UNSURE) return; /* noise, which seems to be fast: a shorter way back would hold still more of it */
+    const float size = mean < 0.0f ? -mean : mean;
+    unsigned arm = m->arm;
+    if (size < (arm ? 0.7f : 1.4f) * k->plain) {
+        arm = 0u;
+    } else {
+        if (!arm) arm = DVS_MOTION_ARM;
+        while (arm > 1u && size * (float)arm > DVS_MOTION_FAR) arm >>= 1;
+        if (size * (float)arm < DVS_MOTION_NEAR && arm < DVS_MOTION_ARM) arm <<= 1;
+    }
+    m->quick = arm != m->arm ? m->quick + 1u : m->quick ? m->quick - 1u : 0u; /* not in a row: on a slow record hum and noise say otherwise now and then */
+    if (m->quick < 2u * k->box && !(arm && arm < m->arm)) return; /* a shorter one at once: over a whole turn of the tone there is no way at all */
+    const unsigned at = m->now - 1u;
+    const float *a = m->past[at & (DVS_MOTION_PAST - 1u)], *b = m->past[(at - arm) & (DVS_MOTION_PAST - 1u)], l = arm ? a[0] - b[0] : a[0], r = arm ? a[1] - b[1] : a[1];
+    if (!(l * l + r * r > 1.0f)) return;
+    const float phase = dvs_motion_turn(l, r);
+    float owed = phase - m->phase;
+    if (owed > 0.5f) owed -= 1.0f;
+    else if (owed <= -0.5f) owed += 1.0f;
+    if (owed > 0.25f) owed -= 0.5f;  /* it was turned round in between */
+    else if (owed < -0.25f) owed += 0.5f;
+    m->lag += owed;
+    m->phase = phase;
+    m->arm = arm;
+    m->quick = 0u;
+}
+
 /* One captured sample (16-bit steps). Returns the record's movement in carrier turns. */
 static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_motion_coef *k, float l, float r) {
     float yl = k->highpass * (m->out[0] + l - m->in[0]), yr = k->highpass * (m->out[1] + r - m->in[1]);
-    const float sl = k->sharp * (m->sharp[0] + yl - m->out[0]), sr = k->sharp * (m->sharp[1] + yr - m->out[1]);
+    float sl = k->sharp * (m->sharp[0] + yl - m->out[0]), sr = k->sharp * (m->sharp[1] + yr - m->out[1]);
+    const float before[2] = {m->sharp[0], m->sharp[1]};
     m->in[0] = l; m->in[1] = r; m->out[0] = yl; m->out[1] = yr; m->sharp[0] = sl; m->sharp[1] = sr;
     m->power += k->power * (yl * yl + yr * yr - m->power);
     m->ref = m->power > m->ref ? m->power : m->ref * k->decay;
     float still = m->ref * (DVS_MOTION_REL * DVS_MOTION_REL);
     if (still < DVS_MOTION_FLOOR * DVS_MOTION_FLOOR) still = DVS_MOTION_FLOOR * DVS_MOTION_FLOOR;
+    if (k->swims) {                  /* from here on it is the way, not the place */
+        const unsigned at = m->now++ & (DVS_MOTION_PAST - 1u);
+        m->past[at][0] = yl; m->past[at][1] = yr;
+        if (m->arm) {
+            const float *was = m->past[(at - m->arm) & (DVS_MOTION_PAST - 1u)];
+            yl -= was[0]; yr -= was[1];
+        }
+        sl -= before[0]; sr -= before[1];
+    }
     if (!m->moving) {
         if (!(m->power > 2.0f * still)) return 0.0f;
         m->moving = 1;
@@ -245,7 +311,14 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         if (d - m->held > 0.5f) d -= 1.0f;
         else if (d - m->held < -0.5f) d += 1.0f;
     }
-    if (heard && !m->blind) dvs_motion_judge(m, d);
+    const float seen = d;            /* hum and a knock at the table make such half turns as well, one after the other, and hiss any: they are judged by what is seen */
+    if (m->arm && !m->blind) {       /* turned round? A record that is far faster than it was taken for makes such steps one after the other */
+        const float was = m->sum * k->per_box;
+        const int half = was < DVS_MOTION_ROUND && was > -DVS_MOTION_ROUND ? d > 0.25f ? 1 : d < -0.25f ? -1 : 0 : 0;
+        m->round = half ? m->round + 1u : 0u;
+        if (half && m->round <= 4u) d -= 0.5f * (float)half;
+    }
+    if (heard && !m->blind) dvs_motion_judge(m, seen);
     if (m->at >= k->box) m->at = 0u;
     m->sum += d - m->box[m->at];
     m->box[m->at] = d;
@@ -255,7 +328,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         m->fresh = 0.0f;
         m->at = 0u;
     }
-    const float mean = m->sum * k->per_box, off = d - mean;
+    const float mean = m->sum * k->per_box, off = seen - mean;
     m->rough += k->rough * ((off < 0.0f ? -off : off) - m->rough);
     int lost = 0, steps = 0;
     float now = m->last;
@@ -266,10 +339,11 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         m->part = 0.0f;
         m->parts = 0u;
         const float leap = now < m->last ? m->last - now : now - m->last;
-        steps = leap > 0.7f * k->leap; /* a second-generation Traktor record comes to 0.6 by itself: its two channels are not of one size */
+        steps = leap > 0.7f * k->leap; /* what the bits and two channels of unlike size do to a record's steps comes to 0.6 at the most */
         /* A hand spun it until just now; noise is as fast at one look, but not at five. Or its needle has just hopped, and may do it again at any speed. */
         const int even = (m->good & 6u) == 6u;
-        lost = !m->blind && leap > k->leap && (m->after ? m->held > k->creep || m->held < -k->creep : (m->good & 30u) == 30u && dvs_motion_spins(k, m->older));
+        lost = !m->blind && leap > k->leap && (m->after ? m->held > k->creep || m->held < -k->creep : (m->good & 30u) == 30u && dvs_motion_spins(k, m->older) &&
+                (!k->swims || dvs_motion_spins(k, m->oldest))); /* by its way, a needle that is just lifted is as fast by chance in one look */
         if (lost) {
             m->climbs = (m->held - m->slow) * k->slow;
             if (even) m->held = m->older; /* what has followed the needle for a moment is wrong already */
@@ -282,6 +356,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         }
         m->usual += k->usual * (m->power - m->usual);
         if (!m->fades) m->went_by += k->usual * ((m->held < 0.0f ? -m->held : m->held) - m->went_by);
+        m->oldest = m->older;
         m->older = m->last;
         m->last = now;
         m->good = m->good << 1 | (unsigned)(leap <= k->leap && m->power > 2.0f * still && m->rough < 0.8f * DVS_MOTION_ROUGH);
@@ -290,7 +365,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         lost = 1;
         m->climbs = (m->held - m->slow) * k->slow;
     }
-    m->even = steps || !(m->power > 2.0f * still) || m->rough > 0.8f * DVS_MOTION_ROUGH ? 0u : m->even + (m->even < 65536u);
+    m->even = steps || seen != d || !(m->power > 2.0f * still) || m->rough > 0.8f * DVS_MOTION_ROUGH ? 0u : m->even + (m->even < 65536u);
     if (m->even >= k->evens) m->sure = 1;
     if (lost || m->blind) {
         const int edge = m->held > DVS_MOTION_EDGE || m->held < -DVS_MOTION_EDGE, way = m->held < 0.0f ? -1 : 1;
@@ -320,7 +395,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
             m->heard = 0u;
             m->hears = 0.0f;
             m->after = k->slows;
-            m->speed = m->held = m->slow = m->back = m->last = m->older = now;
+            m->speed = m->held = m->slow = m->back = m->last = m->older = m->oldest = now;
             m->good = 31u;
             m->lag = 0.0f;
             m->blind = 0u;
@@ -332,6 +407,7 @@ static inline float dvs_motion_sample(struct dvs_motion *m, const struct dvs_mot
         dvs_motion_stand(m);
         return 0.0f;
     }
+    if (k->swims) dvs_motion_arm(m, k, mean);
     float error = m->lag + mean - m->speed, step = m->speed + k->alpha * error;
     m->lag += mean - step;
     m->speed += k->beta * error;

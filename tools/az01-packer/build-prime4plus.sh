@@ -7,12 +7,12 @@
 #
 # Options:
 #   --version <V>         EngineX version (default: rootfs-overlay/etc/enginex/version.txt)
-#   --release-tag <TAG>   Release tag v<V> or v<V>-rN (default: v<V>)
+#   --release-tag <TAG>   v<V> or v<V>-rN, 1-99 (image and installers get -rNN; default: v<V>)
 #   --fw-img <path>       Official PRIME4PLUS-5.4.0-Update.img (else downloaded & verified)
 #   --qrc-dir <dir>       Extracted 5.4.0 QRC directory (else extracted via qemu-arm + qrc_dump.so)
 #   --history <path>      Optional page-history.tar.xz for older Mods (default: PAGE_HISTORY)
 #   --out <dir>           Output directory (must not exist; default: ./out/prime4plus-<V>)
-#   --skip-installers     Skip building the 4 EngineX-Installer-<V>-* host archives
+#   --skip-installers     Skip building the 4 EngineX-Installer-<V>[-rNN]-* host archives
 #   --apfs-fuse <path>    Static ARMv7 apfs-fuse binary to bundle into bundle/bin/apfs-fuse
 #   --lklfuse <path>      Static-libfuse ARMv7 lklfuse binary to bundle into bundle/bin/lklfuse
 #   --build-fs-helpers    Build missing armhf lklfuse and apfs-fuse helpers from pinned sources
@@ -366,15 +366,19 @@ set -- "$VERSION" \
 python3 tools/az01-packer/build-data-bundle.py "$@" >/dev/null
 
 mkdir -p "$OUT"
+# The inner bundle keeps its version-only name. Match the revision suffixes
+# emitted by build-data-bundle.py and build-installer.sh, including -r01.
+REV=${TAG#"v$VERSION"}
+[ -z "$REV" ] || REV=$(printf '%s%02d' -r "${REV#-r}")
 BUNDLE_NAME="${MODEL_PREFIX}-${VERSION}-EngineX-OS-Data-Bundle.tar.gz"
-IMG_NAME="${MODEL_PREFIX}-${VERSION}-EngineX-OS-${MODEL_SLUG}-Update.img"
+IMG_NAME="${MODEL_PREFIX}-${VERSION}-EngineX-OS-${MODEL_SLUG}${REV}-Update.img"
 cp "$WORK/bundle-$MODEL_PREFIX/$BUNDLE_NAME" "$OUT/$BUNDLE_NAME"
 cp "$WORK/bundle-$MODEL_PREFIX/$IMG_NAME" "$OUT/$IMG_NAME"
 printf '%s\n' "$TAG" > "$OUT/RELEASE-TAG.txt"
 
 # 7. Build cross-platform EngineX-Installer archives unless --skip-installers.
 if [ "$SKIP_INSTALLERS" -eq 0 ]; then
-    log "Building EngineX-Installer-$VERSION host archives..."
+    log "Building EngineX-Installer-$VERSION$REV host archives..."
     sh tools/az01-packer/build-installer.sh "$VERSION" "$OUT" >/dev/null
 fi
 
@@ -382,7 +386,7 @@ fi
 (
     cd "$OUT"
     set -- "$IMG_NAME" "$BUNDLE_NAME"
-    for f in EngineX-Installer-"$VERSION"-*; do
+    for f in EngineX-Installer-"$VERSION$REV"-*; do
         [ -e "$f" ] && set -- "$@" "$f"
     done
     set -- "$@" RELEASE-TAG.txt

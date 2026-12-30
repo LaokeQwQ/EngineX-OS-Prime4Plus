@@ -122,7 +122,9 @@ func (s *Server) startRekordboxOnDemand() {
 		s.serveRekordboxFilledNotify(w, r, true)
 	})
 	mux.HandleFunc("POST "+RekordboxWaveRoute, s.serveRekordboxWave)
+	mux.HandleFunc("POST "+ShadowCopyWaveRoute, s.serveShadowCopyWave)
 	mux.HandleFunc("POST "+RekordboxAnalysisRoute, s.serveRekordboxAnalysis)
+	mux.HandleFunc("POST "+RekordboxListWavesRoute, s.serveRekordboxListWaves)
 	srv := &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 2 * time.Second,
@@ -557,6 +559,21 @@ func (s *Server) resolveOnDemandIdentityWithImportKey(ctx context.Context, b *br
 	return id, canonical, tm.analyzed, nil
 }
 
+// forTheRow is what a load of the row gets: of a song without a grid its cues and loops alone, once the drive has the
+// note of them that write-back needs (bridge/cue_fill.go). Without the note the row stays as it is.
+func forTheRow(req bridge.OnDemandRequest, res *bridge.OnDemandResult, err error) (*bridge.OnDemandResult, error) {
+	var cues *bridge.CuesOnly
+	if !errors.As(err, &cues) {
+		return res, err
+	}
+	if nerr := bridge.NoteCuesFilled(req.Mount, req.UUID, cues); nerr != nil {
+		log.Printf("stream-sync: the cues of %s are not given to the deck: they cannot be noted on the drive: %v", req.EnginePath, nerr)
+		return nil, err
+	}
+	log.Printf("stream-sync: rekordbox has no beat grid for %s: its cues and loops alone go into the row", req.EnginePath)
+	return cues.Result, nil
+}
+
 // wholeRow is the entry's result for filling the track's row, which write-back then takes as all the cues rekordbox had: not
 // one that was made without a file with cues, or the DJ's next cue edit would delete those from rekordbox's files.
 func wholeRow(entry *rbOnDemandCacheEntry, err error) (*bridge.OnDemandResult, error) {
@@ -590,6 +607,12 @@ func (s *Server) buildOnDemandEntryChecked(ctx context.Context, req bridge.OnDem
 	return s.buildOnDemandEntryCheckedWithImportKey(ctx, req, forPeer, skipIfDBAnalyzed, 0)
 }
 
+// A cues-only result is carried as an error but can still be sent to the deck once verified.
+func carriesGridlessCues(err error) bool {
+	var cues *bridge.CuesOnly
+	return errors.As(err, &cues)
+}
+
 func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req bridge.OnDemandRequest, forPeer, skipIfDBAnalyzed bool, requireImportKey int64) (*rbOnDemandCacheEntry, bool, error) {
 	b := s.rbOnDemandBuilder()
 	if b == nil {
@@ -616,13 +639,16 @@ func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req
 		f.waiters++
 		s.rbOnDemandCacheMu.Unlock()
 		res, werr := s.waitOnDemandFlight(ctx, f)
-		if werr != nil {
+		if werr != nil && !carriesGridlessCues(werr) {
 			return nil, dbAnalyzed, werr
 		}
 		// Revalidate identity before authorizing a waiter/peer response.
 		postID, _, _, verr := s.resolveOnDemandIdentityWithImportKey(ctx, b, req, forPeer, requireImportKey)
 		if verr != nil || postID != id {
 			return nil, dbAnalyzed, bridge.ErrOnDemandUnavailable
+		}
+		if werr != nil {
+			return nil, dbAnalyzed, werr
 		}
 		s.rbOnDemandCacheMu.Lock()
 		e := s.rbOnDemandCache[id]
@@ -695,7 +721,7 @@ func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req
 	}()
 
 	res, werr := s.waitOnDemandFlight(ctx, f)
-	if werr != nil {
+	if werr != nil && !carriesGridlessCues(werr) {
 		return nil, dbAnalyzed, werr
 	}
 	if !f.postVerified {
@@ -703,6 +729,9 @@ func (s *Server) buildOnDemandEntryCheckedWithImportKey(ctx context.Context, req
 		if verr != nil || postID != id {
 			return nil, dbAnalyzed, bridge.ErrOnDemandUnavailable
 		}
+	}
+	if werr != nil {
+		return nil, dbAnalyzed, werr
 	}
 	s.rbOnDemandCacheMu.Lock()
 	e := s.rbOnDemandCache[id]
@@ -921,6 +950,7 @@ func (s *Server) serveRekordboxOnDemand(w http.ResponseWriter, r *http.Request, 
 		fail(w, http.StatusForbidden, errors.New("loopback only"))
 		return
 	}
+	defer s.noteRBLoad()()
 	var req rbOnDemandRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<10)).Decode(&req); err != nil {
 		fail(w, http.StatusBadRequest, err)
@@ -955,6 +985,7 @@ func (s *Server) serveRekordboxOnDemand(w http.ResponseWriter, r *http.Request, 
 		EngineLen:  req.Length,
 	}
 	res, err := s.buildOnDemandCached(r.Context(), track, false)
+	res, err = forTheRow(track, res, err)
 	logRekordboxGaps(track, &rbOnDemandCacheEntry{res: res}, err)
 	if err != nil {
 		writeOnDemandError(w, err)

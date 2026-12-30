@@ -6,14 +6,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"golang.org/x/sys/unix"
 )
 
-var bootTokenRE = regexp.MustCompile(`^[!-~]{1,128}$`)
+var bootTokenRE = lazyre.New(`^[!-~]{1,128}$`)
 
 func bootRunDir(uiDir string) string {
 	if v := strings.TrimSpace(os.Getenv("ENGINEX_GUARD_RUN_DIR")); v != "" {
@@ -147,7 +147,7 @@ func (s *Server) bootReset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer unix.Close(lockFD)
-	if err := writeBootAtomic(dir, "safe-mode", nil, true); err != nil {
+	if err := writeBootMarker(dir, "safe-mode", nil, true); err != nil {
 		fail(w, 500, errors.New("could not secure boot safety state"))
 		return
 	}
@@ -161,7 +161,7 @@ func (s *Server) bootReset(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.restartEngine(); err != nil {
 		// Keep fallback active if systemd did not accept the explicit retry.
-		if restoreErr := writeBootAtomic(dir, "safe-mode", nil, true); restoreErr != nil {
+		if restoreErr := writeBootMarker(dir, "safe-mode", nil, true); restoreErr != nil {
 			fail(w, 500, errors.New("restart and safety marker restoration failed"))
 			return
 		}

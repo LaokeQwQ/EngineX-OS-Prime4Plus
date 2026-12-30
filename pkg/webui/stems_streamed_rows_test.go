@@ -170,3 +170,33 @@ func TestStreamedRowsHaveTheirOwnPace_513(t *testing.T) {
 		t.Fatalf("after it worked again: %v, version %d, %d looks", got, v, n)
 	}
 }
+
+func TestStreamedCopyRejectsAnOldIDCollisionWithTidal(t *testing.T) {
+	_, s := slotServer(t, "tidal", tidalAuth{AccessToken: "good", RefreshToken: "grant"})
+	const id = int64(57)
+	const title = "Gateway song"
+	const artist = "Gateway artist"
+	s.tidal.mu.Lock()
+	s.tidal.tracks[id] = trackRef{track: providers.Track{Provider: "deezer", ID: "9", Title: title, Artist: artist, DurationMS: 200000}}
+	s.tidal.mu.Unlock()
+	dir := filepath.Join(s.shadow.dataRoot, "AppDataUser/AIR Music Technology/Engine/Engine Library/Database2")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "stm.db")
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE Track (uri TEXT, title TEXT, artist TEXT, length INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO Track VALUES (?, ?, ?, ?)`, "streaming://TIDAL/Track/57", "Different song", "Someone else", 200); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	if got := s.tidal.streamedCopy("streaming://TIDAL/Track/57", false); got != "" {
+		t.Fatalf("collision returned copy %q", got)
+	}
+
+}

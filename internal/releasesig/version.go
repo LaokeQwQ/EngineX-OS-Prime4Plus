@@ -1,15 +1,15 @@
 package releasesig
 
 import (
-	"regexp"
 	"strings"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/internal/release"
 )
 
 // The deck's version comparison, shared with the installer so both decide "older" the same way.
 
-var versionNumberRE = regexp.MustCompile(`\d+`)
+var versionNumberRE = lazyre.New(`\d+`)
 
 // NewerVersion uses the same update order as the leave/rollback path.
 func NewerVersion(latest, current string) bool {

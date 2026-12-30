@@ -116,7 +116,7 @@
 | 22 | `Layout → ENGINEX VIEW PRESET` | `Beat Jump Pad Bank` / 节拍跳跃打击垫 / 節拍跳躍打擊墊 | Mixstream 系列解锁独立节拍跳跃打击垫页 | 关 | `beatJumpPads=0\|1` | `beat_jump_pads` | `visible: root.scIsMixstream`（#135） |
 | 23 | `Layout → ENGINEX VIEW PRESET` | `Swap Loop / Beat Jump` / 互换循环 / 节拍跳跃 / 互換循環 / 節拍跳躍 | 带 AutoLoop 旋钮机型互换直接转动与 `Shift + 转动` 行为 | 关 | `swapLoopOrder=0\|1` | `swap_loop_order` | `visible: root.scHasAutoLoopKnob`（#135） |
 | 24 | `Layout → ENGINEX VIEW PRESET` | `Show Linked Player` / 显示联机碟机 / 顯示聯機碟機（一体机为 `Linked View` / 联机视图 / 聯機視圖） | 独立播放机开启后，原厂 `Layout → PERFORMANCE LAYOUT → Decks` 与 `Waveforms` 各自独立切换：`2 Decks + 2 Waveforms` 为双碟机配对，`4 Decks + 2 Waveforms` 显示 4 个曲目标题与 2 条大波形，`4 Decks + 4 Waveforms` 显示全部 4 条波形，所有双路波形下两台均把第 1 轨放在上方；下方提示显示本机所用碟轨，两台同轨时双方提示警告。四通道一体机切换 `Stock` / `Line In` / `4 Decks` | `Off` / `Stock` | `fourDeckWaveform=0\|1` | `four_deck_waveform` | 独立播放机切换重启 Engine；4 轨与配对通过 `Decks` / `Waveforms` 免重启（#49、#201、#329） |
-| 25 | `Layout → ENGINEX VIEW PRESET` | `Deck Role` / 碟轨角色 / 碟軌角色 | `2 Decks` 下可选 `Auto`、`1`、`2`、`3`、`4`；`4 Decks` 下可选全部 9 项：`Auto`、`1+3`、`2+4`、`1+2`、`3+4`、`1`、`2`、`3`、`4` | `auto` | `fourDeckRole=auto\|13\|24\|12\|34\|1\|2\|3\|4` | `four_deck_role` | 开启 `Show Linked Player` 时显示，切换重启 Engine；两台选同一轨时双方提示警告（5.3.0.4 旧称 4-Deck Role） |
+| 25 | `Layout → ENGINEX VIEW PRESET` | `Deck Role` / 碟轨角色 / 碟軌角色 | `2 Decks` 下可选 `Auto`、`1`、`2`、`3`、`4`（`1` 和 `2` 保存为 `1+3` 和 `2+4`，`Layer` 键照常可用；有第三、四台播放机时除外）；`4 Decks` 下可选全部 9 项：`Auto`、`1+3`、`2+4`、`1+2`、`3+4`、`1`、`2`、`3`、`4` | `auto` | `fourDeckRole=auto\|13\|24\|12\|34\|1\|2\|3\|4` | `four_deck_role` | 开启 `Show Linked Player` 时显示，切换重启 Engine；两台选同一轨时双方提示警告（5.3.0.4 旧称 4-Deck Role） |
 | 26 | `Layout → ENGINEX VIEW PRESET` | `Shadow Deck Mode` / 影子轨模式 / 影子軌模式 | 切换 `Auto`、`All Engine Mode`、`All CDJ Mode` | `auto` | `shadowMode=auto\|engine\|cdj` | `shadow_mode` | 实时切换无需重启 Engine（#201） |
 | 27 | `Settings → Services` | `Remote Load (LAN API)` / 远程加载（局域网 API） / 遠端載入（區域網路 API） | 开启后局域网内持访问码的客户端可经 `/api/remote-load` 把 U 盘 / SD 卡上的歌加载到空闲轨道；正在播放的轨道不会被加载；只能在碟机上开关（网页控制台不提供，`POST /api/ui` 带 `remoteLoad` 返回 403）；接口见 `docs/remote-load-api.md` | 关 | `remoteLoad=0\|1` | `remote_load` | - |
 | 28 | `Settings → Services` | `Spotify Audio Source` / Spotify 音源 / Spotify 音源 | `Auto`（自动）/ `Deezer` / `NetEase`（网易云）/ `Beatport` / `Apple Music` / `SoundCloud` | `auto` | `spotifySource=auto\|deezer\|netease\|beatport\|applemusic\|soundcloud` | `spotify_source` | 与 `:8080` 网页控制台 `Spotify audio source` 双向同步，`!root.scOff("gateway")` |
@@ -164,7 +164,7 @@
 
 | 行为 | 位置 | 说明 |
 |---|---|---|
-| `Silent Cue`（静音 Cue） | `Profile → Playback → Censor Button Behavior`（配置 → 播放 → Censor 键行为） | 原厂按板子标志隐藏；补丁在 `/Engine/Deck1/SilentCue` 存在时放开 |
+| `Silent Cue`（静音 Cue） | `Profile → Playback → Censor Button Behavior`（配置 → 播放 → Censor 键行为） | 原厂只给 SYSTEM ONE：只有机型标志 `Config.device.hasSilentCue` 为真，Engine 才会造出让碟机静音的部分。hook 给所有带 Censor 键的机型（PRIME 4、4+、4 G2、PRIME 2、SC LIVE 2、SC LIVE 4、SC5000/M、SC6000/M）打开这个标志；没有该键的机型（PRIME GO、PRIME GO+、Mixstream）保持隐藏 |
 | `Link Beat Jump / Loop Size Controls` | `Profile → Cues/Loops`（配置 → Cue / Loop） | 补丁将 `active: Config.audio.deck.beatJump.canLinkToAutoLoop` 放开为 `active: true`；`Smart Loops` 为原厂自带条目（未改） |
 | 波形缩远到 30 秒（#77） | `Settings → Device → Encoder Behavior = Waveform Zoom` | 一体机原厂 10 秒，钩子写 `Config.ui.waveform.maximumZoomSecs`=30 |
 | `Stems List` 开关 | `Profile → Library`（配置 → 曲库） | armhf 全机型强制可见（AZ04 保持原厂） |
@@ -211,7 +211,7 @@
 | 服务 | 登录方式 |
 |---|---|
 | 网易云 | 用网易云音乐 App 扫码 |
-| Spotify | 方式 A（推荐）：Spotify App「连接设备」里点 `EngineX OS`，约 1 秒绑定，无需 Client ID；方式 B：音源列表点 Spotify 右侧「扫码登录」，手机完成 OAuth 或填凭证。曲目为 320kbps Ogg Vorbis 原生直连，不走 Deemix / 网易云 |
+| Spotify | 方式 A（推荐）：Spotify App「连接设备」里点 `EngineX OS`，约 1 秒绑定，无需 Client ID；方式 B：音源列表点 Spotify 右侧「扫码登录」，手机完成 OAuth 或填凭证。声音来自已登录的另一项服务（`Spotify Audio Source` / Spotify 音源） |
 | Deezer | 音源列表点 Deezer 右侧「扫码登录」，手机上粘贴自己的 ARL（页面教程教怎么在电脑上从 Cookie 里复制），自动识别歌单并同步到本机下载引擎解锁 FLAC；或只填资料页链接（只读公开歌单，不能下载） |
 | SoundCloud | 用户名或主页链接；私密歌单在"高级"里填 `oauth_token` |
 | Beatport | 邮箱 + 密码，只保存令牌 |
@@ -229,7 +229,7 @@
 |---|---|---|
 | 五合一静态二进制 | `enginex-suite`（多入口：`rb-bridge`、`stream-sync`、`engine-guardian`、`stems-processor`、`enginex-deemixd`） | `enginex-suite-exec` 首次从 `.xz` 解到 `<DATA>/bin`，按内容哈希刷新 |
 | `stream-sync` | `stream-sync.service`，`:8080`，CPU3 | Web 控制台、流媒体网关（假装 TIDAL 的本机网关，`/au/oauth2/*`、`/v1/*`）、下载 / 分析队列、OTA、设置接口、影子轨道、Wi-Fi 传歌、重定位、Wi-Fi/网络栈吞吐优化 |
-| `enginex-deemixd` | `127.0.0.1:6595` | Deezer 直连下载队列（无损 FLAC / 320k），Deezer 曲目和网易云「Deemix 优先」通道使用；Spotify 走原生直连，不经过它 |
+| `enginex-deemixd` | `127.0.0.1:6595` | Deezer 直连下载队列（无损 FLAC / 320k），Deezer 曲目和网易云「Deemix 优先」通道使用；Spotify 曲目的声音来自已登录的另一项服务 |
 | `rb-bridge` | 挂载钩子 + `rb-bridge.service --prolink` | 挂载时 2 秒内转换 Rekordbox 导出（歌单、Hot Cue、Memory Cue、Loop、拍线）；`--prolink` 只收 Pro DJ Link，不写库；`--watch` 已退役（立即退出） |
 | `engine-guardian` | 挂载钩子 `--heal-mount --data-only` | 修复异常拔盘损坏的库数据；`--watch` 已退役，服务不启用 |
 | `engine-ui-guard` | `engine.service` 的 pre / post / stop | 连续 3 次 15 s 内崩溃进安全模式；补写 TIDAL 账号条目（避免原厂的 "Connect to your Engine DJ Profile" 弹窗）；4 碟布局的手柄分配改写与角色解析；每次 Engine 启动后重跑 `enginex-perf-tune`；退出原因为 Analytics 变更或出厂重置失败时拉起 Engine |
@@ -246,7 +246,7 @@
 | 能力 | 说明 |
 |---|---|
 | UI 包替换 | 把 Engine 内嵌的 Qt 资源换成 `<DATA>/ui/packs/<语言>/`；设置、翻译、波形配色、流媒体、控制中心磁贴都在这里 |
-| 解锁 | Stems 实时分轨与曲库 Stems 歌单（全机型）、蓝牙 / 蓝牙分配、远程 Stems 处理器、HFS+ 启用、波形缩远 30 秒、Silent Cue |
+| 解锁 | Stems 实时分轨与曲库 Stems 歌单（全机型）、蓝牙 / 蓝牙分配、远程 Stems 处理器、HFS+ 启用、波形缩远 30 秒、Silent Cue（带 Censor 键的机型） |
 | 底座与常驻内存 | `5.4.0.1` 全系升级至官方 Engine OS `5.4.0`（`5.4.0`、`5.4.0-sclive4`、`5.4.0-az04`），移除 `5.0.4`/`5.3.0` 兼容路径、5.0.4 专用主总线 Echo Out、主总线 Pioneer FX 死代码与 `#172` Hi-Fi Output 补偿链路；armhf `libengine-ui-hook.so` 的 `mlockall` 常驻 BSS 从 `56.8 MiB` 降至 `41.5 MiB`（净省约 `15.3 MiB` 物理内存），同时保留每通道 Color FX（Sweep FX 旋钮）、PRIME 4 Beat FX 选型与原生 Transition FX |
 | DSP 防爆音 | 21 个挂点：FX 开关 / 切换 128 帧淡变、NaN / Inf 清除、AutoGate 相位清零、Flanger 电平补偿（#54）、SweepFx 限幅、变速 / 跳转 / Nudge 的非法值丢弃、采样器事件、主输出软限幅（第 21 个，#58） |
 | SQLite | `synchronous=NORMAL`、`temp_store=MEMORY`、`cache_size=-8000`；遥测库改 `:memory:` |

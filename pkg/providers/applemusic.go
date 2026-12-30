@@ -14,11 +14,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // AppleMusic reads playlists from Apple Music's catalog (public playlist and
@@ -82,11 +83,11 @@ func (l AppleMusicLink) URL() string {
 }
 
 var (
-	amLinkRE    = regexp.MustCompile(`^https?://(?:geo\.|beta\.)?music\.apple\.com/(?:([a-z]{2})/)?(playlist|album)/(?:[^/?#]+/)?((?:pl\.[A-Za-z0-9._-]+)|[0-9]+)`)
-	amStore     = regexp.MustCompile(`^[a-z]{2}$`)
-	amScriptTag = regexp.MustCompile(`(?i)<(?:script|link)\b[^>]*\b(?:src|href)=["']([^"']+\.js(?:\?[^"'\s>]*)?)["']`)
-	amAssetPath = regexp.MustCompile(`/assets/[^"'\s<>]+\.js(?:\?[^"'\s<>]*)?`)
-	amJWT       = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}`)
+	amLinkRE    = lazyre.New(`^https?://(?:geo\.|beta\.)?music\.apple\.com/(?:([a-z]{2})/)?(playlist|album)/(?:[^/?#]+/)?((?:pl\.[A-Za-z0-9._-]+)|[0-9]+)`)
+	amStore     = lazyre.New(`^[a-z]{2}$`)
+	amScriptTag = lazyre.New(`(?i)<(?:script|link)\b[^>]*\b(?:src|href)=["']([^"']+\.js(?:\?[^"'\s>]*)?)["']`)
+	amAssetPath = lazyre.New(`/assets/[^"'\s<>]+\.js(?:\?[^"'\s<>]*)?`)
+	amJWT       = lazyre.New(`eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}`)
 )
 
 const maxAppleMusicScripts = 8

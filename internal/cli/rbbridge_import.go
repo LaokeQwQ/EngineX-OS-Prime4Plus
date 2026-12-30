@@ -140,10 +140,18 @@ func importJob(ctx context.Context, mount string, verify bool) error {
 		rep.Done()
 		return nil
 	}
-	if err != nil && !(errors.Is(err, bridge.ErrFilesUnreadable) && r.Publish) {
+	full := errors.Is(err, bridge.ErrNoRoom)
+	if full && rwHFS(mount) { // is never remounted
+		rep.Fail(err)
+		return err
+	}
+	if err != nil && !full && !(errors.Is(err, bridge.ErrFilesUnreadable) && r.Publish) {
 		return err // rep.Fail kept the error for the browser; the next import's Start clears it
 	}
-	if !r.Publish {
+	if full {
+		// The stick filled up under its first library, which is gone again: put in anew, it is shown from the unit.
+		log.Printf("rb-bridge: %v", err)
+	} else if !r.Publish {
 		rep.Done()
 		return nil
 	}
@@ -154,7 +162,9 @@ func importJob(ctx context.Context, mount string, verify bool) error {
 	}
 	// The remount helper refreshes publication status after this handoff.
 	// Published by a remount (#301); the hook stops this job when the remount unmounts the stick.
-	log.Printf("rb-bridge: the stage of %s holds what a window applies; a remount publishes it", mount)
+	if !full {
+		log.Printf("rb-bridge: the stage of %s holds what a window applies; a remount publishes it", mount)
+	}
 	rep.Publishing()
 	if err = startRemount(mount); err != nil {
 		log.Printf("rb-bridge: %v", err)
@@ -193,7 +203,7 @@ func convertLocked(ctx context.Context, mount string, rep *usbLoadingReporter, v
 		OnDemand: rbOnDemandEnabled(),
 		Progress: func(done, total int) { rep.Report(done, total, false) },
 	})
-	if err != nil && ctx.Err() == nil && !errors.Is(err, rbstate.ErrNoSnapshot) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, rbstate.ErrNoSnapshot) && !errors.Is(err, bridge.ErrNoRoom) {
 		rep.Fail(err)
 	}
 	return r, true, err

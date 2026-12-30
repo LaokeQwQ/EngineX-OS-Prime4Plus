@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/Cd1s/EngineX-OS/pkg/enginedb"
@@ -131,21 +132,46 @@ func TestTrackMetadataQueuesWhenLibraryIsOpen(t *testing.T) {
 	}
 }
 
-func TestTrackMetadataKeepsStockEditQueuedWhenDriveIsAbsent(t *testing.T) {
+// The page on the unit was told "queued" for a song whose drive is not on this unit, one of a linked player for example, and for a song
+// that the drive's library does not have: nothing was kept anywhere (#606; the hot cues have refused it since #485).
+func TestAnEditThatIsKeptNowhereIsRefused(t *testing.T) {
 	media := t.TempDir()
-	s := New(Config{AccessToken: "t", MediaRoot: media, UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
-	req := httptest.NewRequest(http.MethodPost, "/v1/enginex/track-metadata", bytes.NewBufferString(`{"drive":"USB","trackId":7,"stockEdit":true,"genre":"Queued"}`))
-	req.RemoteAddr = "127.0.0.1:43210"
-	rec := httptest.NewRecorder()
-	s.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	var response trackMetadataResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+	dbDir := filepath.Join(media, "STICK", "Engine Library", "Database2")
+	if err := os.MkdirAll(filepath.Join(media, "EMPTY"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if !response.Pending || response.Genre != "Queued" {
-		t.Fatalf("response=%+v", response)
+	if err := os.MkdirAll(dbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dbDir, "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, filename TEXT, genre TEXT, comment TEXT, label TEXT); INSERT INTO Track VALUES (1,'../Music/A.mp3','A.mp3','Old','','')`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	s := New(Config{AccessToken: "t", MediaRoot: media, UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	for _, c := range []struct {
+		name, body string
+		code       int
+	}{
+		{"a drive that is not here", `{"drive":"USB","trackId":7,"stockEdit":true,"genre":"Lost"}`, http.StatusBadRequest},
+		{"no drive at all", `{"trackId":7,"stockEdit":true,"genre":"Lost"}`, http.StatusBadRequest},
+		{"a drive without a library", `{"drive":"EMPTY","trackId":7,"stockEdit":true,"genre":"Lost"}`, http.StatusConflict},
+		{"a song the library does not have", `{"drive":"STICK","trackId":7,"stockEdit":true,"genre":"Lost"}`, http.StatusConflict},
+		{"the song itself", `{"drive":"STICK","trackId":1,"stockEdit":true,"genre":"New"}`, http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/enginex/track-metadata", bytes.NewBufferString(c.body))
+		req.RemoteAddr = "127.0.0.1:43210"
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, req)
+		if rec.Code != c.code || strings.Contains(rec.Body.String(), "pending") {
+			t.Errorf("%s: status %d, want %d; %s", c.name, rec.Code, c.code, rec.Body)
+		}
+	}
+	if left, err := filepath.Glob(filepath.Join(media, "*", "Engine Library", "Database2", enginedb.PendingFile)); err != nil || left != nil {
+		t.Errorf("queues: %q %v", left, err)
 	}
 }

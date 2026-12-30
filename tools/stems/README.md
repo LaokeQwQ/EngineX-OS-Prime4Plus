@@ -7,7 +7,12 @@ Run this service on a Mac or PC on the same Wi-Fi / LAN as your deck for high-qu
 1. Install **Python 3** (`python3` on macOS/Linux, or from <https://www.python.org> on Windows).
 2. In the extracted installer folder, start the service:
    - **macOS**: double-click `stems/run-home-worker.command` in Finder (or run `./stems/run-home-worker.sh` in a terminal)
+     - Or one of the three files that start without a question (made by Andrea Piccione): `STEMS-LAN.command` for High quality with the units in your own network, `STEMS-SD.command` for the songs on an SD card or USB drive, `STEMS-REMOTE.command` for a unit that is somewhere else. A copy on the Desktop works too: it takes the newest installer in Downloads, on the Desktop or in Documents. There is a picture for each in `stems/icons`: open it, press Cmd+A and Cmd+C, select the file, press Cmd+I, click the small picture at the top left and press Cmd+V.
+     - PyTorch HTDemucs: `./stems/run-home-worker.sh --engine torch`
+     - MLX HTDemucs: `./stems/run-home-worker.sh --engine mlx`
+     - Automatic selection: `./stems/run-home-worker.sh --engine auto`
    - **Linux**: `./stems/run-home-worker.sh`
+   - **macOS or Linux, step by step for a drive** (made by jacekruf): `./stems/start-stems.sh` in a terminal. It asks for the drive, the quality, the playlists and the part, shows a summary and starts only when you say yes. It also lists what is missing and copies Stems from another drive.
    - **Windows**: double-click `stems\run-home-worker.bat` (or run `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1` in PowerShell)
    - *(Optional lightweight spectral mode without PyTorch)*: pass `hpss` at the end of the command. It is basic quality, not a neural network. Decks on EngineX OS 5.3.0.5 or later do not use it: their own separator scored higher in our tests, so they separate the track themselves and say so on the Stems status line.
 3. A GPU is recommended for `htdemucs` (NVIDIA CUDA or Apple Silicon); without one it runs on the CPU and takes longer. `--engine mlx` requires Apple Silicon macOS and the `demucs-mlx` and `mlx` packages.
@@ -26,7 +31,12 @@ Run this service on a Mac or PC on the same Wi-Fi / LAN as your deck for high-qu
 1. 在电脑上安装 **Python 3**（macOS / Linux 自带或安装 `python3`，Windows 可从 <https://www.python.org> 下载）。
 2. 在解压后的安装器目录启动服务：
    - **macOS**：在访达双击 `stems/run-home-worker.command`（或在终端运行 `./stems/run-home-worker.sh`）
+     - 或者双击三个直接启动的文件之一（由 Andrea Piccione 制作）：`STEMS-LAN.command` 为同一网络里的碟机做高音质分轨，`STEMS-SD.command` 处理 SD 卡或 U 盘里的歌曲，`STEMS-REMOTE.command` 用于不在同一地点的碟机。复制到桌面也能用：它会使用“下载”、桌面或“文稿”里最新的安装器。`stems/icons` 里有对应的图标：打开图片，按 Cmd+A 和 Cmd+C，选中文件后按 Cmd+I，点左上角的小图标，再按 Cmd+V。
+     - PyTorch HTDemucs：`./stems/run-home-worker.sh --engine torch`
+     - MLX HTDemucs：`./stems/run-home-worker.sh --engine mlx`
+     - 自动选择：`./stems/run-home-worker.sh --engine auto`
    - **Linux**：`./stems/run-home-worker.sh`
+   - **macOS 或 Linux，按提示一步步处理磁盘**（由 jacekruf 制作）：在终端运行 `./stems/start-stems.sh`。它会依次询问磁盘、音质、歌单和要处理的部分，列出汇总，确认后才开始。它也能列出还缺哪些分轨，以及从另一个磁盘复制分轨。
    - **Windows**：双击 `stems\run-home-worker.bat`（或在 PowerShell 运行 `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`）
    - *（可选轻量频谱模式，免装 PyTorch）*：在命令末尾加 `hpss`。它是基础音质，不是神经网络。EngineX OS 5.3.0.5 及以后的碟机不会使用它：碟机自己的分离在我们的测试里得分更高，所以改由碟机本机分轨，并在 Stems 状态行写明。
 3. `htdemucs` 建议使用显卡（NVIDIA CUDA 或 Apple Silicon）；没有显卡时用 CPU 运行，耗时更长。`--engine mlx` 需要 Apple Silicon macOS 以及 `demucs-mlx`、`mlx` 软件包。
@@ -45,7 +55,12 @@ Run this service on a Mac or PC on the same Wi-Fi / LAN as your deck for high-qu
 1. 在電腦上安裝 **Python 3**（macOS / Linux 內建或安裝 `python3`，Windows 可自 <https://www.python.org> 下載）。
 2. 在解壓後的安裝器目錄啟動服務：
    - **macOS**：在 Finder 雙擊 `stems/run-home-worker.command`（或在終端機執行 `./stems/run-home-worker.sh`）
+     - 或者雙擊三個直接啟動的檔案之一（由 Andrea Piccione 製作）：`STEMS-LAN.command` 為同一網路裡的播放機做高音質分軌，`STEMS-SD.command` 處理 SD 卡或隨身碟裡的歌曲，`STEMS-REMOTE.command` 用於不在同一地點的播放機。複製到桌面也能用：它會使用「下載項目」、桌面或「文件」裡最新的安裝器。`stems/icons` 裡有對應的圖示：打開圖片，按 Cmd+A 和 Cmd+C，選取檔案後按 Cmd+I，點左上角的小圖示，再按 Cmd+V。
+     - PyTorch HTDemucs：`./stems/run-home-worker.sh --engine torch`
+     - MLX HTDemucs：`./stems/run-home-worker.sh --engine mlx`
+     - 自動選擇：`./stems/run-home-worker.sh --engine auto`
    - **Linux**：`./stems/run-home-worker.sh`
+   - **macOS 或 Linux，按提示一步步處理磁碟**（由 jacekruf 製作）：在終端機執行 `./stems/start-stems.sh`。它會依次詢問磁碟、音質、歌單和要處理的部分，列出摘要，確認後才開始。它也能列出還缺哪些分軌，以及從另一個磁碟複製分軌。
    - **Windows**：雙擊 `stems\run-home-worker.bat`（或在 PowerShell 執行 `powershell -ExecutionPolicy Bypass -File .\stems\run-home-worker.ps1`）
    - *（可選輕量頻譜模式，免裝 PyTorch）*：在指令末尾加上 `hpss`。它是基礎音質，不是神經網路。EngineX OS 5.3.0.5 及以後的播放機不會使用它：播放機自己的分離在我們的測試裡得分更高，所以改由播放機本機分軌，並在 Stems 狀態列寫明。
 3. `htdemucs` 建議使用顯示卡（NVIDIA CUDA 或 Apple Silicon）；沒有顯示卡時以 CPU 執行，耗時更長。`--engine mlx` 需要 Apple Silicon macOS 以及 `demucs-mlx`、`mlx` 套件。

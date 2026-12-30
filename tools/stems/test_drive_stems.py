@@ -456,7 +456,7 @@ class TroubleTests(Drive):
 
 
 class LauncherTests(Drive):
-    def ask(self, typed, high=False, drives=None, wait=5):
+    def ask(self, typed, high=False, drives=None, wait=5, drive_only=False):
         r, w = os.pipe()
         if typed is not None:
             os.write(w, typed.encode())
@@ -466,7 +466,7 @@ class LauncherTests(Drive):
         (home / 'high.ok').touch() if high else (home / 'high.ok').unlink(missing_ok=True)
         with os.fdopen(r) as keys, mock.patch.dict(os.environ, {'ENGINEX_STEMS_HOME': str(home)}), mock.patch.object(sys, 'stdin', keys), mock.patch.object(d, 'drives', return_value=[str(self.root)] if drives is None else drives), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            d.offer(wait)
+            d.offer(wait, drive_only=drive_only)
         os.close(w)
         return out.getvalue(), err.getvalue()
 
@@ -528,12 +528,22 @@ class LauncherTests(Drive):
 
     def test_no_question_when_there_is_nothing_to_do(self):
         self.assertEqual(self.ask('', drives=[]), ('', ''))
+        self.assertIn('No SD card or USB drive', self.ask('', drives=[], drive_only=True)[1])
         self.song(1)
+        if os.name == 'posix':  # the keyboard of Windows is another one
+            out, err = self.ask('\n', drive_only=True)
+            self.assertEqual(out, '--drive\n%s\n' % self.root)
+            self.assertNotIn('Help the units in the network', err)
+        out, err = self.ask(None, wait=0.05, drive_only=True)
+        self.assertEqual(out, '')
+        self.assertNotIn('network', err)
         self.stems('Stems', '1 %s.stems' % UUID)
         self.assertEqual(self.ask(''), ('', ''))
+        self.assertIn('already has Stems', self.ask('', drive_only=True)[1])
         self.db.close()
         (self.lib / 'Database2/m.db').write_bytes(b'not a library')
         self.assertEqual(self.ask(''), ('', ''))
+        self.assertTrue(self.ask('', drive_only=True)[1].strip())
 
 
 class Coded:

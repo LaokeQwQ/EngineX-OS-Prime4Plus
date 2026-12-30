@@ -182,6 +182,22 @@ static void test_engine(const char *filename) {
     decode(image, auth_q, auth_d, suffix, 2, auth_key, url);
     assert(!strcmp(url, "http://127.0.0.1:8080/au//"));
     assert(!memcmp(image + aac_off, "mp3", 4));
+    unsigned note_sites = 0; // the crash reporter's notes: the function is left at once, and it is the one that both writers of a note call
+    for (size_t i = 0; i < build->edit_count; i++)
+        if (build->edits[i].feature == HF_TELEMETRY_BLOCK) {
+            const struct engine_edit *e = &build->edits[i];
+            uint32_t word;
+            memcpy(&word, e->replacement, 4);
+            assert(e->group == EDIT_ONE && e->size == 8 && word == 0xd65f03c0u && !memcmp(e->replacement + 4, e->expected + 4, 4)); // ret
+            unsigned calls = 0;
+            for (uint32_t at = 0x3d0000u; at + 4 <= 0x1f00000u; at += 4) {
+                memcpy(&word, image + at, 4);
+                calls += word == (0x94000000u | (((e->offset - at) >> 2) & 0x3ffffffu));
+            }
+            assert(calls == 2);
+            note_sites++;
+        }
+    assert(note_sites == 1);
     image[build->edits[0].offset] ^= 0xff;
     assert(edit_state((uintptr_t)image, &build->edits[0]) == 0);
     free(image);
@@ -746,7 +762,7 @@ static void test_rec_stream(const char *filename) {
     size_t first = build->edit_count, count = 0;
     for (size_t i = 0; i < build->edit_count; i++)
         if (build->edits[i].group == EDIT_REC_STREAM) { if (first > i) first = i; count++; }
-    assert(count == 8 && first + 8 == build->edit_count && build->edit_count == 28);
+    assert(count == 8 && first + 8 == build->edit_count && build->edit_count == 29);
     // nop / mov w22,#0 x2 / mov w0,#0 / mov w27,#0 / b <loop tail> / b <menu> / nop
     const uint32_t want[8] = {0xd503201f, 0x52800016, 0x52800016, 0x52800000, 0x5280001b, 0, 0, 0xd503201f};
     const uint32_t target[8] = {0, 0, 0, 0, 0, 0x9db420u, 0x9eabe4u, 0};
@@ -1286,6 +1302,13 @@ __attribute__((noinline, noipa)) static void call_a64_sret_stub(void *stub, void
     );
 }
 
+#include "test_no_drive_library.h"
+
+static int no_drive_refused_a64(const char *path) {
+    void *out_sp[2] = {NULL, NULL};
+    return get_or_create_db_a64_check(out_sp, NULL, &path);
+}
+
 static void test_readonly_media_az04(const char *filename) {
     size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
     uchar *elf = map_image(filename, &len);
@@ -1366,6 +1389,7 @@ static void test_readonly_media_az04(const char *filename) {
     assert(az04_goc_orig_calls == 2 && az04_goc_seen_x1 == &p_root && out_sp[0] == (void *)(uintptr_t)0x1111222233334444ULL);
 
     ro_statvfs_override = NULL;
+    check_no_drive_library(no_drive_refused_a64);
     is_readonly_orig = NULL;
     db_is_readonly_orig = NULL;
     printf("#477 AZ04 read-only media hooks (%s): trampolines, +0x88 root path, live x8 sret stub, #451 the deck's own library: PASS\n", build->name);
@@ -1410,13 +1434,14 @@ static void test_jp24_lc6000_az04(const char *filename) {
     assert(img != MAP_FAILED);
     uintptr_t base = (uintptr_t)img;
 
-    /* 1. Kill-switch off (lc6000-usb-hub disabled) leaves jp24_config untouched. */
+    /* 1. Both switches off leaves jp24_config untouched. */
     memcpy(img + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20);
     memcpy(img + b->jp24_str_ctor_fn, b->jp24_str_ctor_prefix16, sizeof b->jp24_str_ctor_prefix16);
     memcpy(img + b->jp24_vec_assign_fn, b->jp24_vec_assign_prefix16, sizeof b->jp24_vec_assign_prefix16);
     memcpy(img + b->jp24_str_dtor_fn, b->jp24_str_dtor_prefix16, sizeof b->jp24_str_dtor_prefix16);
     hf_reload();
     hf_runtime_off(HF_LC6000_USB_HUB);
+    hf_runtime_off(HF_SILENT_CUE);
     assert(!install_jp24_lc6000_hook(base, page));
     assert(!memcmp(img + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20));
     hf_reload();
@@ -1456,7 +1481,7 @@ static void test_jp24_lc6000_az04(const char *filename) {
     jp24_str_dtor = mock_jp24_str_dtor;
     mock_jp24_ctor_calls = mock_jp24_assign_calls = mock_jp24_dtor_calls = 0;
     memset(mock_jp24_assigned, 0, sizeof mock_jp24_assigned);
-    unsigned char fake_cfg[0x340] __attribute__((aligned(16)));
+    unsigned char fake_cfg[0x400] __attribute__((aligned(16)));
     memset(fake_cfg, 0, sizeof fake_cfg);
     void *entry_ptr = img + b->jp24_config_fn;
     void *ret_cfg = NULL;
@@ -1476,9 +1501,37 @@ static void test_jp24_lc6000_az04(const char *filename) {
     memcpy(&vbegin, fake_cfg + 0x2d0u, sizeof vbegin);
     memcpy(&vend, fake_cfg + 0x2d8u, sizeof vend);
     assert(vend - vbegin == 32u);
+    /* Silent Cue: the mark the deck's constructor asks for, and no other byte beside it. */
+    assert(fake_cfg[0x37d] == 0 && fake_cfg[0x37e] == 1 && fake_cfg[0x37f] == 0);
     /* Second call when already populated must be a no-op. */
     sc_jp24_add_lc6000(fake_cfg);
     assert(mock_jp24_ctor_calls == 1 && mock_jp24_assign_calls == 1 && mock_jp24_dtor_calls == 1);
+    hf_runtime_off(HF_SILENT_CUE);
+    memset(fake_cfg, 0, sizeof fake_cfg);
+    sc_jp24_config(fake_cfg);
+    assert(fake_cfg[0x37e] == 0 && mock_jp24_assign_calls == 2);
+
+    /* Silent Cue alone installs the same wrapper but must not configure a controller. */
+    hf_reload();
+    hf_runtime_off(HF_LC6000_USB_HUB);
+    assert(!mprotect(img + b->jp24_config_fn / page * page, page, PROT_READ | PROT_WRITE));
+    memcpy(img + b->jp24_config_fn, b->jp24_config_prefix20, sizeof b->jp24_config_prefix20);
+    if (!install_jp24_lc6000_hook(base, page)) {
+        fputs("Silent Cue alone did not install the JP24 wrapper\n", stderr);
+        exit(1);
+    }
+    assert(cat[0] == 0x58000050u && quad(&cat[2]) == (uint64_t)(uintptr_t)jp24_config_wrap);
+    jp24_str_ctor = mock_jp24_str_ctor;
+    jp24_vec_assign = mock_jp24_vec_assign;
+    jp24_str_dtor = mock_jp24_str_dtor;
+    memset(fake_cfg, 0, sizeof fake_cfg);
+    x8_reg = fake_cfg;
+    __asm__ volatile("blr %2" : "=r"(x0_reg), "+r"(x8_reg) : "r"(entry_ptr)
+                     : "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11",
+                       "x12", "x13", "x14", "x15", "x16", "x17", "x30", "memory", "cc");
+    assert(x0_reg == fake_cfg && fake_cfg[0x37e] == 1 && mock_jp24_assign_calls == 2);
+    hf_reload();
+    sc_jp24_config(NULL);
 
     munmap(img, img_len);
     printf("#356 AZ04 JP24 LC6000 config hook (%s): ELF prologues, GOT trampoline, sret wrapper live exec, JC20 populated: PASS\n", b->name);
@@ -1752,7 +1805,7 @@ static void rb_reset(void) {
 
 // The row fill of a rekordbox stick's load (install_rekordbox_analysis) on the real image: SQLite's bind functions are
 // found in Engine's own API table and redirected, only Engine's two track reads ask for the drive, and the original call
-// still gets every argument. A changed entry, or rb-bridge switched off, patches nothing.
+// still gets every argument. A changed entry, or rb-bridge, Stems and the gateway switched off, patches nothing.
 static const char *rbs_test_sql, *rbs_test_main;
 static int rbs_test_drives, rbs_test_binds;
 static void *rbs_test_args[4];
@@ -1766,13 +1819,10 @@ static int rbs_test_text(void *stmt, int i, const char *text, int64_t n, void (*
     return 7;
 }
 
-static void test_rekordbox_analysis_az04(const char *filename) {
-    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
-    uchar *image = map_image(filename, &len);
-    select_elf_build(image);
+// SQLite's table in the mapped program, with what the loader does to it: its RELATIVE relocations.
+static uint64_t *sqlite_table(uchar *image) {
     const uintptr_t base = (uintptr_t)image;
     uint64_t *api = (uint64_t *)(image + build->sqlite_api);
-    // What the loader does to the table: its RELATIVE relocations.
     const ElfW(Ehdr) *eh = (const void *)image;
     const ElfW(Shdr) *sh = (const void *)(image + eh->e_shoff);
     int slots = 0;
@@ -1784,6 +1834,38 @@ static void test_rekordbox_analysis_az04(const char *filename) {
                 api[(r[k].r_offset - build->sqlite_api) / 8] = base + (uint64_t)r[k].r_addend, slots++;
     }
     assert(slots > 150 && api[55] == base + build->sqlite_exec);
+    return api;
+}
+
+// The cues that follow a song to its copy with Stems need the same place as the bridge for rekordbox sticks, and keep it when that is
+// switched off (No. 85 of the code check).
+static void test_stems_binding_az04(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *image = map_image(filename, &len);
+    select_elf_build(image);
+    const uint64_t *api = sqlite_table(image);
+    const uint32_t bind = (uint32_t)(api[5] - (uintptr_t)image), text = (uint32_t)(api[10] - (uintptr_t)image);
+    char off[] = "/tmp/stems-on-XXXXXX";
+    int fd = mkstemp(off);
+    assert(fd >= 0 && write(fd, "rb-bridge\ngateway\n", 18) == 18 && !close(fd));
+    const char *saved_hf = hf_path;
+    hf_path = off, hf_reload();
+    install_rekordbox_analysis((uintptr_t)image, page);
+    assert(redirected(image, bind, rbx_bind) && redirected(image, text, rbx_bind_text));
+    assert(!sc_rbs_enabled && rbx_bind_text_original == rbs_bind_text_stock); // and no row of a drive is filled
+    hf_path = saved_hf, hf_reload();
+    unlink(off);
+    rb_reset();
+    munmap(image, len);
+    puts("AZ04 Stems cues: the bind hooks stay with rb-bridge off, and fill no drive's row: PASS");
+}
+
+static void test_rekordbox_analysis_az04(const char *filename) {
+    size_t len, page = (size_t)sysconf(_SC_PAGESIZE);
+    uchar *image = map_image(filename, &len);
+    select_elf_build(image);
+    const uintptr_t base = (uintptr_t)image;
+    const uint64_t *api = sqlite_table(image);
     const uint64_t bind = api[5], text = api[10];
     uchar was[2][16];
     memcpy(was[0], (void *)bind, 16), memcpy(was[1], (void *)text, 16);
@@ -1799,7 +1881,7 @@ static void test_rekordbox_analysis_az04(const char *filename) {
     }
     char off[] = "/tmp/rbs-off-XXXXXX";
     int fd = mkstemp(off);
-    assert(fd >= 0 && write(fd, "rb-bridge\ngateway\n", 18) == 18 && !close(fd));
+    assert(fd >= 0 && write(fd, "rb-bridge\ngateway\nstems\n", 24) == 24 && !close(fd)); // nobody is left who needs it
     const char *saved_hf = hf_path;
     hf_path = off, hf_reload();
     install_rekordbox_analysis(base, page);
@@ -2141,7 +2223,7 @@ int main(int argc, char **argv) {
     rbw_setup();
     test_rekordbox_guard();
     test_rekordbox_wave();
-    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_rekordbox_analysis_az04(argv[i]); test_rekordbox_sites_az04(argv[i]); test_rekordbox_row_az04(argv[i]); test_stems_row_az04(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
+    for (int i = 1; i < argc; i++) { test_engine(argv[i]); test_lane_c_az04_decisions(); test_px_az04_stock(argv[i]); test_reverb_az04_stock(argv[i]); test_az04_stream_replay_a64(); test_rec_stream(argv[i]); test_instant_double_track_length(argv[i]); test_sqlite(argv[i]); test_rekordbox_analysis_az04(argv[i]); test_stems_binding_az04(argv[i]); test_rekordbox_sites_az04(argv[i]); test_rekordbox_row_az04(argv[i]); test_stems_row_az04(argv[i]); test_dsp(argv[i]); test_bt_send(argv[i]); test_shadow_follow_sites(argv[i]); test_drive_protect_az04(argv[i]); test_cfx(argv[i]); test_track_gain_az04(argv[i]); test_readonly_media_az04(argv[i]); test_jp24_lc6000_az04(argv[i]); test_overview_rgb_3band_az04(argv[i]); }
     const char *oa = getenv("AZ04_OFFLINE_ANALYZER");
     if (oa) test_offline_analyzer(oa);
     return 0;

@@ -47,7 +47,7 @@ var (
 // release called tag: the hash of the tag and a newline, which is exactly the content of the
 // RELEASE-TAG.txt file the release build writes. A deck knows the tag it is offered, so it checks
 // the entry without downloading the file; the build host's sha256sum -c checks it against the file.
-// Release file names carry the version but not the "-rN" revision, so this entry is what ties a
+// A file name proves nothing (before 5.4.0.6 it did not even say the "-rN" revision), so this entry is what ties a
 // genuine manifest and its files to one release tag.
 func TagDigest(tag string) string {
 	sum := sha256.Sum256([]byte(tag + "\n"))

@@ -46,6 +46,7 @@ type window struct {
 	browseDirty    bool                    // live snapshot saved or committed in OnDemand mode
 	left           bool                    // work that would not end before the kill was left to the job
 	built          bool                    // library was built fresh from exports; holds no legacy artwork
+	first          bool                    // the stick had no library to keep: whatever is written is its first one (noroom.go)
 	missingCovers  int                     // tracks with artwork missing AlbumArt linkage left for next/window
 	pendingRepairs int                     // stock-OA rows left over on an OnDemand mount that hit its deadline
 	owedLeft       int                     // rows whose cues are owed the window did not look at (cues_owed.go)
@@ -175,6 +176,7 @@ func (w *window) run() (err error) {
 	if err = w.open(); err != nil {
 		return err
 	}
+	w.first = w.lib == nil
 	prevStamp := w.snap.Stamp
 	if w.lib != nil && prevStamp != "" && prevStamp != w.view.Stamp {
 		w.exportChanged = true
@@ -593,7 +595,7 @@ func (w *window) count() {
 		}
 		switch {
 		case t != nil && (t.Native || t.Perf == rbstate.PerfMissing):
-		case t == nil || t.EngineID == 0 || t.Row != vt.Hash:
+		case t == nil || t.EngineID == 0 || rowBehind(t, vt):
 			p.Rows++
 		case !w.o.OnDemand && t.Perf == rbstate.PerfNone:
 			p.Perf++
@@ -632,14 +634,14 @@ func (w *window) build() error {
 	}
 	stage, err := rbstate.StageRoot()
 	if err != nil {
-		return err
+		return localStageErr{err}
 	}
 	if err = os.MkdirAll(stage, 0o700); err != nil {
-		return err
+		return localStageErr{err}
 	}
 	tmp, err := os.MkdirTemp(stage, "build-")
 	if err != nil {
-		return err
+		return localStageErr{err}
 	}
 	defer os.RemoveAll(tmp)
 	all := make([]int, max(len(w.view.Tracks), len(w.view.Lists)))
@@ -653,7 +655,7 @@ func (w *window) build() error {
 		return w.putLists(b, all[:len(w.view.Lists)])
 	})
 	if err != nil {
-		return err
+		return localStageErr{err}
 	}
 	w.snap.LibraryUUID = uuid
 	w.st.done("build", "%d rows, %d lists, on the deck's disk", len(ids), len(w.snap.Lists))

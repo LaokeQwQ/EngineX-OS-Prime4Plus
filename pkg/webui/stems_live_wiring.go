@@ -28,6 +28,7 @@ type instantStemsState struct {
 type liveDeckFeed struct {
 	path       string
 	lastFrame  int64
+	loop       stems.FrameRange
 	rate       int
 	epoch      uint64
 	loadCancel context.CancelFunc
@@ -340,6 +341,14 @@ func (s *Server) feedLiveStemsDecks(decks []deckState) {
 			continue
 		}
 		prev.rate = rate
+		loop := liveStemsLoop(d, rate)
+		// An IN at the first frame has the same coordinates as no loop.
+		if !d.Loop && d.LoopStatus != nil && *d.LoopStatus == 1 && d.LoopIn == 0 {
+			loop.EndFrame = -1
+		}
+		if loop != prev.loop && svc.ctrl.FeedLoop(deck, path, loop) {
+			prev.loop = loop
+		}
 		if d.Scratch || frame < prev.lastFrame || frame-prev.lastFrame > int64(rate)*2 {
 			if err := svc.ctrl.FeedSlide(deck, path, frame); err == nil {
 				prev.lastFrame = frame
@@ -350,6 +359,18 @@ func (s *Server) feedLiveStemsDecks(decks []deckState) {
 			}
 		}
 	}
+}
+
+// liveStemsLoop is the loop a deck is in, in frames. While its IN is pressed and its OUT still to come it has no end.
+func liveStemsLoop(d deckState, rate int) stems.FrameRange {
+	at := func(ms float64) int64 { return int64(math.Round(ms / 1000 * float64(rate))) }
+	switch {
+	case d.Loop && d.LoopIn >= 0 && d.LoopOut > d.LoopIn:
+		return stems.FrameRange{StartFrame: at(d.LoopIn), EndFrame: at(d.LoopOut)}
+	case !d.Loop && d.LoopIn > 0 && d.LoopStatus != nil && *d.LoopStatus == 1:
+		return stems.FrameRange{StartFrame: at(d.LoopIn)}
+	}
+	return stems.FrameRange{}
 }
 
 func (s *Server) loadInstantStemsSetting() bool {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/engineproc"
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // engineProcRoot is /proc; tests point it at a tree of their own.
@@ -81,7 +82,7 @@ type recordingPart struct {
 	from, to float64
 }
 
-var partOfWAV = regexp.MustCompile(`(?i)(\.part\d+)?\.wav$`)
+var partOfWAV = lazyre.New(`(?i)(\.part\d+)?\.wav$`)
 
 // recordingParts are the files of the recording saved as wav. Engine never overwrites: a taken name, also its own
 // Session-0001.wav while it levels the recording, becomes <name>_1.wav, _2 and so on. A recording longer than its file limit

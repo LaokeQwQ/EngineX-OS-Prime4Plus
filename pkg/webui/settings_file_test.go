@@ -143,7 +143,7 @@ func TestTheSettingsOfAnotherModel(t *testing.T) {
 func TestAFileThatIsNone(t *testing.T) {
 	_, do, read := settingsUnit(t, "SCLIVE4", "lang=en\n")
 	before := read()
-	for _, body := range []string{"", "[]", "{}", `{"enginex":"settings","version":2,"settings":"lang=es\n"}`, `{"enginex":"settings","version":1,"settings":""}`, `{"enginex":"settings","version":1,"what":1}`,
+	for _, body := range []string{"", "[]", "{}", `{"enginex":"settings","version":2,"settings":"lang=es\n"}`, `{"enginex":"settings","version":1,"what":1}`,
 		`{"enginex":"settings","version":1,"settings":"` + strings.Repeat("x", settingsFileLimit) + `"}`} {
 		if w := do("POST", "/api/settings-file", body); w.Code < 400 || w.Code > 499 {
 			t.Errorf("%.60s: %d", body, w.Code)
@@ -167,5 +167,27 @@ func TestAStrangerGetsNoSettings(t *testing.T) {
 		if w.Code != http.StatusUnauthorized {
 			t.Errorf("%s: %d", method, w.Code)
 		}
+	}
+}
+
+func TestEmptySettingsFileMeansDefaults(t *testing.T) {
+	_, do, _ := settingsUnit(t, "SCLIVE4", "lang=en\n")
+	empty := `{"enginex":"settings","version":1,"settings":""}`
+	if w := do("POST", "/api/settings-file", empty); w.Code != http.StatusOK {
+		t.Fatalf("empty settings: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestUnreadableSettingsAreNotExportedAsEmpty(t *testing.T) {
+	s, do, _ := settingsUnit(t, "SCLIVE4", "lang=en\n")
+	path := filepath.Join(s.uiDir(), "settings.conf")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if w := do("GET", "/api/settings-file", ""); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unreadable settings export: %d %s", w.Code, w.Body)
 	}
 }

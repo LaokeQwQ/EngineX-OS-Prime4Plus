@@ -79,7 +79,8 @@ static inline void sc_grid_begin(struct sc_grid *g, double begun, int block, int
 static inline int sc_grid_gap(const struct sc_grid *g, int gap, float stretch, float *const *in, float *const *out) {
     const int n = gap > 0 ? (int)(((float)gap - g->part) * stretch) : 0;
     for (int i = 0; i < n; i++) {
-        const float at = (float)gap - (float)(n - i) / stretch;
+        // Never in front of what was given: a deck that starts before its song, through a resampler, can have begun a few frames behind the place that was asked for.
+        const float back = (float)gap - (float)(n - i) / stretch, at = back > 0 ? back : 0;
         const int whole = (int)at;
         for (unsigned c = 0; c < 2; c++) {
             const float four[4] = {in[c][whole > 0 ? whole - 1 : 0], in[c][whole], in[c][whole + 1], in[c][whole + 2]};

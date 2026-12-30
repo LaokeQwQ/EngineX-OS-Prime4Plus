@@ -52,6 +52,7 @@ printf 'inmusic,jc11\0rockchip,rk3288\0' > "$R/sys/firmware/devicetree/base/comp
 cp "$HERE/../../rootfs-overlay/etc/enginex/version.txt" "$R/etc/enginex/version.txt"
 printf 'lang=en\nsources=tidal,netease,spotify,deezer,soundcloud,beatport,applemusic\nknown=tidal,netease,spotify,deezer,soundcloud,beatport,applemusic\nscope=soundcloud\nanalysis_engine=beatgridx\n' > "$R/data/enginex/ui/settings.conf"
 printf '{"UserID":5405001,"Username":"Harbour Nights"}' > "$R/data/enginex/state/soundcloud-owner.json"
+printf '{"enabled":true,"slots":"after-grid","program":"serato"}' > "$R/data/enginex/ui/traktor-import.json" # the import page as a Serato user leaves it (#591)
 # Machine commands are stand-ins: the page must never reach the host's.
 for c in reboot poweroff shutdown systemctl kexec timedatectl hwclock rfkill iw connmanctl bluetoothctl busctl; do
     printf '#!/bin/sh\nexit 0\n' > "$R/tmp/fake/$c"; chmod 755 "$R/tmp/fake/$c"

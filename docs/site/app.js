@@ -53,7 +53,7 @@
   };
 
   const SHOT_DIR = { s: "zh-CN", t: "zh-TW", e: "en" };
-  const SHOT_V = "2026122321";
+  const SHOT_V = "2026122701";
   const GH = "https://github.com/Cd1s/EngineX-OS";
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];

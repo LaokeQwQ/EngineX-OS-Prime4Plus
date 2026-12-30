@@ -27,6 +27,20 @@ class WorkerFixesTests(unittest.TestCase):
         with self.assertRaises(OSError):
             ra.read(16)
 
+    def test_partial_writes_preserve_inline_packet_flush(self):
+        class Partial(io.BytesIO):
+            def write(self, data):
+                return super().write(data[:3])
+
+        out = Partial()
+        with mock.patch.object(out, 'flush') as flush:
+            worker.header_write(out, flush=False, aac=8)
+            worker.write_all(out, b'12345678')
+            flush.assert_not_called()
+            worker.header_write(out, returnFrames=0)
+            flush.assert_called_once_with()
+        self.assertEqual(out.getvalue(), b'aac=8\n\n12345678returnFrames=0\n\n')
+
     def test_threaded_encoder_broken_pipe_does_not_deadlock(self):
         class _FakeEncoder:
             def session(self):

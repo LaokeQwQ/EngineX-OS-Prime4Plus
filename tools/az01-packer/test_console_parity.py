@@ -50,6 +50,8 @@ FIELDS_CHANGED = {
 }
 # What a control can send now and could only send rounded before: request then -> request now.
 FINER = {"/api/ui?micFxAmount=50": "/api/ui?micFxAmount=51"}  # as in FIELDS_CHANGED
+# #505: the import page starts on the drive that is plugged in; it stood on the NAS, its menu's only entry while the drives were not known yet.
+FINER.update({"/api/traktor/import?source=nas&folder=" + rest: "/api/traktor/import?drive=DJ-STICK&folder=" + rest for rest in ("v-tkFolder&preview=1", "v-tkFolder", "Music%2Fx&overwrite=1")})
 # Controls that are not shown themselves at any address, because something else stands for them.
 STANDS_FOR = {
     "#guest": "the buttons Me and A guest on the service's page set it",

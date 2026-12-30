@@ -80,9 +80,9 @@ func TestCommunityModDownload(t *testing.T) {
 		t.Fatal("expected exact catalog archive from Pages")
 	}
 	// Keep coverage of the separate GitHub release redirect path.
-	original := communityCatalog
-	defer func() { communityCatalog = original }()
-	communityCatalog = append([]communityMod(nil), original...)
+	prev := communityCatalog
+	defer func() { communityCatalog = prev }()
+	communityCatalog = append([]communityMod(nil), currentCommunityCatalog()...)
 	for i := range communityCatalog {
 		if communityCatalog[i].ID == id {
 			communityCatalog[i].SourceURL = "https://github.com/example/theme/releases/tag/v3.1.3"

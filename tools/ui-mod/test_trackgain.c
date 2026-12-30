@@ -542,6 +542,41 @@ static void test_player_smoother_and_master_hook(void) {
     tg_level = SC_TG_OFF;
     for (int i = 0; i < 200; i++) hook_master_output(NULL, NULL, 0, NULL, 2, out, 256);
     assert(m0[255] > 0.08f);
+    /* Track Gain switched on in the middle of a song: Auto-Gain's boost goes back without a step (it was gone from one sample to the next), and then nothing of it is left. */
+    float last = m0[255];
+    tg_level = 0;
+    for (int i = 0; i < 400; i++) {
+        hook_master_output(NULL, NULL, 0, NULL, 2, out, 256);
+        assert(fabsf(m0[0] - last) < 0.002f);
+        last = m0[255];
+    }
+    assert(fabsf(m0[255] - 0.05f) < 1e-6f);
+    /* The same with a song Track Gain has a gain for, 12 dB, and it comes 50 ms after the setting (a unit's own thread brings it): at no moment is the song louder than
+     * it is to be. Both gains stood on it for a moment, 6 dB too much. With no gain for any song the boost goes slowly, as above. */
+    tg.player_mode = 1;
+    for (int late = 0; late <= 1; late++) {
+        const int comes = late ? 9 : 0; /* blocks of 256 at 48 kHz */
+        tg_level = SC_TG_OFF;
+        publish(0, SC_TG_VALID | SC_TG_PEAK_KNOWN, -9.0f - 12.0412f, -26.0f);
+        track_gain_poll();
+        memset(master_gain, 0, sizeof master_gain);
+        memset(gain_heard, 0, sizeof gain_heard);
+        for (int i = 0; i < 3000; i++) hook_master_output(NULL, NULL, 0, NULL, 2, out, 256);
+        assert(m0[255] > 0.14f && m0[255] < 0.142f); /* +9 dB */
+        last = m0[255];
+        tg_level = 0;
+        float most = 0.0f;
+        for (int i = 0; i < 400; i++) {
+            if (i == comes) track_gain_poll();
+            hook_master_output(NULL, NULL, 0, NULL, 2, out, 256);
+            for (int k = 0; k < 256; k++) {
+                assert(fabsf(m0[k] - last) < 0.002f);
+                last = m0[k];
+                if (i >= comes && last > most) most = last;
+            }
+        }
+        assert(fabsf(last - 0.2f) < 1e-3f && most < 0.2f * 1.005f);
+    }
 
     if (tg_status_fd >= 0) { close(tg_status_fd); tg_status_fd = -1; }
     unlink(SC_TG_APPLIED_PATH);

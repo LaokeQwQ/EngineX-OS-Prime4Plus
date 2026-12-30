@@ -197,6 +197,14 @@ func (s *Server) alsoOnData(drive, rel string) bool {
 	return err != nil || !os.SameFile(data, here)
 }
 
+// deckSongFile is the file on this unit that a deck names, "" for a song of another unit's drive and for a name that fits two files.
+func (s *Server) deckSongFile(net string) string {
+	if own := s.ownLinkUUID(); own != "" && netTrackHost(net) != own {
+		return ""
+	}
+	return lineKeepFile(net, shadowDataRoot, s.mediaRoot())
+}
+
 // driveOfDeckTrack finds the one drive and row that are the track a deck names.
 func (s *Server) driveOfDeckTrack(ctx context.Context, trackID int64, trackURI, networkPath string) (string, string, int64, error) {
 	plain, decoded := deckForms(networkPath, trackURI)

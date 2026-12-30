@@ -248,7 +248,10 @@ func TestShadowPerfFromPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	peaks := enginedb.TrackDataPeaks(track, overview)
+	// Turned round: the copy gets the row's 68 bytes with no peaks. The source's row has none, and its service puts a guess from the
+	// overview there; a copy that calculated with the guess showed other heights than the source, whose Engine learns the real ones.
+	peaks := make([]byte, 68)
+	copy(peaks, track)
 	var want bytes.Buffer
 	want.WriteString("EXPF")
 	binary.Write(&want, binary.LittleEndian, uint32(1))

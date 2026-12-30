@@ -995,15 +995,27 @@ int main(void) {
         }
         sc_rbb_no_openat2 = 0;
         /* 2026-11-29 (twin): Engine's library thread serves a cover over Link after opening it O_RDWR|O_CREAT, as
-         * it opens m.db. It gets the picture, read-only (a write fails), and nothing is created on the stick. */
+         * it opens m.db. It gets the picture, and nothing is created on the stick. */
         int hfd = sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDWR | O_CREAT | O_LARGEFILE | O_CLOEXEC, 0666);
         if (hfd < 0) {
             fprintf(stderr, "LINK COVER FAIL: the O_RDWR|O_CREAT cover open Engine serves Link from got no picture\n");
             return 1;
         }
         assert(read(hfd, got, sizeof got) == (ssize_t)hn && memcmp(got, hbytes, hn) == 0);
-        assert(write(hfd, "x", 1) < 0);
+        /* 2026-12-27 (strace of the real Engine): through this open a player that plays the song over Link writes the cover
+         * back for its history entry, ftruncate to 0 first. Read-only, that failed (EINVAL), the player's job threw and the
+         * entry was lost. It must be taken, and the stick's picture stays as it is. */
+        if (ftruncate(hfd, 0) != 0 || pwrite(hfd, "over Link", 9, 0) != 9) {
+            fprintf(stderr, "LINK WRITE FAIL: the cover written back over Link was refused: %s\n", strerror(errno));
+            return 1;
+        }
         close(hfd);
+        {
+            uint8_t after[256];
+            int raw = open(hfile, O_RDONLY);
+            assert(raw >= 0 && read(raw, after, sizeof after) == (ssize_t)hn && memcmp(after, hbytes, hn) == 0);
+            close(raw);
+        }
         char hlib_art[PATH_MAX], hreal[PATH_MAX];
         path_fmt(hlib_art, sizeof hlib_art, hstick, "/Engine Library/Artwork");
         assert(access(hlib_art, F_OK) != 0);
@@ -1013,11 +1025,31 @@ int main(void) {
         path_fmt(hreal, sizeof hreal, hlib_art, "/HIDDENSTEM.jpg");
         assert(sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDWR | O_TRUNC, 0) < 0 && errno == EROFS);
         assert(sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDWR | O_CREAT | O_EXCL, 0666) < 0 && errno == EROFS);
-        assert(sc_rbb_cover_open(openat, AT_FDCWD, req, O_WRONLY | O_CREAT | O_TRUNC, 0666) < 0 && errno == EROFS);
         assert(access(hreal, F_OK) != 0);
+        /* 2026-12-27 (strace of the real Engine): a history entry of a song with a cover is written with its cover saved under
+         * the same name, a whole new file. Refused, the job failed and the entry was lost. It is taken and thrown away:
+         * nothing is created on the stick, and reads keep getting rekordbox's picture. */
+        int save = O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE | O_CLOEXEC;
+        int wfd = sc_rbb_cover_open(openat, AT_FDCWD, req, save, 0666);
+        if (wfd < 0) {
+            fprintf(stderr, "HISTORY COVER FAIL: the cover Engine saves with a history entry was refused: %s\n", strerror(errno));
+            return 1;
+        }
+        struct stat wst;
+        assert(write(wfd, realbytes, sizeof realbytes) == (ssize_t)sizeof realbytes);
+        assert(fsync(wfd) == 0 && fstat(wfd, &wst) == 0 && wst.st_size == (off_t)sizeof realbytes);
+        close(wfd);
+        assert(access(hreal, F_OK) != 0);
+        hfd = sc_rbb_cover_open(openat, AT_FDCWD, req, O_RDONLY | O_CLOEXEC, 0);
+        assert(hfd >= 0 && read(hfd, got, sizeof got) == (ssize_t)hn && memcmp(got, hbytes, hn) == 0);
+        close(hfd);
         char wreq[PATH_MAX], wfile[PATH_MAX];
         path_fmt(wreq, sizeof wreq, hstick, "/Engine Library/Artwork/WIDESTEM.jpg");
         path_fmt(wfile, sizeof wfile, hlib_art, "/WIDESTEM.jpg");
+        wfd = sc_rbb_cover_open(openat, AT_FDCWD, wreq, save, 0666);
+        assert(wfd >= 0 && write(wfd, "x", 1) == 1);
+        close(wfd);
+        assert(access(wfile, F_OK) != 0);
         if (sc_rbb_cover_open(openat, AT_FDCWD, wreq, O_RDWR | O_CREAT | O_CLOEXEC, 0666) >= 0 || access(wfile, F_OK) == 0) {
             fprintf(stderr, "ROUND 3 FAIL: a read-write open of a cover that cannot be served fell through to the stick\n");
             return 1;

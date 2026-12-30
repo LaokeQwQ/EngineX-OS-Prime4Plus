@@ -16,6 +16,7 @@ var writableOpens = map[string]string{
 	"pkg/enginedb/hold.go":          "the rule itself: OpenLibraryRW refuses a context without the volume's lock; HoldLibrary is the hold of a replacement",
 	"pkg/enginedb/library.go":       "the bridge's library: a window's, under ConvertAtMount's volume lock, or the job's own next library",
 	"pkg/enginedb/mirror.go":        "the job's own next library (.rb-next.db), a window's only under the volume lock",
+	"pkg/bridge/rollback.go":        "plays back the journal of a change that was cut off: only inside ConvertAtMount, which holds the volume's lock, and only while Engine has not been told of the drive",
 	"pkg/dbhealer/db.go":            "the healer's opener: for writing only inside healMountContext, which holds the volume's lock; CheckCopy opens the hook's stage copy",
 	"pkg/dbhealer/reserve.go":       "the reserve rebuild: the volume's lock and its own exclusive hold; the other open is the rebuilt copy",
 	"pkg/analyzer/library.go":       "the stream download import: its caller, pkg/webui/jobs.go, takes the volume's lock around each import",

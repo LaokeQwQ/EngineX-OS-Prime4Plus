@@ -228,6 +228,13 @@ if [ -n "$client" ]; then
     panel+=(CTLSEQ_MIXER_IDENTITY="$(python3 -I "$HERE/panel_identity.py" "$R" "$b" Mixer)" CTLSEQ_CLIENT_NAME="$client" CTLSEQ_PORT_NAME="$client MIDI 1"
         SBX_MIXER=1 SBX_RECORDS_LATE=1 SBX_SCENARIO_WAV=/tmp/record3.wav SBX_SCENARIO_PAIR3_WAV=/tmp/record4.wav SBX_TRIGGER_FILE=/tmp/records-turn)
 fi
+if [ "$b" = JP21 ]; then
+    # SC LIVE 4: Deck 1 is the AUX pair and Deck 2 is MIC 1/2.  The fixture
+    # places two computed records in the two 16-bit halves of the JP21 input.
+    panel+=(SBX_MULTI=1 SBX_HALVES=1 SBX_PAIR1=0 SBX_PAIR2=1 SBX_RECORDS_LATE=1
+        SBX_SCENARIO_WAV=/tmp/record1.wav SBX_SCENARIO_PAIR3_WAV=/tmp/record2.wav
+        SBX_TRIGGER_FILE=/tmp/records-turn)
+fi
 start() { # normal | film
     local splash=(ENGINEX_BOOTVID=0) args=(-noSplashScreen)
     [ "$1" != film ] || { splash=(ENGINEX_BOOTVID_BIN=/mnt/ex/enginex-bootvid); args=(); }

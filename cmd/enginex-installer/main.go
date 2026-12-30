@@ -73,7 +73,7 @@ type options struct {
 	USB                           usb.Backend
 	AirDAddr, EAASAddr            string        // StageLinQ and EAAS UDP listen addresses
 	AirDWait                      time.Duration // how long to listen
-	Subnets                       []string      // "192.168.1" prefixes to scan; nil = this machine's /24s
+	Subnets                       []string      // "192.168.1" prefixes (or whole addresses) to scan; nil = this machine's networks
 	UIPort, SSHPort               int
 	WorkDir                       string
 	WaitUSB                       time.Duration
@@ -357,18 +357,56 @@ func listenEAASContext(ctx context.Context, o *options) map[string]bool {
 }
 
 func localSubnets() []string {
-	var out []string
-	seen := map[string]bool{}
 	addrs, _ := net.InterfaceAddrs()
+	return subnetsOf(addrs)
+}
+
+// subnetsOf names the /24s to look through: the computer's own ones first. Some routers give out one network that is larger (192.168.4.0/22),
+// and the deck gets an address in another part of it (#613): up to a /22 all of it is looked through. Of a larger one only the computer's part.
+// Where two /24s of such a network meet, .255 and .0 are addresses like any other: they stand at the end, one by one.
+func subnetsOf(addrs []net.Addr) []string {
+	var out, more, between []string
+	seen := map[string]bool{}
 	for _, a := range addrs {
 		n, ok := a.(*net.IPNet)
 		if !ok || n.IP.IsLoopback() || n.IP.To4() == nil {
 			continue
 		}
-		p := strings.Join(strings.Split(n.IP.String(), ".")[:3], ".")
+		ip := n.IP.To4()
+		p := fmt.Sprintf("%d.%d.%d", ip[0], ip[1], ip[2])
 		if !seen[p] {
 			seen[p], out = true, append(out, p)
 		}
+		if ones, bits := n.Mask.Size(); bits == 32 && ones >= 22 && ones < 24 {
+			first, parts := ip.Mask(n.Mask), 1<<(24-ones)
+			for i := range parts {
+				p := fmt.Sprintf("%d.%d.%d", first[0], first[1], int(first[2])+i)
+				more = append(more, p)
+				if i > 0 {
+					between = append(between, p+".0")
+				}
+				if i < parts-1 {
+					between = append(between, p+".255")
+				}
+			}
+		}
+	}
+	for _, p := range append(more, between...) {
+		if !seen[p] {
+			seen[p], out = true, append(out, p)
+		}
+	}
+	return out
+}
+
+// hostsOf names the addresses of a /24, or the one that was given whole.
+func hostsOf(p string) []string {
+	if strings.Count(p, ".") == 3 {
+		return []string{p}
+	}
+	out := make([]string, 0, 254)
+	for i := 1; i < 255; i++ {
+		out = append(out, fmt.Sprintf("%s.%d", p, i))
 	}
 	return out
 }
@@ -427,7 +465,7 @@ func isDeckUI(c *http.Client, host string, port int) bool {
 	return ok
 }
 
-// scanLAN probes every host of the /24s with 64 workers.
+// scanLAN probes every host of the /24s with 64 workers: two seconds for one of them, seven for four.
 // shortcut: only EngineX's web UI is probed, so a deck without it is found by StageLinQ
 // alone; SSH banners are not scanned, as a bare port 22 says nothing about a deck.
 func scanLAN(ctx context.Context, o *options) map[string]string {
@@ -456,11 +494,11 @@ func scanLAN(ctx context.Context, o *options) map[string]string {
 	}
 send:
 	for _, p := range prefixes {
-		for i := 1; i < 255; i++ {
+		for _, h := range hostsOf(p) {
 			select {
 			case <-ctx.Done():
 				break send
-			case jobs <- fmt.Sprintf("%s.%d", p, i):
+			case jobs <- h:
 			}
 		}
 	}
@@ -522,6 +560,10 @@ func discover(ctx context.Context, o *options) []deck {
 	wg.Wait()
 	var out []deck
 	for _, d := range byIP {
+		// What the scan has found by itself needs no beacon, and one that is heard beside it takes nothing away from it (#613).
+		if d.Known && d.UIBoard != "" {
+			d.FromEAAS = false
+		}
 		if m, _, ok := lookupBoard(d.UIBoard); ok {
 			if d.Name == "" || d.Name == "Unverified EAAS device" {
 				d.Name = m.Name
@@ -800,13 +842,93 @@ func obtainBundle(ctx context.Context, o *options, prefix string) (*bundleInfo, 
 }
 
 func localBundle(dir, prefix string) string {
-	local, _ := filepath.Glob(filepath.Join(dir, prefix+"-*-EngineX-OS-*-Update.img"))
-	if len(local) == 0 {
-		local, _ = filepath.Glob(filepath.Join(dir, prefix+"-*"+bundleSuffix))
+	path, _ := localPackage(dir, prefix, "")
+	return path
+}
+
+// The offline cache (version empty) and the files beside the installer can both
+// contain a stale image and a Data Bundle from a different release. Let the
+// kept list choose across both formats. The caller still verifies the result.
+func localPackage(dir, prefix, version string) (string, error) {
+	entries, err := os.ReadDir(dir) // a literal directory, including names like "Downloads [DJ]"
+	if err != nil {
+		return "", err
 	}
-	sort.Slice(local, func(i, j int) bool { return mtime(local[i]).After(mtime(local[j])) })
-	if len(local) > 0 {
-		return local[0]
+	type candidate struct {
+		path     string
+		image    bool
+		modified time.Time
+		revision int
+	}
+	var files []candidate
+	base := prefix + "-" + version + "-EngineX-OS-"
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || (version != "" && !strings.HasPrefix(name, base)) {
+			continue
+		}
+		// Both generations use the image naming scheme. Only Gen-2 takes a raw bundle.
+		image := isGen2UpdateImgName(name, prefix)
+		if !image {
+			if !isGen2BundleName(name, prefix) || (version != "" && name != base+"Data-Bundle.tar.gz") {
+				continue
+			}
+			if _, ok := bundleModel(name); !ok {
+				continue
+			}
+		}
+		c := candidate{path: filepath.Join(dir, name), image: image, revision: revisionOf(name)}
+		if version == "" {
+			c.modified = mtime(c.path) // stat each cached package once, never in the sort
+		}
+		files = append(files, c)
+	}
+	if len(files) == 0 {
+		return "", nil
+	}
+	// When both are listed, keep preferring the image. Equal timestamps
+	// (e.g. after unpacking) go by revision, then ReadDir's file-name order.
+	sort.SliceStable(files, func(i, j int) bool {
+		a, b := files[i], files[j]
+		if a.image != b.image {
+			return a.image
+		}
+		if !a.modified.Equal(b.modified) {
+			return a.modified.After(b.modified)
+		}
+		return a.revision > b.revision
+	})
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.path
+	}
+	return ofKeptRelease(dir, paths), nil
+}
+
+var fileRevision = regexp.MustCompile(`-r([0-9]{2})-Update\.img$`)
+
+// revisionOf is the number of the re-release a file name carries (...-JP07-r02-Update.img), 0 for a name without one.
+func revisionOf(name string) int {
+	if m := fileRevision.FindStringSubmatch(name); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return n
+	}
+	return 0
+}
+
+// ofKeptRelease picks one of paths, all in dir: the first that the list of the release kept in dir names, because a
+// folder can hold the files of several releases and only one list (discussion 554). Without such a file the first one is
+// returned, and verifyCached says what is wrong with it.
+func ofKeptRelease(dir string, paths []string) string {
+	if sums, err := os.ReadFile(filepath.Join(dir, sumsFile)); err == nil {
+		for _, p := range paths {
+			if _, err := releasesig.LookupSHA256(sums, filepath.Base(p)); err == nil {
+				return p
+			}
+		}
+	}
+	if len(paths) > 0 {
+		return paths[0]
 	}
 	return ""
 }
@@ -819,31 +941,9 @@ func ownVersionPackage(o *options, prefix string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Dir(exe)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	path, err := localPackage(filepath.Dir(exe), prefix, installerVersion)
+	if err != nil || path == "" {
 		return "", err
-	}
-	base := prefix + "-" + installerVersion + "-EngineX-OS-"
-	var path string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if !strings.HasPrefix(name, base) {
-			continue
-		}
-		if strings.HasSuffix(name, "-Update.img") {
-			path = filepath.Join(dir, name)
-			break
-		}
-		if name == base+"Data-Bundle.tar.gz" {
-			path = filepath.Join(dir, name)
-		}
-	}
-	if path == "" {
-		return "", nil
 	}
 	if o.release, err = verifyCached(path); err != nil {
 		return "", err

@@ -11,12 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/audioheader"
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
 	_ "modernc.org/sqlite"
 )
@@ -51,7 +51,7 @@ type MP3GridReport struct {
 	Interrupted bool `json:"interrupted,omitempty"`
 }
 
-var engineXMP3CommentRe = regexp.MustCompile(`^\[\d+k\] MP3 \d+ Hz; FLAC unavailable$`)
+var engineXMP3CommentRe = lazyre.New(`^\[\d+k\] MP3 \d+ Hz; FLAC unavailable$`)
 
 func isEngineXMP3Path(p string) bool {
 	for _, prefix := range []string{"../Music/Stream/", "Music/Stream/", "../Stream/", "Stream/", "../Wi-Fi Drop/", "Wi-Fi Drop/"} {

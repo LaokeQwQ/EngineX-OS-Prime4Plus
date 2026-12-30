@@ -3,7 +3,8 @@
  *
  * tc_synth_sample() gives the stereo signal of a timecode record at a fractional carrier cycle, so a test can play it at
  * any speed profile (steady, wow and flutter, scratches, stop and start) and knows the exact record position behind every
- * sample. Bits come from xwax's own definitions; the waveform matches test_dvs_decoder.c.
+ * sample. Bits come from xwax's own definitions; the waveform matches test_dvs_decoder.c. That of the second-generation
+ * Traktor record was measured on a real one (#506).
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -59,15 +60,48 @@ static inline int tc_synth_open(struct tc_synth *s, const char *profile, double 
 
 static inline void tc_synth_close(struct tc_synth *s) { free(s->bits); s->bits = NULL; }
 
+/* A second-generation Traktor record says its bits with the middle of the tone: both channels are moved to the same side, by more than a third of the tone, for about a turn and
+ * a half, and lie a little on the other side for ten turns after it. Its tone is as loud for a 1 as for a 0. Measured on a record from the shop, at three places of it, by asking for
+ * each bit what it does to the turns around it: the same at all three. This is that answer, as a sum of seven bells {height, middle, width}, in turns and in parts of the tone; it is
+ * off by 0.008. */
+#define TC_MK2_BEFORE 4
+#define TC_MK2_BEHIND 14
+#define TC_MK2_STEPS 32
+#define TC_MK2_TONE 0.65 /* the tone's part of the full level: the rest is for its middle */
+static inline double tc_mk2_middle(const struct tc_synth *s, double cyc) {
+    static const double bell[7][3] = {{0.381, 0.63, 0.42}, {-0.110, -1.84, 0.25}, {0.078, -0.86, 0.24}, {-0.167, 3.12, 0.35}, {-0.058, 6.20, 2.65}, {0.059, -2.83, 0.25},
+                                      {-0.062, 1.64, 0.18}};
+    static double of[(TC_MK2_BEFORE + TC_MK2_BEHIND) * TC_MK2_STEPS + 1];
+    static int known;
+    if (!known) {
+        for (int i = 0; i <= (TC_MK2_BEFORE + TC_MK2_BEHIND) * TC_MK2_STEPS; i++)
+            for (int b = 0; b < 7; b++) {
+                const double x = ((double)i / TC_MK2_STEPS - TC_MK2_BEFORE - bell[b][1]) / bell[b][2];
+                of[i] += bell[b][0] * exp(-0.5 * x * x);
+            }
+        known = 1;
+    }
+    const double at = cyc + 0.5, turn = floor(at), in = (at - turn) * TC_MK2_STEPS;
+    const int cell = in < TC_MK2_STEPS - 1 ? (int)in : TC_MK2_STEPS - 1;
+    const double part = in - cell;
+    double sum = 0.0;
+    for (int q = -TC_MK2_BEHIND + 1; q <= TC_MK2_BEFORE; q++) { /* the bit q turns further on */
+        const double k = turn + q;
+        const size_t i = k < 0.0 ? 0u : (size_t)k < s->nbits ? (size_t)k : s->nbits - 1u;
+        const double *f = of + (TC_MK2_BEFORE - q) * TC_MK2_STEPS + cell, h = f[0] + part * (f[1] - f[0]);
+        sum += s->bits[i] ? h : -h;
+    }
+    return sum;
+}
+
 /* The record at `cyc` carrier cycles from its start, at full level 1.0. */
 static inline void tc_synth_sample(const struct tc_synth *s, double cyc, double *l, double *r) {
     int f = s->def->flags;
     double ph = 2.0 * M_PI * cyc;
     if (f & TIMECODER_TRAKTOR_MK2) {
-        double k = floor(cyc);
-        size_t i = k < 0.0 ? 0u : (size_t)k < s->nbits ? (size_t)k : s->nbits - 1u;
-        *l = (s->bits[i] ? 1.0 : 4500.0 / 23500.0) * sin(ph);
-        *r = 14000.0 / 23500.0 * cos(ph);
+        const double middle = tc_mk2_middle(s, cyc);
+        *l = TC_MK2_TONE * (sin(ph) + middle);
+        *r = TC_MK2_TONE * (cos(ph) + middle);
         return;
     }
     double k = floor(cyc + 0.25);
@@ -92,6 +126,15 @@ static inline void tc_without_preamp(double *pcm, size_t frames, double rate) {
                 pcm[i * 2 + (size_t)c] = k ? y : y * up;
             }
         }
+}
+
+/* And what is left of that on an input of a few kOhm: with it the coil of the cartridge takes the treble from `corner` Hz on, 6 dB an octave. */
+static inline void tc_through_coil(double *pcm, size_t frames, double rate, double corner) {
+    const double k = 1.0 - exp(-2.0 * M_PI * corner / rate);
+    for (int c = 0; c < 2; c++) {
+        double y = 0.0;
+        for (size_t i = 0; i < frames; i++) pcm[i * 2 + (size_t)c] = y += k * (pcm[i * 2 + (size_t)c] - y);
+    }
 }
 
 /* A turntable through a phono input: level follows the needle's speed (flat above half speed), channel gain and azimuth

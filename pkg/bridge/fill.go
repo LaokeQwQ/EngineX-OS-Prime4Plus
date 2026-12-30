@@ -218,6 +218,9 @@ func FillInBackground(ctx context.Context, mount string, o FillOptions) (FillRes
 			log.Printf("rb-bridge: rows and lists of %s are in the next library (exports read in %s, %s); publish=%v", mount, read.Sub(loaded).Round(time.Millisecond), pace, res.Publish)
 			return res, nil
 		}
+		if snap == nil && outOfRoom(err) {
+			err = giveUpFirstLibrary(ctx, mount, dbDir, view.view.sources(), err)
+		}
 		if snap == nil || !errors.Is(err, errNoNext) {
 			return res, err
 		}
@@ -487,7 +490,7 @@ func pendingRowsForView(view *View, snap *rbstate.Snapshot) int {
 		t := snap.Tracks[vt.Key]
 		switch {
 		case t != nil && (t.Native || t.Perf == rbstate.PerfMissing):
-		case t == nil || t.EngineID == 0 || t.Row != vt.Hash:
+		case t == nil || t.EngineID == 0 || rowBehind(t, &vt):
 			pending++
 		}
 	}

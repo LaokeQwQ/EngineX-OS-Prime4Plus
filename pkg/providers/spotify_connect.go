@@ -20,13 +20,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	authpb "github.com/devgianlu/go-librespot/proto/spotify"
 	"golang.org/x/crypto/pbkdf2"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // SpotifyConnectInfo represents the Zeroconf getInfo response payload.
@@ -119,7 +120,7 @@ func (k *SpotifyConnectKey) DecryptBlob(clientKey, blob string) ([]byte, error) 
 	return out, nil
 }
 
-var spotifyTrackIDRe = regexp.MustCompile(`^[A-Za-z0-9]+$`)
+var spotifyTrackIDRe = lazyre.New(`^[A-Za-z0-9]+$`)
 
 // spotifyIV is the constant 16-byte IV for Spotify audio CTR decryption: 72e067fbddcbcf77ebe8bc643f630d93
 var spotifyIV = []byte{

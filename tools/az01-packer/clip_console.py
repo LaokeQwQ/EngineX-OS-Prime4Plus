@@ -180,6 +180,7 @@ PICTURES = {
     "24b-spotify-source-console": ("s-music.spotify", "s-music.spotify", "$('spState').textContent", "$('spotifySource').closest('.card')"),
     "35-webui-stems-manager": ("s-files.stems", "s-files.stems", "document.querySelectorAll('#stemsRows .row,#stemsRows>*').length>5", None),
     "36-webui-analyze-library": ("s-files.analyze", "s-files.analyze", "$('libraryAnalyzeCard').open", None),
+    "45-webui-serato-import": ("s-files.traktor", "s-files.traktor", "$('tkProgram').value==='serato'&&$('tkOn').checked&&$('tkDrive').value==='GIGS'&&!$('tkSlotsRow').offsetHeight", None),
     "37-webui-community-mods": ("s-more", "s-more", "document.querySelectorAll('#communityRows .row').length>5", None),
     "42-webui-deck-settings": ("s-deck", "s-deck.sound", "lastUI.board", None),
 }

@@ -988,10 +988,28 @@ static void test_key_lock(const char *dir) {
     for (int i = 0; i < 300; i++) key_block(1.03, 1);
     assert(!strcmp(told, "e"));
 
+    /* What the log says of it (#506): one line, the next a minute later, and nothing when there was nothing. A jump of the record's tone that is over in a hundredth of a
+     * second is a click, and the key is back before anybody hears another one; a hand is a hand. */
+    char line[600];
+    assert(dvs_key_tell(1000000, line, sizeof line) && strstr(line, " deck 4 let go of it for a hand 0, for a click 1, without its record 0; kept it over a click 0, over a scratch of Engine's 0"));
+    told[0] = 0; /* the stop above was over after 17 ms */
+    for (int i = 0; i < 2; i++) key_block(1.9, 1);
+    late = 0;
+    while (strcmp(told, "se")) { key_block(1.03, 1); assert(++late < 12); }
+    assert(!dvs_key_tell(1059999, line, sizeof line) && dvs_key_tell(1060000, line, sizeof line) && strstr(line, " for a hand 0, for a click 1,") && !strstr(line, "deck 3"));
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    assert(!dvs_key_tell(1200000, line, sizeof line));
+    told[0] = 0;
+    for (int i = 0; i < 60; i++) key_block(0.0, 1);
+    assert(!strcmp(told, "s"));
+    for (int i = 0; i < 300; i++) key_block(1.03, 1);
+    assert(!strcmp(told, "se") && dvs_key_tell(1210000, line, sizeof line) && strstr(line, " deck 4 let go of it for a hand 1, for a click 0, without its record 0;"));
+
     /* Engine tells it itself that a scratch starts anew (the page touches the platter again): once more from the beginning of the block. */
     TS[DVS_TS_HELD] = 1; told[0] = 0;
     key_block(1.03, 1);
     assert(!strcmp(told, "e") && !TS[DVS_TS_HELD]);
+    assert(dvs_key_tell(1300000, line, sizeof line) && strstr(line, "over a scratch of Engine's 1"));
     /* Key Lock goes off while the record runs. */
     told[0] = 0;
     key_block(1.03, 0);
@@ -1405,6 +1423,29 @@ static void test_rear_switch(const char *dir) {
     aux_ready = 0;
 }
 
+/* What enginex-dvsd says about a record's cable goes to the audio thread only for the deck that still reads that input (dvs_curve.h). */
+static void test_what_the_daemon_says_of_a_cable(void) {
+    struct dvs_inputs in;
+    memset(&in, 0, sizeof in);
+    const uint32_t was[2] = {dvs_ring.pair[0], dvs_ring.pair[1]};
+    dvs_ring.pair[0] = 1u; dvs_ring.pair[1] = 2u;
+    in.reply_pair[0] = 1u; in.reply_pair[1] = 2u;
+    in.reply_curve = 3u; in.reply_dull = 0x84u;
+    dvs_inputs_publish(&in, 1u);
+    assert(dvs_ring.curve == 3u && dvs_ring.dull == 0x84u);
+    in.reply_pair[1] = 1u; /* an answer about the input it was on before */
+    dvs_inputs_publish(&in, 1u);
+    assert(dvs_ring.curve == 1u && dvs_ring.dull == 4u);
+    in.reply_pair[1] = 2u;
+    in.reply_curve = 2u; /* Deck 1 has a preamp now: a coil says nothing there */
+    dvs_inputs_publish(&in, 1u);
+    assert(dvs_ring.curve == 2u && dvs_ring.dull == 0x80u);
+    dvs_inputs_forget_daemon(&in);
+    dvs_inputs_publish(&in, 1u);
+    assert(dvs_ring.curve == 0u && dvs_ring.dull == 0u);
+    dvs_ring.pair[0] = was[0]; dvs_ring.pair[1] = was[1];
+}
+
 int main(void) {
     char dir[] = "/tmp/test-dvs-route-XXXXXX";
     assert(mkdtemp(dir));
@@ -1413,6 +1454,7 @@ int main(void) {
     hf_path = strdup(hf);
     hf_reload();
     test_cursor_unit();
+    test_what_the_daemon_says_of_a_cable();
     test_a_busy_daemon_holds_nobody_up();
     test_channel_peaks_and_mute(dir);
     test_deck_finds_its_record(dir);

@@ -34,6 +34,8 @@ var (
 	tunnelAgain     = 5 * time.Second      // from its end to its next start; twice as long each time, five minutes at most
 	tunnelOld       = 180 * 24 * time.Hour // Cloudflare serves a program for a year after it came out
 	tunnelLook      = 2 * time.Second      // from one look for the address to the next
+	tunnelPatience  = 90 * time.Second     // for an address that does not exist yet
+	tunnelBlocked   = 15 * time.Second     // for one that this network does not let us ask about
 	tunnelLookup    = askCloudflare
 )
 
@@ -195,7 +197,11 @@ func openTunnel(ctx context.Context, dir string, b *stems.Backend, log io.Writer
 		wait := tunnelAgain
 		for {
 			began := time.Now()
-			err := runTunnel(ctx, program, "http://"+ln.Addr().String(), func(address string) { say(address, password) })
+			err := runTunnel(ctx, program, "http://"+ln.Addr().String(), func(address string, known bool) {
+				if say(address, password); !known {
+					fmt.Fprint(log, tunnelUnknown)
+				}
+			})
 			if ctx.Err() != nil {
 				return
 			}
@@ -216,16 +222,17 @@ func openTunnel(ctx context.Context, dir string, b *stems.Backend, log io.Writer
 
 // tunnelKnown waits until the new address can be found. Who asks for it earlier is told that it does not exist, and keeps that for a minute or longer: the
 // unit, and the router for everybody behind it. So the question goes past both, to Cloudflare's own name servers. It gives up after a minute and a half.
-func tunnelKnown(ctx context.Context, address string) {
+// false: they still say that there is no such address.
+func tunnelKnown(ctx context.Context, address string) bool {
 	host, blocked := strings.TrimPrefix(address, "https://"), false
-	for end := time.Now().Add(90 * time.Second); ctx.Err() == nil && time.Now().Before(end); {
+	for end := time.Now().Add(tunnelPatience); ctx.Err() == nil && time.Now().Before(end); {
 		var missing *net.DNSError
 		err := tunnelLookup(ctx, host)
 		if err == nil {
-			return
+			return true
 		}
 		if !errors.As(err, &missing) || !missing.IsNotFound { // this network does not let the question through: a moment, and then it has to do
-			if soon := time.Now().Add(15 * time.Second); !blocked {
+			if soon := time.Now().Add(tunnelBlocked); !blocked {
 				blocked, end = true, soon
 			}
 		}
@@ -234,6 +241,7 @@ func tunnelKnown(ctx context.Context, address string) {
 		case <-time.After(tunnelLook):
 		}
 	}
+	return blocked || ctx.Err() != nil
 }
 
 // askCloudflare asks one of the name servers that hold the address.
@@ -251,8 +259,8 @@ func askCloudflare(ctx context.Context, host string) error {
 	return err
 }
 
-// runTunnel runs Cloudflare's program until it ends, and says its address as soon as it can be used.
-func runTunnel(ctx context.Context, program, to string, say func(address string)) error {
+// runTunnel runs Cloudflare's program until it ends, and says its address as soon as it can be used, or that nobody knows it.
+func runTunnel(ctx context.Context, program, to string, say func(address string, known bool)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, "tunnel", "--no-autoupdate", "--url", to)
@@ -274,8 +282,8 @@ func runTunnel(ctx context.Context, program, to string, say func(address string)
 		if a := tunnelAddress.FindString(line); a != "" && !said && a != "https://api.trycloudflare.com" {
 			said = true
 			go func() {
-				if tunnelKnown(ctx, a); ctx.Err() == nil {
-					say(a)
+				if known := tunnelKnown(ctx, a); ctx.Err() == nil {
+					say(a, known)
 				}
 			}()
 		}
@@ -287,6 +295,13 @@ func runTunnel(ctx context.Context, program, to string, say func(address string)
 	}
 	return err
 }
+
+// tunnelUnknown stands below an address that Cloudflare gave out and does not know. From the evening of 29 December 2026 on that was every new one for hours.
+const tunnelUnknown = `  This address can't be found yet, so a unit does not get through to this computer. That lies with
+  Cloudflare's free service, not with your network or the password. Leave this window open and try the
+  address again later. If it still doesn't work then, close the window and start it once more.
+
+`
 
 // sayTunnel is what the DJ needs, in one place on the screen.
 func sayTunnel(w io.Writer) func(address, password string) {

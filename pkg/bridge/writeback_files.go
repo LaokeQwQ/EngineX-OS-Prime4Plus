@@ -64,6 +64,7 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 		return nil
 	}
 	oneCues, oneMeta, oneGrids, pdbMeta := map[uint32][]rekordbox.Cue{}, map[uint32]rekordbox.Metadata{}, map[uint32]rekordbox.GridUpdate{}, map[uint32]rekordbox.Metadata{}
+	oneStars, pdbStars := map[uint32]int{}, map[uint32]int{}
 	for _, ch := range changes {
 		for kind, tr := range ch.refs {
 			if kind == rbstate.OneLibrary && ch.metadata[kind] {
@@ -76,6 +77,11 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 			}
 			if kind == rbstate.OneLibrary && ch.gridDiff {
 				oneGrids[tr.ID] = rekordbox.GridUpdate{BPM: ch.bpm}
+			}
+			if kind == rbstate.OneLibrary && ch.stars[kind] {
+				oneStars[tr.ID] = ch.candidate.stars
+			} else if kind == rbstate.DeviceLibrary && ch.stars[kind] {
+				pdbStars[tr.ID] = ch.candidate.stars
 			}
 		}
 		if base, ok := anlzBase(ch.analysis); (ch.anlzCuesDiff || ch.anlzCueRepair || ch.gridDiff) && ok {
@@ -107,10 +113,12 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 			}
 		}
 	}
-	for _, kind := range []rbstate.LibraryKind{rbstate.OneLibrary, rbstate.DeviceLibrary} {
-		edits := len(pdbMeta)
+	// The next insert reads shared tracks from OneLibrary (BuildView). Replace export.pdb first so an interruption
+	// between the two leaves the old baseline in OneLibrary and the next pass still sees the DJ's edit.
+	for _, kind := range []rbstate.LibraryKind{rbstate.DeviceLibrary, rbstate.OneLibrary} {
+		edits := len(pdbMeta) + len(pdbStars)
 		if kind == rbstate.OneLibrary {
-			edits = len(oneCues) + len(oneMeta) + len(oneGrids)
+			edits = len(oneCues) + len(oneMeta) + len(oneGrids) + len(oneStars)
 		}
 		if src, ok := libs[kind]; ok && edits > 0 {
 			if err := add(&target{rel: src.File.Rel, kind: kind}); err != nil {
@@ -139,14 +147,14 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 	}
 
 	hashes := make(recordHashes, len(changes))
-	setHash := func(key string, kind rbstate.LibraryKind, hash string, tags bool) {
+	setHash := func(key string, kind rbstate.LibraryKind, hash string, tags, stars bool) {
 		if hash == "" {
 			return
 		}
 		if hashes[key] == nil {
 			hashes[key] = map[rbstate.LibraryKind]recordUpdate{}
 		}
-		hashes[key][kind] = recordUpdate{hash: hash, tags: tags}
+		hashes[key][kind] = recordUpdate{hash: hash, tags: tags, stars: stars}
 	}
 
 	var staged []*target
@@ -187,6 +195,9 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 					}
 				} else {
 					data, err = rekordbox.RewritePDBMetadata(raw, pdbMeta)
+					if err == nil {
+						data, _, err = rekordbox.SetPDBRatings(data, pdbStars) // last: only bytes of rows that stay where they are
+					}
 					if err != nil {
 						err = fmt.Errorf("writeback: %s: %w", t.rel, err)
 					} else {
@@ -199,8 +210,8 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 							byID[tr.ID] = tr.RecordHash
 						}
 						for _, ch := range changes {
-							if tr, ok := ch.refs[rbstate.DeviceLibrary]; ok && ch.metadata[rbstate.DeviceLibrary] {
-								setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID], true)
+							if tr, ok := ch.refs[rbstate.DeviceLibrary]; ok && (ch.metadata[rbstate.DeviceLibrary] || ch.stars[rbstate.DeviceLibrary]) {
+								setHash(ch.candidate.key, rbstate.DeviceLibrary, byID[tr.ID], ch.metadata[rbstate.DeviceLibrary], ch.stars[rbstate.DeviceLibrary])
 							}
 						}
 					}
@@ -227,10 +238,10 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 				var upd rekordbox.UpdateTimes
 				var err error
 				if p.preparedOne != nil && p.preparedOne.MatchesPath(t.full) {
-					upd, err = p.preparedOne.UpdateAndWrite(ctx, oneCues, oneMeta, oneGrids, tmp)
+					upd, err = p.preparedOne.UpdateAndWriteWithRatings(ctx, oneCues, oneMeta, oneGrids, oneStars, tmp)
 					p.closePrepared()
 				} else {
-					upd, err = rekordbox.UpdateOneLibraryAllKeys(ctx, t.full, oneCues, oneMeta, oneGrids, tmp, p.keys)
+					upd, err = rekordbox.UpdateOneLibraryWithRatings(ctx, t.full, oneCues, oneMeta, oneGrids, oneStars, tmp, p.keys)
 				}
 				p.phase["decrypt"] += upd.Decrypt
 				p.phase["edit"] += upd.Edit
@@ -258,8 +269,13 @@ func (p *pass) write(ctx context.Context, libs map[rbstate.LibraryKind]SourceLib
 						tr.BPM = bpm
 						updated = true
 					}
+					n, wroteStars := oneStars[tr.ID]
+					if wroteStars {
+						tr.Rating = n
+						updated = true
+					}
 					if updated {
-						setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr), wroteMeta)
+						setHash(ch.candidate.key, rbstate.OneLibrary, rekordbox.RecordHash(tr), wroteMeta, wroteStars)
 					}
 				}
 				if st, err := os.Stat(tmp); err == nil {

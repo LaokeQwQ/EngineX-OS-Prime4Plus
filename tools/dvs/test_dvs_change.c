@@ -127,6 +127,7 @@ static int dusty(const struct record *r, int times) {
         for (int b = first; b < r->plays.blocks; b++) {
             int16_t x[BLOCK * 2];
             memcpy(x, r->plays.pcm + (size_t)b * BLOCK * 2u, sizeof x);
+            if (cv.dull != st.dull) dvs_curve_dull(&cv, st.dull);
             for (int i = 0; i < BLOCK; i++) {
                 if (--next <= 0) { left = (long)(RATE * (0.005 + 0.005 * chance())); next = left + (long)(RATE * (0.5 + chance())); }
                 float f[2];
@@ -203,7 +204,7 @@ static int powered(const struct record *r, const struct input *in, int other) {
 
 /* Every belief there is, and then the needle comes down on each record. */
 static int beliefs(const struct record *r, int records, int every) {
-    int late = 0, all = 0, never = 0, long_ = 0;
+    int late = 0, all = 0, never = 0, long_ = 0, coils = 0;
     double longest = 0.0, sum = 0.0;
     for (int before = 0; before < records; before++) for (int now = 0; now < records; now++) for (int belief = 0; belief < 8; belief++) {
         if ((before + now + belief) % every) continue;
@@ -211,6 +212,7 @@ static int beliefs(const struct record *r, int records, int every) {
         dvs_state_t st;
         hear(dec, &st, &r[before], &r[before].plays, 200, 500, 200);
         dec->state.curve = dec->curve = belief & 1; dec->turned = belief >> 1 & 1; dec->swapped_lr ^= belief >> 2 & 1;
+        dec->treble.times = belief & 2 ? 12.0 : 0.0; dec->state.dull = belief & 2 ? 15 : 0; dvs_curve_dull(&dec->riaa, dec->state.dull); /* and a coil that takes most of the treble */
         look_again(dec);
         silence(dec, &st, 1.2);
         enough = 1;
@@ -220,6 +222,10 @@ static int beliefs(const struct record *r, int records, int every) {
         never += when < 0.0;
         long_ += when > 4.0;
         late += when < 0.0 || when > 11.5; /* what seems to run backwards, or unevenly, is given eight seconds: a hand may do that */
+        if (when >= 0.0) {
+            hear(dec, &st, &r[now], &r[now].plays, 900, 60, 900);
+            coils += st.dull != 0; /* none of these records lacks any treble */
+        }
         if (when > longest) longest = when;
         sum += when < 0.0 ? 14.0 : when;
         if (says && (when < 0.0 || when > 2.0)) printf("  %s after %s, believed curve %d turned %d exchanged %d: %.2f s\n", r[now].name, r[before].name, belief & 1, belief >> 1 & 1, belief >> 2 & 1, when);
@@ -227,7 +233,8 @@ static int beliefs(const struct record *r, int records, int every) {
     }
     printf("%s and the others, every wrong belief, %d times: %d not read again in 14 s, %d after more than 4 s, %.2f s on average, %.2f s at most\n",
            r[2].name, all, never, long_, sum / all, longest);
-    return late;
+    if (coils) printf("FAIL: %d times it is still believed that a coil takes the treble\n", coils);
+    return late + coils;
 }
 
 static int of_two_makers(const char *const names[4], int changes, uint32_t seed) {
@@ -292,9 +299,11 @@ static int of_two_makers(const char *const names[4], int changes, uint32_t seed)
             const int h = n % HANDS;
             const struct sound *s = &r[k ^ (n / HANDS % 3 == 2)].hand[h]; /* side B now and then */
             const struct record *now = &r[k ^ (n / HANDS % 3 == 2)];
-            for (int t = 0; now->name[8] == 'm' && t < 60 && (st.curve || !st.locked); t++) { /* a Traktor MK2: until it is read without the curve */
+            if (now->name[8] == 'm' && n / HANDS % 2 == 0) { /* a Traktor MK2 can be read without the curve as well, and may be believed to come from a preamp */
                 dvs_decoder_reset(dec);
-                hear(dec, &st, now, &now->plays, (int)((PLAYS - 3.0) * chance() * sec), (int)(2.5 * sec), 0);
+                hear(dec, &st, now, &now->plays, (int)((PLAYS - 3.0) * chance() * sec), (int)(1.0 * sec), 0);
+                dec->state.curve = dec->curve = false;
+                hear(dec, &st, now, &now->plays, (int)((PLAYS - 3.0) * chance() * sec), (int)(0.5 * sec), 0);
             }
             without += !st.curve;
             const double when = hear(dec, &st, now, s, 0, s->blocks, s->free);

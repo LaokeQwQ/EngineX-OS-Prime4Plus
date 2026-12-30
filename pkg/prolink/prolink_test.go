@@ -716,7 +716,7 @@ func TestDiscoveryDoesNotWalkMediaSubdirsOrPoisonTrack1AndCoalesces(t *testing.T
 	}
 }
 
-// Position packets of a CDJ-3000 (software 3.22) with a song of 240 seconds: standing at its start, playing, in a loop. What it puts beside the
+// Position packets of a CDJ-3000's software (3.22) with a song of 240 seconds: standing at its start, playing, in a loop. What it puts beside the
 // seconds is no part of them; read as one number, a song on its deck was 200 hours long on our screen (#579).
 func TestLengthOfASongOnACDJ3000(t *testing.T) {
 	const head = "5173707431576d4a4f4c" + "0b" + "43444a2d33303030000000000000000000000000" + "020001" + "0018"

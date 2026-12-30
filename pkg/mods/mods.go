@@ -20,7 +20,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -30,6 +29,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/internal/qmlpage"
 )
 
@@ -129,12 +129,21 @@ type Manager struct {
 	soundDir  string // the pipes of the Mods that may play into the headphones
 	mu        *sync.Mutex
 	runScript func(Mod, string) error
+	paused    func() bool // Mods are on hold (HoldWhile)
 }
+
+// HoldWhile: as long as paused says so no Mod starts, whatever asks for it: its switch, an update, or the end of a quarantine. It is kept as
+// switched on, and StartEnabled starts it when the hold is over.
+func (m *Manager) HoldWhile(paused func() bool) { m.paused = paused }
 
 var managerMu sync.Mutex
 
 func (m *Manager) lifecycle(mod Mod, action string) error {
 	if action == "start" {
+		if m.paused != nil && m.paused() {
+			log.Printf("mods: %s: not started, Mods are on hold", mod.ID)
+			return nil
+		}
 		m.soundBeforeStart(mod)
 	}
 	if mod.Script == "" {
@@ -500,7 +509,7 @@ func mappedBytes(modDir string, m *Manifest) (qml, assets int64) {
 	return sum(m.QMLFiles), sum(m.Assets)
 }
 
-var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+var idPattern = lazyre.New(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 // ValidateMod performs strict security validation on the mod manifest and files.
 func ValidateMod(modDir string, m *Manifest) error {
@@ -1275,7 +1284,7 @@ func (m *Manager) AvailableKeyboardLayouts() []string {
 	return out
 }
 
-var keyboardLocaleRE = regexp.MustCompile(`^[A-Za-z]{2,3}_[A-Za-z]{2}$`)
+var keyboardLocaleRE = lazyre.New(`^[A-Za-z]{2,3}_[A-Za-z]{2}$`)
 
 func keyboardLocale(dst string) (string, bool) {
 	parts := strings.Split(filepath.ToSlash(dst), "/")

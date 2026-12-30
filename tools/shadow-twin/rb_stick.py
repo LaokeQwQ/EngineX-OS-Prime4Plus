@@ -18,6 +18,7 @@ import numpy as np
 
 RATE = 44100
 DETAIL_RATE = 150  # rekordbox writes 150 detail entries a second
+PWV7_SCALE = (125, 110, 100)  # the byte a full band of PWV7 has; a check may give a song other band maxima
 
 
 @dataclass
@@ -161,7 +162,7 @@ def anlz_files(pcm: np.ndarray, spec: Spec, rel: str) -> dict[str, bytes]:
     pwv4 = np.concatenate([np.repeat(p8.max(axis=1, keepdims=True), 3, axis=1), p8], axis=1).astype(np.uint8).tobytes()
     pwv4 = section(b"PWV4", struct.pack(">III", 6, 1200, 0), pwv4)
     # PWV7 and PWV6 share Engine's overview scale: a full band is about 125, not 255.
-    d8 = np.clip(detail * np.array([125, 110, 100]), 0, 127).astype(np.uint8).tobytes()
+    d8 = np.clip(detail * np.array(PWV7_SCALE), 0, 127).astype(np.uint8).tobytes()
     pwv7 = section(b"PWV7", struct.pack(">III", 3, count, 0x960000), d8)
     pwv6 = section(b"PWV6", struct.pack(">II", 3, 1200), np.clip(preview * np.array([125, 110, 100]), 0, 127).astype(np.uint8).tobytes())
     pwvc = section(b"PWVC", struct.pack(">H", 0), struct.pack(">HHH", 0x64, 0x68, 0xC5))

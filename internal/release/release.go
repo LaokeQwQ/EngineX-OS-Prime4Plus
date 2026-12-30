@@ -3,16 +3,17 @@
 package release
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
-var numberRE = regexp.MustCompile(`\d+`)
+var numberRE = lazyre.New(`\d+`)
 
 const dottedVersion = `[0-9]+(?:\.[0-9]+)*`
 
-var plainRE = regexp.MustCompile(`^v?` + dottedVersion + `$`)
-var previewRE = regexp.MustCompile(`^v?(` + dottedVersion + `)-(alpha|beta|rc)(?:[.-]?([0-9]+))?(?:-dirty)?$`)
+var plainRE = lazyre.New(`^v?` + dottedVersion + `$`)
+var previewRE = lazyre.New(`^v?(` + dottedVersion + `)-(alpha|beta|rc)(?:[.-]?([0-9]+))?(?:-dirty)?$`)
 
 // PreviewOf reports whether tag is a prerelease of the plain version marker.
 // Installed images can carry a final-looking version.txt and a separate beta tag.

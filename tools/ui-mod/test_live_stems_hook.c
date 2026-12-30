@@ -326,6 +326,110 @@ static void test_functional(const char *tmp_dir) {
     puts("PASS live stems hook functional: ctor, index poll, alignment, +10dB boost, native/reverse bypass, without key lock, hot swap, unload");
 }
 
+/* A deck that runs in reverse, with REVERSE or on the way back of a scratch: its places go on, and Engine turns them round (turn_round). A part that is
+ * out stays out on the way back as well, and what plays is the part at the place of the track (#606). */
+static double turn_at;
+static double turn_round(const void *spot, double at) { (void)spot; return 2.0 * turn_at - at; }
+static double turn_none(const void *spot, double at) { (void)spot; return at; }
+static float vocal_at(double frame) { return (float)(frame * 16.0 / 32768.0); }
+static void write_ramp_file(const char *path, uint64_t gen) { /* two pieces of 1000 frames side by side; the vocals say where in the track they are */
+    enum { FRAMES = 1000 };
+    size_t stride = (40u + 2u * 2u * 4u * FRAMES + 7u) & ~7u, bytes = 64u + 2u * stride;
+    unsigned char *buf = calloc(1, bytes);
+    assert(buf);
+    struct ls_shm_header h = {.magic = LS_MAGIC, .version = 1, .num_slots = 2, .max_slot_frames = FRAMES, .sample_rate = 44100, .channels = 2,
+                              .packed_stems = 4, .generation = gen, .active = 1, .total_frames = 500000};
+    memcpy(buf, &h, sizeof h);
+    for (unsigned piece = 0; piece < 2; piece++) {
+        struct ls_shm_slot *s = (struct ls_shm_slot *)(buf + 64u + piece * stride);
+        s->seq = 2, s->generation = gen, s->start_frame = piece * FRAMES, s->frame_count = FRAMES, s->packed_stems = 4;
+        s->sample_rate = 44100, s->channels_flags = 2u | (1u << 16);
+        for (unsigned i = 0; i < FRAMES; i++) {
+            const uint32_t v = (piece * FRAMES + i) * 16u;
+            const uint32_t word = (v & 0xffffu) | ((uint32_t)(uint16_t)(int16_t)-(int32_t)v << 16), bass = 0x20002000u;
+            memcpy(&s->pcm[i], &word, sizeof word);
+            memcpy(&s->pcm[FRAMES + i], &bass, sizeof bass);
+        }
+    }
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    assert(fd >= 0 && write(fd, buf, bytes) == (ssize_t)bytes);
+    close(fd);
+    free(buf);
+}
+static void set_way(uint32_t reverse, double (*fn)(const void *, double)) {
+    memcpy(fake_pb + build->ls_sas_direction_off, &reverse, sizeof reverse);
+    memcpy(fake_pb + SPOT_FN, &fn, sizeof fn);
+}
+static void test_reverse(const char *tmp_dir) {
+    reset_hook_state();
+    char idx_path[256], shm[256];
+    snprintf(idx_path, sizeof idx_path, "%s/reverse-index", tmp_dir);
+    snprintf(shm, sizeof shm, "%s/reverse.shm", tmp_dir);
+    write_ramp_file(shm, 9);
+    assert(hook_ls_deck_ctor(fake_deck, 1, 0, 0, 0, 0, 0) == fake_deck);
+    write_index_slot(idx_path, 1, 2, 1, 9, shm);
+    ls_poll_once(idx_path);
+    assert(ls_hook_decks[1].live_active == 1);
+    int64_t start0 = 2000;
+    memcpy(fake_sas + build->ls_sas_start_sample_off, &start0, sizeof start0);
+    set_sas_gains((const float[]){1.f, 0.f, 0.f, 0.f});
+    const float soft = 2.f * 1.f / LS_RAMP;
+    float l[256], r[256], *two[2] = {l, r}, out[2], last = 0;
+
+    /* Without key lock: forward to 1300 of the track, back over the joint of the two pieces, and forward again. */
+    double at = 3100;
+    for (unsigned i = 0; i < 200; i++, at += 1.0) assert(hook_ls_single(at, fake_sas, 2u, out) == 1);
+    assert(fabsf(out[0] - vocal_at(at - 1.0 - 2000.0)) < 1e-5f);
+    last = out[0];
+    turn_at = at;
+    set_way(1, turn_round);
+    for (unsigned i = 0; i < 500; i++, at += 1.3) {
+        assert(hook_ls_single(at, fake_sas, 2u, out) == 1);
+        assert(fabsf(out[0] - vocal_at(turn_round(NULL, at) - 2000.0)) < 1e-5f && out[1] == -out[0] && fabsf(out[0] - last) < soft);
+        last = out[0];
+    }
+    at = turn_round(NULL, at);
+    assert(at < 2700);
+    set_way(0, turn_none);
+    for (unsigned i = 0; i < 300; i++, at += 0.7) {
+        assert(hook_ls_single(at, fake_sas, 2u, out) == 1);
+        assert(fabsf(out[0] - vocal_at(at - 2000.0)) < 1e-5f && fabsf(out[0] - last) < soft);
+        last = out[0];
+    }
+
+    /* With key lock, in blocks: forward, back over the joint, forward. Never the mix, and always the place of the track. */
+    int64_t block = (int64_t)at;
+    for (unsigned n = 0; n < 2; n++, block += 256) {
+        assert(hook_ls_stem_read(fake_sas, two, 2u, block, 256) == 1);
+        for (unsigned i = 0; i < 256; i++) assert(fabsf(l[i] - vocal_at((double)(block + i - 2000))) < 1e-5f && r[i] == -l[i]);
+    }
+    block = 3400;
+    turn_at = (double)block + 0.3; /* a deck turns between two frames, and Engine reads a block from the whole one before on */
+    set_way(1, turn_round);
+    for (unsigned n = 0; n < 4; n++, block += 256) {
+        assert(hook_ls_stem_read(fake_sas, two, 2u, block, 256) == 1);
+        for (unsigned i = 0; i < 256; i++) assert(fabsf(l[i] - vocal_at(floor(turn_round(NULL, (double)block)) - i - 2000.0)) < 1e-5f && r[i] == -l[i]);
+    }
+    block = (int64_t)turn_round(NULL, (double)block);
+    set_way(0, turn_none);
+    for (unsigned n = 0; n < 2; n++, block += 256) {
+        assert(hook_ls_stem_read(fake_sas, two, 2u, block, 256) == 1);
+        for (unsigned i = 0; i < 256; i++) assert(fabsf(l[i] - vocal_at((double)(block + i - 2000))) < 1e-5f);
+    }
+
+    /* Engine does not turn the places: the mix, softly, and the part is out again when the deck runs forward. */
+    set_way(1, turn_none);
+    at = 2600;
+    for (unsigned i = 0; i < 200; i++, at += 1.0) assert(hook_ls_single(at, fake_sas, 2u, out) == 1);
+    assert(out[0] == 0.75f);
+    assert(hook_ls_stem_read(fake_sas, two, 2u, 2600, 256) == 1 && l[255] == 0.75f);
+    set_way(0, turn_none);
+    unlink(idx_path);
+    ls_poll_once(idx_path);
+    unlink(shm);
+    printf("PASS a deck that runs in reverse keeps its parts out, build %s\n", build->name);
+}
+
 /* At Engine's start: the read without key lock is taken where this Engine has the known one, on the 64-bit models too. */
 static void test_find_single(void) {
     const size_t len = build->ls_stem_read_slot + 3 * sizeof(uintptr_t);
@@ -625,6 +729,7 @@ int main(void) {
 
     test_find_single();
     test_functional(tmp_dir);
+    test_reverse(tmp_dir);
 #if defined(__aarch64__)
     test_find_keep();
     test_ahead();

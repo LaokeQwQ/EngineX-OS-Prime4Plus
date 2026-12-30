@@ -128,6 +128,7 @@ struct sc_pioneer_fx {
     uint32_t roll_captured; /* number of frames captured, up to SC_PFX_ROLL_FRAMES */
     uint32_t roll_play_pos; /* playback index [0, SC_PFX_ROLL_FRAMES) */
     int roll_active;        /* 1 once slice is fully captured */
+    int roll_first;         /* 1 while the first round comes in over the track itself */
 
     /* Dub Echo: resonant bandpass (HPF + LPF) + tape saturation */
     float dub_hp_l, dub_hp_r;
@@ -1153,6 +1154,7 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
                     if (s->roll_captured >= roll_frames) {
                         s->roll_active = 1;
                         s->roll_play_pos = 0;
+                        s->roll_first = 1; /* what was put out last is the track, and it goes on behind the piece: not the piece's own end */
                     }
                 }
                 out_l = in_l;
@@ -1166,8 +1168,10 @@ static inline void sc_pioneer_fx_planar(struct sc_pioneer_fx *s, float *l, float
                     float fade_in = (float)p / (float)roll_xfade;
                     float fade_out = 1.0f - fade_in;
                     uint32_t tail_idx = roll_frames - roll_xfade + p;
-                    rl = fade_in * rl + fade_out * s->roll_buf_l[tail_idx];
-                    rr = fade_in * rr + fade_out * s->roll_buf_r[tail_idx];
+                    rl = fade_in * rl + fade_out * (s->roll_first ? in_l : s->roll_buf_l[tail_idx]);
+                    rr = fade_in * rr + fade_out * (s->roll_first ? in_r : s->roll_buf_r[tail_idx]);
+                } else {
+                    s->roll_first = 0;
                 }
                 /* Wrap before the tail: its last XFADE frames are only blended into the start,
                  * so the loop stays continuous (wrapping at FRAMES jumped back XFADE-1 samples). */

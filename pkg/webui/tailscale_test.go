@@ -147,6 +147,21 @@ func TestTailscaleForwardChangeAppliesOnce(t *testing.T) {
 	}
 }
 
+// Tailscale keeps its forwards over an update. The console's one still names the port of the older release then, and gets the new one.
+func TestTailscaleForwardOfAnOlderReleaseIsSetAgain(t *testing.T) {
+	f := &tsFake{active: true, state: "Running", forwards: map[string]string{"22": "127.0.0.1:22", "8080": "127.0.0.1:8081"}}
+	s := tsPollingServer(t, f)
+	cfg := TailscaleConfig{Enabled: true, Forward: TailscaleForward{SSH: true, WebUI: true}}
+	if err := s.saveTailscaleConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	s.tailscaleResume()
+	if f.forwards["8080"] != ForwardAddr || f.forwards["22"] != "127.0.0.1:22" || f.has("serve reset") || !tailscaleServed.Load() {
+		cmds, _ := f.snapshot()
+		t.Fatalf("after the update the forwards are %v: %v", f.forwards, cmds)
+	}
+}
+
 func TestTailscaleServeFailureInView(t *testing.T) {
 	f := &tsFake{active: true, state: "Running", serveError: "Serve is not enabled on your tailnet; HTTPS must be enabled"}
 	s := tsPollingServer(t, f)

@@ -3,7 +3,9 @@
 # Run from the repository root on the build host (never on the deck):
 #   sh tools/az01-packer/build-release.sh <version> <fw-dir> <public-key> <fsck.hfsplus> <out-dir>
 # Each official AZ01 group is patched once and copied under each model's name:
-# Engine finds an image on USB by <PREFIX>-<digits and dots>-...Update.img.
+# Engine finds an image on USB by <PREFIX>-<digits and dots>-...Update.img. A same-version re-release has its number behind
+# the board, ...-JP07-r02-Update.img, so that two downloads can be told apart (discussion 554). Always two digits: of several
+# files of one version Engine takes the last by name (tried in the real 5.4.0 Engine), and r9 would come after r10.
 set -eu
 VERSION=${1:?version, e.g. 5.0.4.1}
 FW=${2:?directory with the official <PREFIX>-<base>-Update.img files, one base version}
@@ -21,6 +23,8 @@ esac
 # in here, so they are offered the re-release once and not again after installing it.
 TAG=${RELEASE_TAG:-v$VERSION}
 case $TAG in "v$VERSION"|"v$VERSION-r"[1-9]|"v$VERSION-r"[1-9][0-9]) ;; *) echo "RELEASE_TAG must be v$VERSION or v$VERSION-rN" >&2; exit 2 ;; esac
+REV=${TAG#"v$VERSION"}
+[ -z "$REV" ] || REV=$(printf -- '-r%02d' "${REV#-r}") # "" or -rNN
 [ ! -e "$OUT" ] || { echo "$OUT exists; refusing to overwrite" >&2; exit 2; }
 [ -z "${LKLFUSE:-}" ] || [ -x "$LKLFUSE" ] || { echo "missing executable LKLFUSE: $LKLFUSE" >&2; exit 2; }
 [ -z "${APFS_FUSE:-}" ] || [ -x "$APFS_FUSE" ] || { echo "missing executable APFS_FUSE: $APFS_FUSE" >&2; exit 2; }
@@ -100,17 +104,35 @@ mkdir -p "$STAGE/usr/share/enginex" "$STAGE/usr/sbin"
 xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB,lc=0,lp=2,pb=2 -c "$WORK/enginex-suite" > "$STAGE/usr/share/enginex/enginex-suite.xz"
 # Gen-1 models are all 1280x800 landscape; strip unused 800x1280 portrait splash/video
 # assets from Gen-1 ui-packs.tar.xz to preserve rootfs.ext2 headroom above GEN1_MIN_FREE_KIB.
+# Their film is the start film (enginex-start-film.service), which must be there before /data has the packs: it lies beside them,
+# and there is no room for the other clip as well. Nor for the largest picture of the start that Engine's screen draws by itself
+# (0.7 MB): the hook tells a first-generation screen either "the film runs" or "the still picture", never to draw (bootvid_hook.h).
 python3 - "$WORK/packs.tar.gz" <<'PY' | xz -T0 --check=crc32 --lzma2=preset=9e,dict=8MiB -c > "$STAGE/usr/share/enginex/ui-packs.tar.xz"
 import sys, tarfile
 src_path = sys.argv[1]
 drop_prefixes = ('icons/splash/800x1280', 'icons/splash/clips')
-drop_exact = {'packs/shared/Skins/Embedded/img/SplashScreen_portrait.png'}
+drop_exact = {'packs/shared/Skins/Embedded/img/SplashScreen_portrait.png', 'icons/splash/1280x800/intro.mp4', 'icons/splash/1280x800/field_canvas.jpg'}
 with tarfile.open(src_path, 'r:gz') as src, tarfile.open(fileobj=sys.stdout.buffer, mode='w|', format=tarfile.PAX_FORMAT) as dst:
     for m in src.getmembers():
         n = m.name.lstrip('./')
         if n in drop_exact or any(n == p or n.startswith(p + '/') for p in drop_prefixes):
             continue
         dst.addfile(m, src.extractfile(m) if m.isfile() else None)
+PY
+python3 - "$WORK/packs.tar.gz" "$STAGE/usr/share/enginex/start-film" <<'PY'
+import importlib.util, sys, tarfile
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('build_data_bundle', 'tools/az01-packer/build-data-bundle.py')
+bundle = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bundle)
+with tarfile.open(sys.argv[1]) as packs:
+    film = bundle.start_film_files(packs, packs.getmembers(), False)
+if not film:
+    sys.exit('no start film: its clip or the version pictures are missing')
+out = Path(sys.argv[2])
+out.mkdir(parents=True)
+for name, data in film.items():
+    (out / Path(name).name).write_bytes(data)
 PY
 install -m 0755 "$FSCK" "$STAGE/usr/sbin/fsck.hfsplus"
 # The live stream's SHOUTcast mode: a ~10 KB front end over the AAC encoder of the stock libavcodec
@@ -158,7 +180,7 @@ readelf -h "$APFS_FUSE_PATH" | grep -q 'Machine:.*ARM' || { echo "expected 32-bi
 if readelf -l "$APFS_FUSE_PATH" | grep -q INTERP; then echo "apfs-fuse must be static: $APFS_FUSE_PATH" >&2; exit 2; fi
 mkdir -p "$STAGE/usr/bin"
 install -m 0755 "$APFS_FUSE_PATH" "$STAGE/usr/bin/apfs-fuse"
-chmod 0644 "$STAGE/usr/share/enginex/"*
+find "$STAGE/usr/share/enginex" -type f -exec chmod 0644 {} +
 
 # Rebuild the 32-bit hooks before ONLY_GROUP so SC5000-only test builds never ship stale committed .so files.
 mkdir -p "$WORK/hooks32"
@@ -259,7 +281,7 @@ build() { # <official image prefix> <model prefix> <release name>...
     while [ "$#" -ge 2 ]; do
         cmp -s "$FW/$base-$BASE-Update.img" "$FW/$1-$BASE-Update.img" ||
             { echo "$1 is not the same official image as $base" >&2; exit 1; }
-        cp "$WORK/$base.img" "$OUT/$1-$VERSION-EngineX-OS-$2-Update.img"
+        cp "$WORK/$base.img" "$OUT/$1-$VERSION-EngineX-OS-$2$REV-Update.img"
         shift 2
     done
     rm -f "$WORK/$base.img"
@@ -310,9 +332,9 @@ if [ -z "$ONLY_GROUP" ]; then
 fi
 
 cd "$OUT"
-# RELEASE-TAG.txt is the release tag and a newline. Release file names carry the version but not the
-# -rN revision, so the signed list names the tag through this file: a deck checks the hash of the tag
-# it is offered against it and refuses a genuine older revision shown under a newer tag (#239).
+# RELEASE-TAG.txt is the release tag and a newline. A file name proves nothing (and did not say the -rN
+# revision before 5.4.0.6), so the signed list names the tag through this file: a deck checks the hash of the
+# tag it is offered against it and refuses a genuine older revision shown under a newer tag (#239).
 printf '%s\n' "$TAG" > RELEASE-TAG.txt
 sha256sum *-Update.img RELEASE-TAG.txt > SHA256SUMS.txt
 # Not signed yet: build-installer.sh adds the installers to this list, then sign-release.sh signs it (#239).

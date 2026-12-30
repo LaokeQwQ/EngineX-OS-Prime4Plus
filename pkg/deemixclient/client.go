@@ -11,20 +11,20 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 const maxTrackedLRU = 512
 
 var (
-	queueURLToken   = regexp.MustCompile(`(?i)https?://\S+`)
-	queueBareSecret = regexp.MustCompile(`\b(?:[0-9a-fA-F]{32,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_.-]+)\b`)
+	queueURLToken   = lazyre.New(`(?i)https?://\S+`)
+	queueBareSecret = lazyre.New(`\b(?:[0-9a-fA-F]{32,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_.-]+)\b`)
 )
 
 func sanitizeQueueError(msg string) string {

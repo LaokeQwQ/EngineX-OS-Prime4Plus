@@ -175,3 +175,39 @@ func TestATrackThatGoesDuringAPollIsStillAnswered(t *testing.T) {
 		<-poll()
 	}
 }
+
+// #606: the screens are told when a shadow deck holds this player's own file. A cue list of the other player's was written into the DJ's own library
+// as if the file were a copy, and a cue that was set while the cable was out went from the drive.
+func TestAShadowDeckSaysWhenItHoldsThisPlayersOwnFile(t *testing.T) {
+	look := findOwnFile
+	defer func() { findOwnFile = look }()
+	findOwnFile = func(net, _, _ string, _ bool) string {
+		if strings.HasPrefix(net, "net://us/") {
+			return "/media/USB/ours.wav"
+		}
+		return ""
+	}
+	s := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
+	defer s.Close()
+	s.shadow.dataRoot, s.shadow.mediaRoot = t.TempDir(), t.TempDir()
+	deck := func(d deckState) deckState {
+		t.Helper()
+		s.shadow.mu.Lock()
+		s.shadow.peerDecks[1] = peerDeck{deckState: d, ip: "192.0.2.7", at: time.Now()}
+		s.shadow.mu.Unlock()
+		out := s.shadowComposeLegacy("24", time.Now())
+		if len(out) != 1 {
+			t.Fatalf("%d decks", len(out))
+		}
+		return out[0]
+	}
+	if d := deck(deckState{Deck: 1, Net: "net://us/USB/ours.wav"}); d.Path != "/media/USB/ours.wav" || !d.OwnFile {
+		t.Fatalf("this player's own file: %+v", d)
+	}
+	s.shadow.mu.Lock()
+	s.shadow.files["peer:"+stableTrackKey("k1-1")] = "/data/enginex/shadow-v3/peer-k1/theirs.wav"
+	s.shadow.mu.Unlock()
+	if d := deck(deckState{Deck: 1, Key: "k1-1", Ext: ".wav"}); d.OwnFile || !strings.Contains(d.Path, "shadow-v3") {
+		t.Fatalf("a copy: %+v", d)
+	}
+}

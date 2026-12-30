@@ -16,10 +16,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/internal/redirect"
 	"golang.org/x/crypto/blowfish"
 )
@@ -29,7 +29,7 @@ const (
 	userAgent = "Mozilla/5.0 (X11; Linux armv7l) AppleWebKit/537.36 Chrome/130.0 Safari/537.36"
 )
 
-var arlRe = regexp.MustCompile(`^[0-9a-fA-F]{120,300}$`)
+var arlRe = lazyre.New(`^[0-9a-fA-F]{120,300}$`)
 
 func ValidARL(a string) bool { return arlRe.MatchString(a) }
 

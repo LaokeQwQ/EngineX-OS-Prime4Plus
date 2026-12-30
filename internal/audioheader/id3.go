@@ -147,6 +147,20 @@ func SkipID3NoPadding(r *bufio.Reader) error {
 	}
 }
 
+// MP4Starts are the box names that can begin an MP4 or QuickTime file.
+var MP4Starts = []string{"ftyp", "styp", "moov", "mdat", "wide", "free", "skip", "pnot"}
+
+func MP4BoxAt(b []byte) int {
+	for i := 1; i <= 3 && i+4 <= len(b); i++ {
+		for _, name := range MP4Starts {
+			if string(b[i:i+4]) == name {
+				return i
+			}
+		}
+	}
+	return 0
+}
+
 // SkipID3Seeker skips zero or more consecutive validated ID3v2 tags (plus
 // bounded post-tag NUL padding) at the start of r using Seek so large embedded
 // pictures are never read into memory.
@@ -170,6 +184,23 @@ func SkipID3Seeker(r io.ReadSeeker, fileSize int64) (int64, error) {
 				nz := 0
 				for nz < toRead && zbuf[nz] == 0 {
 					nz++
+				}
+				// An MP4 box may follow an ID3 tag with its first one to
+				// three size bytes equal to zero. Keep the box start so
+				// callers see the complete size-and-ftyp header.
+				if nz > 0 && off+int64(nz)+7 <= fileSize {
+					var probe [7]byte
+					if _, err := r.Seek(off+int64(nz), io.SeekStart); err == nil {
+						if _, err = io.ReadFull(r, probe[:]); err == nil {
+							if at := MP4BoxAt(probe[:]); at > 0 {
+								start := off + int64(nz) - int64(4-at)
+								if _, err := r.Seek(start, io.SeekStart); err != nil {
+									return 0, err
+								}
+								return start, nil
+							}
+						}
+					}
 				}
 				if padded+nz > maxID3Padding {
 					return 0, errors.New("audio: excessive post-ID3 padding")

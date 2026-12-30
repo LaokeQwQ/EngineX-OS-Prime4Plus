@@ -80,8 +80,10 @@ on controller and device support. Affinity also works without weight support.
 These settings do not reserve CPU0 against every stock daemon or unmovable
 kernel interrupt, and do not replace a verified RT kernel/boot policy.
 
-`enginex-perf-tune` sets CPU0-3 to `ondemand` with a 1.2 GHz minimum (lower
-clocks caused ALSA xruns), `up_threshold` 50 and `sampling_down_factor` 10, and the `ffa30000.gpu`
+`enginex-perf-tune` sets CPU0-3 of the first generation to `ondemand` with a 1.2 GHz minimum (lower
+clocks caused ALSA xruns), `up_threshold` 50 and `sampling_down_factor` 10. The second generation keeps the
+official `performance` governor, as Minimal and Ultra do on every model; on battery and above 80 C all
+follow the load. It sets the `ffa30000.gpu`
 devfreq to `simple_ondemand` from 300 MHz (its lowest clock on battery or above 85 C). It writes sysctl
 values (swappiness 10, dirty background 5, dirty ratio 15, file-max 1048576),
 and selects `mq-deadline`, otherwise `none`, when advertised, except on devices

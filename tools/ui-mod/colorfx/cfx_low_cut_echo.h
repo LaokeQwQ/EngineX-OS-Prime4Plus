@@ -43,6 +43,7 @@ static void cfx_low_cut_echo_process(struct cfx_processor *p, const float *const
         float amt = cfx_absf(color);
         float hp = cfx_op_coef(300.0f * cfx_exp2f(1.5f * (1.0f + color)), p->rate);
         float delay = cfx_sm_step(&e->delay);
+        const float first = cfx_first_ms(p->tick, p->rate);
         unsigned d = (unsigned)delay, w = (unsigned)p->tick;
         for (unsigned ch = 0; ch < p->channels; ++ch) {
             /* tick counts valid history, so reset never clears or reads the old ring. */
@@ -54,7 +55,7 @@ static void cfx_low_cut_echo_process(struct cfx_processor *p, const float *const
             tap -= cfx_op_lp(&e->hp[ch][1], hp, tap);
             float wet = cfx_sat3(cfx_op_lp(&e->lp[ch], e->air, tap));
             float x = cfx_in_guard(in[ch][i]);
-            ring[w & mask] = cfx_flush(amt * cfx_clampf(x, -2, 2) + (0.52f + 0.2f * amt) * wet);
+            ring[w & mask] = cfx_flush(first * amt * cfx_clampf(x, -2, 2) + (0.52f + 0.2f * amt) * wet);
             out[ch][i] = x + 0.72f * wet;
         }
     }

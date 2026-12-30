@@ -69,6 +69,7 @@ type deckState struct {
 	Deck         int     `json:"deck"`
 	Src          int     `json:"src,omitempty"`          // shadow deck in another slot than the source's own deck number (#160): that number, by which stock's position mirror names it
 	Path         string  `json:"path,omitempty"`         // a file on this deck
+	OwnFile      bool    `json:"ownFile,omitempty"`      // to the QML: Path is this player's own file, no copy: what is set on that deck goes into the DJ's own library
 	Net          string  `json:"net,omitempty"`          // Engine's TrackNetworkPath, posted by the QML
 	Key          string  `json:"key,omitempty"`          // changes with the track
 	DisplayTrack string  `json:"displayTrack,omitempty"` // to the QML, beside a Key that changes with the source's grid too: the same track keeps its picture meanwhile
@@ -84,6 +85,7 @@ type deckState struct {
 	Progress     float64 `json:"progress,omitempty"`     // while loading, 0..1: how much of the copy (Engine mode) or of the source's detail waveform is done. Absent: not known, the QML shows a ring that turns
 	Error        string  `json:"error,omitempty"`        // Engine mode: why the copy failed (shadowCopy.err); it is tried again
 	Stale        bool    `json:"stale,omitempty"`        // frozen display sample; not an eject/goodbye
+	Busy         bool    `json:"busy,omitempty"`         // stale only because its screen is behind: its Engine runs on
 	MetadataOnly bool    `json:"metadataOnly,omitempty"` // CDJ state has no peer display asset endpoint
 	LineIn       bool    `json:"lineIn,omitempty"`       // all-in-one console: shadow source mapped to Line In channel
 	DisplayOnly  bool    `json:"displayOnly,omitempty"`  // this slot goes to the display renderer; Engine must not load it
@@ -181,6 +183,8 @@ type deckState struct {
 	// MasterPress counts the MASTER presses on this deck since Engine started
 	// (the QML's own do not count). Read from the player's own post only, never passed on.
 	MasterPress int `json:"masterPress,omitempty"`
+	// SyncTo is what SYNC does on the deck while it is on: 1 the tempo, 2 the beat, 3 the bar. It is ours alone (followLink).
+	SyncTo int `json:"syncTo,omitempty"`
 	// Link is the sender Engine's /Network/NetworkId: the receiver also follows
 	// that Engine's PlayState over Engine Link, which arrives ~80 ms sooner.
 	Link string `json:"link,omitempty"`
@@ -457,7 +461,9 @@ type shadowState struct {
 	own            []deckState
 	ownMaster      bool
 	ownMasterDeck  int
-	ownPresses     [5]int               // MASTER presses on each deck, as the newest post has them
+	ownPresses     [5]int // MASTER presses on each deck, as the newest post has them
+	ownSyncTo      [5]int // deckState.SyncTo of each deck, as the newest post has them
+	follow         linkFollow
 	ownPressed     int                  // the deck that MASTER was pressed on and that is not Engine's master yet
 	ownPressedAt   time.Time            // when
 	unit           linkUnit             // what the other players hear of this unit in the Stock layout (link_unit.go)
@@ -505,7 +511,8 @@ type shadowState struct {
 	copyGridTries       map[string]int
 	copyGridBusy        map[string]bool
 	copyGridRetry       map[string]time.Time
-	copyTrackIDs        map[string]int64 // local shadow copy path -> local m.db Track.id
+	copyTrackIDs        map[string]int64     // local shadow copy path -> local m.db Track.id
+	copyWaves           map[string]*copyWave // local shadow copy path -> where its large waveform comes from (shadow_wave.go)
 	copyTrackIDBusy     map[string]bool
 	regridSockPath      string // Unix datagram socket owned by the 5.3.0 native hook; empty disables notification
 	gridGenMu           sync.Mutex
@@ -560,6 +567,9 @@ type shadowState struct {
 	streamLookupMu sync.Mutex
 	streamLookup   map[string]streamLookupAt
 }
+
+// engineRanSince: the Engine that runs now ran already d ago (engine_watch_linux.go). One started since is another.
+var engineRanSince = func(time.Duration) bool { return false }
 
 func newShadowState() *shadowState {
 	return &shadowState{precise: map[byte]precisePos{}, cdj: map[byte]cdjSeen{}, peers: map[string]time.Time{}, peerDecks: map[int]peerDeck{}, peerLinks: map[string]peerLink{}, peerSeq: map[string]int64{}, notify: make(chan struct{}), files: map[string]string{}, busy: map[string]bool{}, copies: map[string]*shadowCopy{}, copyRetry: time.Second, copyTimeout: 2 * time.Minute, used: map[string]time.Time{}, streamFiles: map[string]streamTrack{}, copyGens: map[string]string{}, copyGridGens: map[string]string{}, copyGridPending: map[string]string{}, copyGridNotifyRetry: map[string]time.Time{}, copyGridTries: map[string]int{}, copyGridBusy: map[string]bool{}, copyGridRetry: map[string]time.Time{}, copyTrackIDs: map[string]int64{}, copyTrackIDBusy: map[string]bool{}, regridSockPath: shadowRegridSockPath, gridGens: map[string]gridGenEntry{}, peerTaken: map[string]time.Time{}, peerClock: map[string]peerClock{}, boot: time.Now(), dataRoot: shadowDataRoot, mediaRoot: shadowMediaRoot, beacon: shadowBeaconOn, model: imagePrefix(deviceCompatible()), askers: map[string]time.Time{}, askNotify: make(chan struct{}), consoleDecks: map[int]peerDeck{}}
@@ -655,6 +665,7 @@ func (s *Server) releaseShadowMemory() {
 	sh.consoleIP, sh.consoleLink, sh.consoleSeq, sh.consoleAt = "", "", 0, time.Time{}
 	clear(sh.peers)
 	clear(sh.peerLocal)
+	clear(sh.copyWaves)
 	clear(sh.ownWaits)
 	clear(sh.peerSeq)
 	clear(sh.peerTaken)
@@ -891,7 +902,7 @@ func resolveInMusicTempPath(ctx context.Context, orig string, size int64, dataRo
 }
 
 func (s *Server) respondDeckOK(w http.ResponseWriter) {
-	respond(w, map[string]any{"ok": true, "liveStemsMask": s.liveStemsActiveMask()})
+	s.respondDecks(w, nil)
 }
 
 // decksPost takes this deck's own decks from its QML (loopback only: /v1/).
@@ -1137,17 +1148,17 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	ex := prolink.ExportDeck{At: time.Now()}
 	var players []prolink.ExportDeck
 	masterDeck, masterPlaying := 0, false
-	var presses [5]int
+	var presses, syncTo [5]int
 	for i, d := range own {
-		presses[d.Deck] = d.MasterPress
+		presses[d.Deck], syncTo[d.Deck] = d.MasterPress, d.SyncTo
 		master := d.Master != nil && *d.Master
-		one := prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: time.UnixMilli(d.At), // the place comes from the waveform on the screen, which Engine draws as the sound is heard
+		one := prolink.ExportDeck{Number: byte(d.Deck), Playing: d.Playing, Master: master, BPM: d.BPM, Pitch: d.Pitch, Beat: d.Beat, At: time.UnixMilli(d.At).Add(linkSound),
 			Source: d.rbx.Source, Slot: d.rbx.Slot, Type: d.rbx.Type, Track: d.rbx.Track, File: cmp.Or(d.libraryPath, d.Path), PositionMS: d.PositionMS, KnownFrom: d.knownFrom}
 		players = append(players, one)
 		if master {
 			masterDeck, masterPlaying = d.Deck, d.Playing
 		}
-		own[i].MasterPress = 0
+		own[i].MasterPress, own[i].SyncTo = 0, 0
 		if master || (d.Playing && !ex.Playing && !ex.Master) {
 			ex.BPM, ex.Pitch, ex.Beat, ex.At, ex.File, ex.PositionMS, ex.KnownFrom = d.BPM, d.Pitch, d.Beat, one.At, one.File, one.PositionMS, one.KnownFrom
 		}
@@ -1224,7 +1235,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 			s.shadow.ownPressed, s.shadow.ownPressedAt = deck, time.Now()
 		}
 	}
-	s.shadow.ownPresses = presses
+	s.shadow.ownPresses, s.shadow.ownSyncTo = presses, syncTo
 	pressed := false
 	if ex.Master && s.shadow.ownPressed == masterDeck { // Engine makes a deck master a moment after the press
 		pressed, s.shadow.ownPressed = time.Since(s.shadow.ownPressedAt) < linkPressedFor, 0
@@ -1288,7 +1299,7 @@ func (s *Server) decksPost(w http.ResponseWriter, r *http.Request) {
 	}
 	s.shadowWake()
 	s.shadowPush()
-	s.respondDeckOK(w)
+	s.respondDecks(w, s.followLink(own, s.ownLead(own, now), now))
 }
 
 const (
@@ -1338,8 +1349,19 @@ func (s *Server) decksAlive(w http.ResponseWriter, r *http.Request) {
 	sh.ownDecks = decks
 	ownCopy := append([]deckState(nil), sh.own...)
 	sh.mu.Unlock()
+	// Alive has no new frame sample. Carry the playing position only in the
+	// feeder copy, leaving link-follow and history on the original sample.
+	feedCopy := append([]deckState(nil), ownCopy...)
+	for i := range feedCopy {
+		d := &feedCopy[i]
+		if d.Playing && !d.Scratch && d.At > 0 {
+			d.PositionMS += float64(now.UnixMilli()-d.At) * (1 + d.Pitch/100)
+			d.Frame, d.TotalFrames = 0, 0
+		}
+	}
 	s.refreshOwnGridGens(r.Context(), ownCopy)
 	s.refreshOwnPerfGens(r.Context())
+	s.feedLiveStemsDecks(feedCopy)
 	s.recordHistory(ownCopy, now, "local", true)
 	s.noteDeckPriority(ownCopy, now)
 	if consoleLineBoards[sh.model] {
@@ -1356,6 +1378,10 @@ func (s *Server) decksAlive(w http.ResponseWriter, r *http.Request) {
 	}
 	s.shadowWake()
 	s.shadowPush()
+	if follow := s.followLink(ownCopy, s.ownLead(ownCopy, now), now); follow != nil || s.liveStemsReadyAndEnabled() {
+		s.respondDecks(w, follow)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1382,10 +1408,16 @@ func wrapBarBeat(b float64) float64 {
 func (sh *shadowState) ownForPeer(now time.Time) []deckState {
 	var out []deckState
 	if len(sh.own) != 0 {
+		// No word from our screen for two seconds: stale. Busy with it: the Engine that sent these decks still runs and
+		// plays on, only its screen is behind (a long job on it). The other player keeps them then; those of an Engine
+		// that stopped go at once. Asked only while the other player could still hold them.
+		silent := now.Sub(sh.ownAt)
+		stale := silent >= 2*time.Second
+		busy := stale && silent < shadowPeerDeckTimeout && engineRanSince(silent)
 		for _, d := range sh.own {
 			d.Path = ""
 			d.StreamURI = d.streamURI
-			d.Stale = now.Sub(sh.ownAt) >= 2*time.Second
+			d.Stale, d.Busy = stale, busy
 			if d.Playing && !d.Scratch {
 				// The QML posts only on a change and pings in between: carry the
 				// position and beat phase on while it is alive, at most 2 s past its last word.
@@ -1494,8 +1526,7 @@ func (s *Server) deckClockPost(w http.ResponseWriter, r *http.Request) {
 	sh.mu.Unlock()
 	s.noteDeckPriority(clean, now)
 	s.feedLiveStemsDecks(clean)
-	s.feedLinkUnit(clean)
-	s.respondDeckOK(w)
+	s.respondDecks(w, s.followLink(clean, s.feedLinkUnit(clean), now))
 }
 
 func carriedClockDeck(d deckState, source, sourceID string, lastSeen time.Time, now time.Time) clockDeck {
@@ -2220,6 +2251,12 @@ func (sh *shadowState) takePeer(ip string, decks []deckState, now time.Time) {
 		if ok = ok && (old.ip == ip || samePeerLink(old.Link, d.Link)); ok {
 			p.skew = old.skew
 		}
+		// Its screen is only behind: the last sample it made stays, on its line, as through a network dropout, and the
+		// slot is free after shadowPeerDeckTimeout without a newer one. Taken as stale it left the slot at once, and the
+		// copy of a deck that played was unloaded and loaded again.
+		if d.Busy && ok && !old.Stale {
+			continue
+		}
 		// A heartbeat must not restart the stability window. A new load,
 		// stale peer, or generation starts a new window.
 		if d.GridGen != "" && d.Key != "" && !d.Stale {
@@ -2408,6 +2445,13 @@ func (s *Server) peerAudioGet(w http.ResponseWriter, r *http.Request) {
 	if path == "" {
 		http.Error(w, "not loaded", http.StatusConflict)
 		return
+	}
+	if s.along.playing(path) != nil {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		if err := s.along.hold(r.Context(), path); err != nil {
+			http.Error(w, "gone", http.StatusConflict)
+			return
+		}
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -3569,7 +3613,7 @@ func (s *Server) peerAnalysisPair(ctx context.Context, perfURL string, p peerDec
 		if lerr != nil {
 			continue
 		}
-		local := shadowAnalysisPair{expf: ex, native: nat, gen: gen}
+		local := shadowAnalysisPair{expf: expfWithoutGuessedPeaks(ex), native: nativeWithoutGuessedPeaks(nat), gen: gen}
 		if !shadowIsPlayerBoard() {
 			local.native, local.noFill = nil, "not a player"
 		}
@@ -3602,6 +3646,9 @@ func (s *Server) rememberStreamPerf(d deckState, uri string, enc *shadowEncodedP
 		return
 	}
 	sh := s.shadow
+	if s.along.playing(d.Path) != nil { // half a song has another fingerprint than the whole one
+		return
+	}
 	fp, err := sh.streamFingerprint(d.Path, st)
 	if err != nil {
 		return
@@ -3635,7 +3682,7 @@ func (s *Server) recallStreamPerf(d deckState, uri string, enc *shadowEncodedPai
 	sh.streamPerfMu.Lock()
 	m, ok := sh.streamPerf[uri]
 	sh.streamPerfMu.Unlock()
-	if !ok || m.size != st.Size() {
+	if !ok || m.size != st.Size() || s.along.playing(d.Path) != nil {
 		return false
 	}
 	if fp, err := sh.streamFingerprint(d.Path, st); err != nil || fp != m.fingerprint {
@@ -4329,6 +4376,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			if held = s.ownFileHeldLocked(deck, p, own); held {
 				d.Path, d.Error = "", shadowAnalysing
 			}
+			d.OwnFile = !held
 		} else if d.Key != "" {
 			// Not by address (eth0+wlan0), and keyed by the source's file identity
 			// without the per-load session suffix so reloading the same track reuses
@@ -4339,12 +4387,17 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 			d.Path = sh.files[key]
 			if d.Path == "" {
 				if !silent {
+					sh.followCopyWaves(p)
 					s.shadowFetchPeer(key, p)
 				}
 				d.Progress, d.Error = sh.copyShown(key)
 				if p.Analysed != nil && !*p.Analysed && p.PerfGen == "" && (d.Progress == 0 || d.Progress == 1) && (d.Error == "" || strings.HasPrefix(d.Error, "no analysis")) {
 					d.Progress, d.Error = 0, shadowAnalysing // the audio is here or on its way; its Engine works on the track
 				}
+			} else if s.copyAwaitsWave(d.Path, p) {
+				// As while the copy runs: Engine must not load it before its picture is here. The audio is, so the lane says what it
+				// waits for: the source's Engine.
+				d.Path, d.Error = "", shadowAnalysing
 			} else if p.GridGen != "" && !silent {
 				if p.GridGen != sh.copyGridGens[key] && now.Sub(p.gridSince) >= shadowGridSettle {
 					// The source edited this track's beat grid. Refresh sidecars
@@ -4415,7 +4468,7 @@ func (s *Server) shadowLegacy(role string, now time.Time, all bool, lines ...[]i
 		}
 		d.At = now.UnixMilli()
 		if f := exported[dev.TrackID]; f != "" && dev.SourcePlayer == export.Number {
-			d.Path = f // the CDJ plays from this deck's own drive (#63): no copy
+			d.Path, d.OwnFile = f, true // the CDJ plays from this deck's own drive (#63): no copy
 			d.ID = fmt.Sprintf("cdj:own:%d", dev.TrackID)
 		} else if dev.TrackID != 0 {
 			host := sourceHostForDevice(export, devices, dev)
@@ -4658,6 +4711,7 @@ func (s *Server) shadowFetchCDJ(key string, host net.IP, slot byte, id uint32) {
 			}
 			if p, err := enginedb.EncodePerformance(t, a); err == nil && p.Complete {
 				perf, _ = perfFromBlobs(t.BPM, p.TrackData, p.Beats, p.Overview)
+				perf = expfWithoutGuessedPeaks(perf) // a copy never calculates with peaks nobody measured
 			}
 		}
 		_ = savePerf(local, perf)
@@ -4821,8 +4875,9 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		}
 		pair.rgb = make(chan []byte, 1)
 		go func() { pair.rgb <- fetchShadowRGB(ctx, perfURL) }()
-		large := make(chan []byte, 1)
-		go func() { large <- s.fetchCopyWave(ctx, p, port) }()
+		s.shadow.mu.Lock()
+		large, spare := s.startCopyWave(s.shadow.noteCopyWave(local, p, port), true)
+		s.shadow.mu.Unlock()
 		if err := <-audio; err != nil {
 			return "", err
 		}
@@ -4841,7 +4896,7 @@ func (s *Server) shadowFetchPeer(key string, p peerDeck) {
 		}
 		_ = os.Remove(local + ".perf.regrid")
 		_ = os.Remove(local + ".perf.regrid.run")
-		saveShadowWave(local, large)
+		saveShadowWave(local, large, spare)
 		if err := os.Rename(cp.staged, local); err != nil {
 			removeShadowSidecars(local)
 			return "", err
@@ -5245,7 +5300,18 @@ func (s *Server) shadowRefreshPeerPerf(key string, p peerDeck, old string) {
 				removeShadowSidecars(local)
 				return "", err
 			}
-			_ = os.Link(old+shadowWaveExt, local+shadowWaveExt)
+			linked := os.Link(old+shadowWaveExt, local+shadowWaveExt)
+			_ = os.Link(old+shadowWaveMore+shadowWaveExt, local+shadowWaveMore+shadowWaveExt)
+			s.shadow.mu.Lock()
+			w := s.shadow.noteCopyWave(local, p, port)
+			var wave, more <-chan []byte
+			if linked != nil {
+				wave, more = s.startCopyWave(w, true)
+			}
+			s.shadow.mu.Unlock()
+			if wave != nil {
+				saveShadowWave(local, wave, more)
+			}
 		}
 		s.shadowCopyGen(key, gen)
 		if local != old {
@@ -5645,6 +5711,7 @@ func (s *Server) shadowCleanCopies(keep string) {
 			delete(sh.copyGridTries, k)
 			delete(sh.copyGridRetry, k)
 			delete(sh.copyTrackIDs, f)
+			delete(sh.copyWaves, f)
 		}
 	}
 }

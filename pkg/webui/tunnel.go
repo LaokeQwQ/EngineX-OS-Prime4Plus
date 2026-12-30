@@ -11,17 +11,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
 var (
-	tryCloudflareRe = regexp.MustCompile(`https://[a-z0-9-]+\.trycloudflare\.com`)
+	tryCloudflareRe = lazyre.New(`https://[a-z0-9-]+\.trycloudflare\.com`)
 
 	// cloudflaredDownloadBaseURL points to official GitHub releases; tests override it with httptest.
 	cloudflaredDownloadBaseURL = "https://github.com/cloudflare/cloudflared/releases/latest/download"

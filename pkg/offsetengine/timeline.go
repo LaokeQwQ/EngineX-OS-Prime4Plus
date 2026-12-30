@@ -1,5 +1,7 @@
 package offsetengine
 
+import "slices"
+
 // Atom is one structural quantity a decoder may trim from the start of the raw decode.
 type Atom uint8
 
@@ -39,6 +41,8 @@ type Timeline struct {
 	Name    string
 	Version int
 	Rules   []Rule
+	// Rates, when set, are the only sample rates the rules were established at; another rate is Open.
+	Rates []int
 }
 
 // rule returns the first rule matching class.
@@ -56,6 +60,9 @@ func (t Timeline) rule(class string) (Rule, bool) {
 // classes or the Engine rules. Never turn an unobserved prefix into trim 0.
 func (t Timeline) ruleFor(class string, f Facts) (Rule, bool) {
 	r, ok := t.rule(class)
+	if ok && t.Rates != nil && !slices.Contains(t.Rates, f.SampleRate) {
+		r.Status, r.Evidence = Open, "not measured at this sample rate"
+	}
 	if r.Trim&AtomRBMapTag != 0 && (!f.RBMapKnown || f.RBMapStart < 0 || f.RBMapStart > 1 ||
 		f.SampleRate <= 0 || f.F != frameSamples(f.SampleRate)) {
 		r.Status, r.Evidence = Open, "unknown MPEG prefix, mixed timing, or restart after frame 1"
@@ -174,4 +181,20 @@ var Traktor = Timeline{Name: "traktor", Version: 1, Rules: []Rule{
 	{"mp3:VBRI:*", AtomF, Inferred, evTraktor},
 	{"mp3:none:*", 0, Inferred, evTraktor},
 	{"mp3:*", 0, Open, "junk before the first frame: not known for Traktor"},
+}}
+
+const evSerato = "#591, not sample exact: Mixxx measured Serato = its libmad decode + 1152 samples at 44.1 and 48 kHz for every " +
+	"MP3 header case, and that decode drops exactly the first frame and trims nothing; MP3s with a click at a known sample " +
+	"and hot cues set in Serato DJ Lite (Lavc, LAME and headerless at 44.1 kHz, LAME at 48 kHz) agree within the 3 ms of a " +
+	"cue placed by hand; a fixed 50 ms fits as well (SeratoToEngine takes the earlier of the two), no other rule is within 20 ms"
+
+// Serato is Serato DJ's MP3 timeline, used to place the hot cues and loops Serato stores in an MP3 (#591): it counts
+// from the first MPEG frame and trims nothing, neither the tag frame nor the encoder or decoder delay. Inferred; VBRI,
+// junk before the first frame and other sample rates stay Open.
+var Serato = Timeline{Name: "serato", Version: 1, Rates: []int{44100, 48000}, Rules: []Rule{
+	{"mp3:Xing:*", 0, Inferred, evSerato},
+	{"mp3:Info:*", 0, Inferred, evSerato},
+	{"mp3:none:*", 0, Inferred, evSerato},
+	{"mp3:VBRI:*", 0, Open, "VBRI: not measured for Serato"},
+	{"mp3:*", 0, Open, "junk before the first frame: not measured for Serato"},
 }}

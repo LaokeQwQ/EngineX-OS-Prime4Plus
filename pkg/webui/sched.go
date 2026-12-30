@@ -1,6 +1,8 @@
 package webui
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -130,41 +133,80 @@ func (sc *autoScheduler) defaultSetSliceQuota(ctx context.Context, pct int) erro
 	return nil
 }
 
+// Runtime loops need only these four settings. Avoid loading keyboard layouts,
+// cloud configuration and the whole UI model (including unrelated side effects)
+// under uiMu on every poll. Re-read the effective source so settings imported
+// externally and a new or expired /run fallback take effect on the next turn.
+type runtimeTuning struct {
+	FanMode, PerfProfile string
+	AutoGC, AutoSched    bool
+}
+
+// loadRuntimeTuning is called under the same uiMu as loadUI.
+func (s *Server) loadRuntimeTuning() runtimeTuning {
+	v := runtimeTuning{FanMode: "auto", PerfProfile: "balanced", AutoGC: true, AutoSched: true}
+	b, _ := readSettingsBytes(s.uiDir())
+	for line := range bytes.Lines(b) {
+		key, val, ok := bytes.Cut(bytes.TrimSpace(line), []byte("="))
+		if !ok {
+			continue
+		}
+		switch string(key) {
+		case "fan_mode":
+			if i := slices.Index(uiFanModes, string(val)); i >= 0 {
+				v.FanMode = uiFanModes[i]
+			}
+		case "perf_profile":
+			if i := slices.Index(uiPerfProfiles, string(val)); i >= 0 {
+				v.PerfProfile = uiPerfProfiles[i]
+			}
+		case "auto_gc":
+			v.AutoGC = string(val) != "0" && !bytes.EqualFold(val, []byte("false"))
+		case "auto_sched":
+			v.AutoSched = string(val) != "0" && !bytes.EqualFold(val, []byte("false"))
+		}
+	}
+	return v
+}
+
 func readProcStatCPUCounters(path string) (busy, total uint64, ok bool) {
 	if path == "" {
 		return 0, 0, false
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return 0, 0, false
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if !strings.HasPrefix(line, "cpu ") {
+	defer f.Close()
+	// The aggregate is the first row of /proc/stat. Don't allocate and
+	// tokenize the per-core rows or the long interrupt list on every turn.
+	rows := bufio.NewScanner(f)
+	rows.Buffer(make([]byte, 512), 512)
+	for rows.Scan() {
+		line := rows.Bytes()
+		if !bytes.HasPrefix(line, []byte("cpu ")) {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 5 {
-			return 0, 0, false
-		}
-		var vals [8]uint64
-		n := min(len(fields)-1, len(vals))
-		for i := 0; i < n; i++ {
-			v, err := strconv.ParseUint(fields[i+1], 10, 64)
-			if err != nil {
+		var idle uint64
+		n := 0
+		for field := range bytes.FieldsSeq(line[4:]) {
+			v, err := strconv.ParseUint(string(field), 10, 64)
+			if err != nil || v > ^uint64(0)-total {
 				return 0, 0, false
 			}
-			vals[i] = v
+			total += v
+			if n == 3 || n == 4 { // idle and iowait
+				idle += v
+			}
+			n++
+			if n == 8 { // guest/guest_nice are already counted in user/nice.
+				break
+			}
 		}
-		// user(0) + nice(1) + system(2) + irq(5) + softirq(6) + steal(7); idle(3) + iowait(4)
-		var sum uint64
-		for i := 0; i < n; i++ {
-			sum += vals[i]
-		}
-		idleAll := vals[3] + vals[4]
-		if sum < idleAll {
+		if n < 4 {
 			return 0, 0, false
 		}
-		return sum - idleAll, sum, true
+		return total - idle, total, true
 	}
 	return 0, 0, false
 }
@@ -284,13 +326,12 @@ func (sc *autoScheduler) step() {
 	sc.mu.Unlock()
 
 	sc.s.uiMu.Lock()
-	ui := sc.s.loadUI()
+	ui := sc.s.loadRuntimeTuning()
 	sc.s.uiMu.Unlock()
 
 	safeMode := sc.s.inSafeMode()
 	playingDecks, confirmedIdle := sc.s.playbackTelemetry()
-	_, tempValid, cpuC, gpuC, _, _, _ := sc.s.fan.snapshot(ui.FanMode)
-	maxTemp := max(cpuC, gpuC)
+	maxTemp, tempValid := sc.s.fan.schedulerTemp()
 
 	sc.mu.Lock()
 	now := sc.now()
@@ -309,7 +350,14 @@ func (sc *autoScheduler) step() {
 	canWriteDisk := sc.enableOS || (runDir != "" && runDir != "/run/enginex")
 	sc.mu.Unlock()
 
-	busy, total, ok := readProcStatCPUCounters(statPath)
+	// CPU and job activity matter only in automatic mode. Keep measuring
+	// temperature and playback in fixed profiles to protect the audio path.
+	automaticProfile := !safeMode && ui.AutoSched && ui.PerfProfile == "balanced"
+	var busy, total uint64
+	var ok bool
+	if automaticProfile {
+		busy, total, ok = readProcStatCPUCounters(statPath)
+	}
 	cpuPct := 0
 	hasCPU := false
 	if ok && hasPrev && total > prevTotal && busy >= prevBusy {
@@ -331,16 +379,23 @@ func (sc *autoScheduler) step() {
 		prevThermal:   prevThermal,
 		playingDecks:  playingDecks,
 		confirmedIdle: confirmedIdle,
-		uiBusy:        sc.s.uiBusy() || uiActivityRecent(uiActPath, now),
-		activeJobs:    hasActiveBackgroundJobs(sc.s.jobs),
+	}
+	// These inputs request the same boost. A hot deck cannot boost, and a
+	// busy UI or high CPU load doesn't need to wait on the jobs mutex.
+	if automaticProfile && !(hasCPU && cpuPct >= schedCPUHighPct) &&
+		nextThermalStage(tempValid, maxTemp, prevThermal) == "cool" {
+		in.uiBusy = sc.s.uiBusy() || uiActivityRecent(uiActPath, now)
+		in.activeJobs = !in.uiBusy && hasActiveBackgroundJobs(sc.s.jobs)
 	}
 	tier, nextThermal, nextBoost, sliceQuota := computeSchedTier(in, prevTier, boostUntil, now)
 
 	sc.mu.Lock()
+	sc.hasPrevCPU = ok
 	if ok {
 		sc.prevBusy = busy
 		sc.prevTotal = total
-		sc.hasPrevCPU = true
+	} else {
+		sc.cpuPct = 0
 	}
 	if hasCPU {
 		sc.cpuPct = cpuPct

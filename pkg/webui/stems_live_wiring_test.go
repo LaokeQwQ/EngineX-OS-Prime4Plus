@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -386,6 +387,30 @@ func TestLiveStemsDeckTelemetryFeedEndToEnd(t *testing.T) {
 		return false
 	})
 
+	// A loop of sixteen beats, told with the deck's place as soon as it is set: the piece it begins with is still there at its end, two pieces on.
+	writeSilentWAV(t, filepath.Join(mediaDir, "USB1", "Music", "loop-wav.wav"), 40)
+	inLoop := func(c stems.DeckLiveCoverage, sec float64) bool {
+		at := int64(sec * 44100)
+		return slices.ContainsFunc(c.ReadyRanges, func(r stems.FrameRange) bool { return r.StartFrame <= at && at < r.EndFrame })
+	}
+	for sec := 0.0; sec < 24.2; sec += 0.5 {
+		loop := ""
+		if sec > 16.6556 {
+			loop = `,"loop":true,"loopStatus":3,"loopIn":16655.6,"loopOut":24222.8`
+		}
+		postLoopback("/v1/enginex/clock", fmt.Sprintf(`[{"deck":1,"playing":true,"net":"net://unit/USB1/Music/loop-wav.wav","sampleRate":44100,"totalFrames":1764000,"frame":%d,"positionMs":%g%s}]`, int64(sec*44100), sec*1000, loop))
+		waitCoverage(fmt.Sprintf("the pieces from %g s on", sec), func(c stems.DeckLiveCoverage) bool { return inLoop(c, sec) && inLoop(c, sec+4) })
+		if sec == 0 {
+			// A deck says its place ten times a second. Told faster than that, while the song was still being taken up, two seconds of it counted as a
+			// jump, and what came within a tenth of a second after the jump was passed over: the test failed one time in three.
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+	time.Sleep(300 * time.Millisecond) // whatever else is wanted ahead has come, and taken the place of what is not
+	if c := fetchStatus()[1]; !inLoop(c, 16.6556) || !inLoop(c, 20.6556) {
+		t.Fatalf("at the end of the loop the pieces it begins with are gone: %+v", c.ReadyRanges)
+	}
+
 	// Feed unload via /v1/enginex/clock.
 	if mask := postLoopback("/v1/enginex/clock", `[{"deck":1,"playing":false,"scratch":false,"loading":false,"net":"","sampleRate":44100,"totalFrames":0,"frame":0,"positionMs":0}]`); mask != 0 {
 		t.Fatalf("/v1/enginex/clock unload liveStemsMask = %#x, want 0", mask)
@@ -572,6 +597,115 @@ func TestLiveStemsDecksPerBoard(t *testing.T) {
 		}
 		if slots := stems.LiveSlotsForDecks(liveStemsDecks(board)); slots != wantSlots {
 			t.Errorf("%s = %d slots/deck, want %d", board, slots, wantSlots)
+		}
+	}
+}
+
+// Between two reports a deck only says that it is still there. What is made of its Stems has to go on with it all the same: from the place it
+// was at when it last told one, at its tempo. The report itself stays as it was, or whatever else reckons from it goes ahead twice (No. 128).
+func TestLiveStemsGoOnWithADeckThatOnlySaysItIsThere(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+		if len(body) < 56 || string(body[:4]) != "EXLS" {
+			http.NotFound(w, r)
+			return
+		}
+		sound := binary.LittleEndian.Uint32(body[48:]) * uint32(binary.LittleEndian.Uint16(body[36:])) * 3 * 2
+		out := make([]byte, 40+sound)
+		copy(out, "EXLR\x01\x00")
+		copy(out[8:24], body[8:24])   // its generation and where it starts
+		copy(out[24:28], body[48:52]) // how long
+		copy(out[28:32], body[32:36]) // its rate
+		copy(out[32:34], body[36:38]) // its channels
+		out[34] = 3
+		binary.LittleEndian.PutUint32(out[36:], sound)
+		w.Write(out)
+	}))
+	defer remote.Close()
+	stateDir, uiDir, mediaDir := t.TempDir(), t.TempDir(), t.TempDir()
+	lan, _ := json.Marshal(stems.LANState{Endpoint: remote.URL, Backend: "htdemucs", Realtime: true, RealtimeProtocol: 1, Online: true, Checked: time.Now().UTC()})
+	for path, text := range map[string]string{filepath.Join(uiDir, "settings.conf"): "stems_target=lan\n", filepath.Join(stateDir, stems.LANStateName): string(lan)} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New(Config{AccessToken: "secret-tok", UIDir: uiDir, StateDir: stateDir, MediaRoot: mediaDir, LiveStemsIndexPath: filepath.Join(t.TempDir(), "live-stems-index")}, nil)
+	defer s.Close()
+	post := func(path, body string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:4100"
+		r.Header.Set("Authorization", "Bearer secret-tok")
+		w := httptest.NewRecorder()
+		if s.ServeHTTP(w, r); w.Code != http.StatusOK && w.Code != http.StatusNoContent {
+			t.Fatalf("POST %s = %d %s", path, w.Code, w.Body.String())
+		}
+	}
+	post("/api/stems/live/config", `{"enabled":true}`)
+	writeSilentWAV(t, filepath.Join(mediaDir, "USB1", "Music", "deck.wav"), 30)
+	at := func() float64 { // the second of the song that the Stems are made for
+		s.liveStems.mu.Lock()
+		defer s.liveStems.mu.Unlock()
+		return float64(s.liveStems.feeds[0].lastFrame) / 44100
+	}
+	report := func(position float64) {
+		post("/v1/enginex/decks", fmt.Sprintf(`[{"deck":1,"playing":true,"net":"net://unit/USB1/Music/deck.wav","sampleRate":44100,"totalFrames":1323000,"frame":%d,"positionMs":%g,"at":%d}]`,
+			int64(position*44.1), position, time.Now().UnixMilli()))
+	}
+	report(1000)
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) { // the song is opened in the background
+		if report(1100); at() == 1.1 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the song never came in: %v s", at())
+		}
+	}
+	// alive is a sign of life `ago` after the report, from a deck at that pitch.
+	alive := func(ago time.Duration, pitch float64, playing bool) (before, after deckState) {
+		s.shadow.mu.Lock()
+		s.shadow.own[0].At, s.shadow.own[0].Pitch, s.shadow.own[0].Playing = time.Now().Add(-ago).UnixMilli(), pitch, playing
+		s.shadow.ownAt, before = time.Now(), s.shadow.own[0]
+		s.shadow.mu.Unlock()
+		post("/v1/enginex/decks/alive", "")
+		s.shadow.mu.Lock()
+		defer s.shadow.mu.Unlock()
+		return before, s.shadow.own[0]
+	}
+	for _, c := range []struct {
+		ago     time.Duration
+		pitch   float64
+		playing bool
+		want    float64
+	}{{5 * time.Second, 0, true, 6.1}, {8 * time.Second, 10, true, 9.9}, {9 * time.Second, 0, false, 1.1}} {
+		before, after := alive(c.ago, c.pitch, c.playing)
+		if got := at(); got < c.want-0.01 || got > c.want+2 { // later by what the call itself took
+			t.Errorf("%v after a report at 1.1 s, pitch %+g, playing %v: Stems for %.2f s, want %.2f", c.ago, c.pitch, c.playing, got, c.want)
+		}
+		if after.PositionMS != 1100 || after.At != before.At || after.Frame != before.Frame {
+			t.Errorf("the report itself was moved: %v ms at %d, frame %d", after.PositionMS, after.At-before.At, after.Frame)
+		}
+	}
+}
+
+func TestLiveStemsLoopOfADeck(t *testing.T) {
+	status := func(n int) *int { return &n }
+	for _, c := range []struct {
+		d    deckState
+		want stems.FrameRange
+	}{
+		{deckState{}, stems.FrameRange{}},
+		{deckState{Loop: true, LoopIn: 1000, LoopOut: 3000}, stems.FrameRange{StartFrame: 44100, EndFrame: 132300}},
+		{deckState{Loop: true, LoopIn: 0, LoopOut: 500, LoopStatus: status(3)}, stems.FrameRange{StartFrame: 0, EndFrame: 22050}},
+		{deckState{Loop: true}, stems.FrameRange{}},                                                                             // a page that does not know where it lies
+		{deckState{LoopIn: 1000, LoopOut: 3000, LoopStatus: status(3)}, stems.FrameRange{}},                                     // left: its ends stay to be seen
+		{deckState{LoopIn: 1000, LoopStatus: status(1)}, stems.FrameRange{StartFrame: 44100}},                                   // IN is pressed
+		{deckState{LoopIn: 1000, LoopOut: 900, Loop: true, LoopStatus: status(3)}, stems.FrameRange{}},                          // no loop at all
+		{deckState{LoopStatus: status(1)}, stems.FrameRange{}},                                                                  // IN at the very beginning: nothing to keep
+		{deckState{Loop: true, LoopIn: 16655.578, LoopOut: 24222.766}, stems.FrameRange{StartFrame: 734511, EndFrame: 1068224}}, // to the frame
+	} {
+		if got := liveStemsLoop(c.d, 44100); got != c.want {
+			t.Errorf("%+v: %+v, want %+v", c.d, got, c.want)
 		}
 	}
 }

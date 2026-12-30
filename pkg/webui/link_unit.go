@@ -12,6 +12,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -58,11 +59,14 @@ const (
 	linkSure    = 5     // reports before the place counts: up to four in a row can be from the last picture, all equally late
 	linkWaited  = 400   // ms: or so long, when two agree. A busy unit tells us only three times a second, and no picture is that old
 	linkOld     = 400.0 // ms: no picture is older. A report that is less than this ahead of the others shows that those were old
-	// linkSound is how much later than Engine says a place in the song is heard: what is played goes through the sound card's buffer.
-	// Measured with clicks at the output of the real Engine (link-beat-check.py); a unit's own sound card can differ by a few ms.
-	linkSound  = 9 * time.Millisecond
-	linkSilent = 2 * time.Second // so long the deck is carried on without a report
+	// So long the deck is carried on without a report.
+	linkSilent = 2 * time.Second
 )
+
+// linkSound is how much later than Engine draws it a place in the song is heard: what is played goes through the sound card's buffer. Measured with
+// clicks at the output of the real Engine (link-beat-check.py): 12 ms on a player, 10 ms on a 32-bit all-in-one, 4 ms on the 64-bit models. A
+// unit's own sound card can differ by a few ms.
+var linkSound = map[bool]time.Duration{false: 11 * time.Millisecond, true: 4 * time.Millisecond}[runtime.GOARCH == "arm64"]
 
 // put takes a report and returns how much later than it says the deck is, in ms of the song. beat is the length of one there, 0 when
 // the tempo is not known.
@@ -188,10 +192,10 @@ func linkRank(d deckState) int {
 // linkSong is what Engine calls the song on a deck: the address of a streamed one, else its path.
 func linkSong(d deckState) string { return cmp.Or(d.StreamURI, d.Net) }
 
-// feedLinkUnit tells the other players what this unit's decks do.
-func (s *Server) feedLinkUnit(decks []deckState) {
+// feedLinkUnit tells the other players what this unit's decks do, and returns the deck it speaks for, where it really is.
+func (s *Server) feedLinkUnit(decks []deckState) *deckState {
 	if s.prolinkExport == nil || !s.prolinkShareOn.Load() {
-		return
+		return nil
 	}
 	decks = slices.Clone(decks) // the clock that others read stays as it came
 	now := time.Now()
@@ -254,6 +258,7 @@ func (s *Server) feedLinkUnit(decks []deckState) {
 	}
 	sh.mu.Unlock()
 	s.prolinkExport.SetUnit(ex, pressed)
+	return lead
 }
 
 // linkFileLocked is the file behind what a deck has loaded, "" while it is not known. Looking for it can read a directory of a drive or

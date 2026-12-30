@@ -98,3 +98,60 @@ func TestTrackGainSecondDeckTakesTheCardsReading(t *testing.T) {
 		t.Fatalf("the deck measured the track %d times (reading %.2f LUFS); the card carried -9.50", n, e.LUFS)
 	}
 }
+
+// A card is exported anew on a computer and comes back: a library with another uuid, and its m.db stands at the same place and has the same number in
+// the file system as the one before. The new library gets its own copy at once. Before, the unit went by the number and the copy waited for the next start.
+func TestTrackGainNewLibraryInTheOldFileHasItsOwnCopy(t *testing.T) {
+	f := newTdFix(t, 3)
+	d := f.deck(t, "unit")
+	for id := int64(1); id <= 3; id++ {
+		f.measure(t, d, id, -8-float64(id))
+	}
+	if d.sync(t, f); len(f.driveCopy(t)) != 3 {
+		t.Fatal("the first library has no copy")
+	}
+	const uuid = "3f2e1d0c-1111-4222-8333-444455556666"
+	mdb := filepath.Join(f.vol, "Engine Library", "Database2", "m.db")
+	before := fileSigOf(mdb)
+	other := t.TempDir()
+	tdLibrary(t, other, uuid, 3, nil)
+	b, err := os.ReadFile(filepath.Join(other, "Engine Library", "Database2", "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b = append(b, make([]byte, 4096)...) // SQLite does not mind; the size tells the two apart whatever the clock says
+	if err := os.WriteFile(mdb, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if now := fileSigOf(mdb); now.dev != before.dev || now.ino != before.ino {
+		t.Fatal("the file has another number: this test shows nothing")
+	}
+	fi, err := os.Stat(f.files[2])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := analyzer.RecordFileLoudness(uuid, 2, analyzer.FileLoudness{LUFS: -7.5, PeakDB: -1}, analyzer.StampOf(fi)); err != nil {
+		t.Fatal(err)
+	}
+	if !d.s.loudnessDriveDue(mdb) {
+		t.Error("the periodic pass skipped the replacement library at the same device and inode")
+	}
+	if got := d.sync(t, f); got.uuid != uuid {
+		t.Errorf("the pass took the library for %q", got.uuid)
+	}
+	m, st, err := analyzer.ReadDriveLoudness(analyzer.DriveLoudnessPath(f.vol, uuid), uuid)
+	if err != nil || st != analyzer.DriveOK || m[2].LUFS != -7.5 {
+		t.Errorf("the new library's copy: %v %v %+v", st, err, m)
+	}
+	// An ordinary write to the same library must not make the timer run forever or export the copy again.
+	changed := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(mdb, changed, changed); err != nil {
+		t.Fatal(err)
+	}
+	if !d.s.loudnessDriveDue(mdb) {
+		t.Error("the changed m.db timestamp was not checked")
+	}
+	if res := d.sync(t, f); res.wrote || d.s.loudnessDriveDue(mdb) {
+		t.Errorf("after checking ordinary m.db activity: %+v, still due %v", res, d.s.loudnessDriveDue(mdb))
+	}
+}

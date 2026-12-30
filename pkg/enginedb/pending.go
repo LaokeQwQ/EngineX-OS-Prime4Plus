@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/pkg/rbstate"
@@ -56,13 +57,25 @@ type Pending struct {
 	TrackMetadata []PendingTrackMetadata `json:"trackMetadata,omitempty"`
 	// BeatGrids are AI beatgrid repairs (beatgrid_repair.go): only the adjusted grid changes.
 	BeatGrids []PendingBeatgrid `json:"beatGrids,omitempty"`
-	// Traktor imports (traktor_import.go, #505): merged with the row as it is when applied.
+	// Traktor imports (traktor_import.go, #505) and Serato imports (serato_import.go, #591, Source
+	// "serato"): merged with the row as it is when applied.
 	Traktor []PendingTraktor `json:"traktor,omitempty"`
 	// Last says why edits are still here after an insertion that should have applied them.
 	Last *PendingNote `json:"last,omitempty"`
 }
 
 var pendingMu sync.Mutex
+
+// statRelocate is injectable so transient filesystem errors can be tested even as root.
+var statRelocate = os.Stat
+
+func permanentStatError(err error) bool {
+	return errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ENAMETOOLONG) ||
+		errors.Is(err, syscall.EINVAL) ||
+		errors.Is(err, syscall.ELOOP)
+}
 
 func pendingPath(root string) string {
 	return filepath.Join(root, "Engine Library", "Database2", PendingFile)
@@ -163,14 +176,23 @@ type PendingCounts struct {
 	TrackMetadata int `json:"trackMetadata,omitempty"`
 	BeatGrids     int `json:"beatGrids,omitempty"`
 	Traktor       int `json:"traktor,omitempty"`
+	Serato        int `json:"serato,omitempty"`
 }
 
 func (c PendingCounts) Total() int {
-	return c.Relocate + c.HotCues + c.TrackMetadata + c.BeatGrids + c.Traktor
+	return c.Relocate + c.HotCues + c.TrackMetadata + c.BeatGrids + c.Traktor + c.Serato
 }
 
 func (p Pending) counts() PendingCounts {
-	return PendingCounts{len(p.Relocate), len(p.HotCues), len(p.TrackMetadata), len(p.BeatGrids), len(p.Traktor)}
+	c := PendingCounts{Relocate: len(p.Relocate), HotCues: len(p.HotCues), TrackMetadata: len(p.TrackMetadata), BeatGrids: len(p.BeatGrids)}
+	for _, e := range p.Traktor {
+		if e.Source == SourceSerato {
+			c.Serato++
+		} else {
+			c.Traktor++
+		}
+	}
+	return c
 }
 
 // PendingResult is what ApplyPendingEdits did.
@@ -463,8 +485,12 @@ func (r *pendingRun) plan(p Pending) []pendingOp {
 			}
 			err := SetQuickCue(ctx, tx, c.TrackID, c.Index, c.Label, c.Color, c.PositionMS)
 			var invalid invalidQuickCue
+			var unreadable unreadableQuickCue
 			if errors.Is(err, sql.ErrNoRows) || errors.As(err, &invalid) {
 				return pendingDropped, nil, nil // missing track or unusable cue, not a failed database operation
+			}
+			if errors.As(err, &unreadable) {
+				return pendingKept, nil, err // recover the row or retry when its packed data is readable
 			}
 			return pendingApplied, nil, err
 		})
@@ -512,8 +538,39 @@ func (r *pendingRun) plan(p Pending) []pendingOp {
 	}
 	for _, m := range p.Relocate {
 		add(phaseRelocate, func(q *Pending) { q.Relocate = append(q.Relocate, m) }, func(ctx context.Context, tx *sql.Tx) (pendingOutcome, map[string]TraktorRecord, error) {
-			if _, err := os.Stat(filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.NewPath))); err != nil {
+			newPath := filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.NewPath))
+			st, err := statRelocate(newPath)
+			if err != nil {
+				if permanentStatError(err) {
+					return pendingDropped, nil, nil
+				}
+				return pendingKept, nil, err
+			}
+			if !st.Mode().IsRegular() {
 				return pendingDropped, nil, nil
+			}
+			if m.OldPath != "" {
+				oldPath := filepath.Join(r.root, "Engine Library", filepath.FromSlash(m.OldPath))
+				if oldSt, oldErr := statRelocate(oldPath); oldErr == nil {
+					if !os.SameFile(st, oldSt) {
+						return pendingDropped, nil, nil
+					}
+				} else if !permanentStatError(oldErr) {
+					return pendingKept, nil, oldErr
+				}
+			}
+			if m.Tier == TierExact {
+				var fileBytes sql.NullInt64
+				err := tx.QueryRowContext(ctx, `SELECT fileBytes FROM Track WHERE id=? AND path=?`, m.ID, m.OldPath).Scan(&fileBytes)
+				if errors.Is(err, sql.ErrNoRows) {
+					return pendingDropped, nil, nil
+				}
+				if err != nil {
+					return 0, nil, err
+				}
+				if fileBytes.Valid && fileBytes.Int64 > 0 && st.Size() != fileBytes.Int64 {
+					return pendingDropped, nil, nil
+				}
 			}
 			// OR IGNORE: Engine may have added a row for the new path meanwhile (Track's path is
 			// unique). That move is dropped; an error would hold back the whole queue for good.
@@ -588,7 +645,8 @@ func (r *pendingRun) outOfTime(err error) bool { return err != nil && r.ctx.Err(
 func (r *pendingRun) run() error {
 	// EXTRA also syncs the directory after the journal's removal, which is what commits. Without it a
 	// drive pulled out just then could roll the portion back and already have the shorter queue.
-	const pragmas = "_pragma=busy_timeout(5000)&_pragma=synchronous(EXTRA)"
+	// The library of a drive can be too large for a check inside an insertion: a page that is damaged is to end the write, not to spread.
+	const pragmas = "_pragma=busy_timeout(5000)&_pragma=synchronous(EXTRA)&_pragma=cell_size_check(1)"
 	db, err := OpenLibraryRW(r.ctx, r.root, pragmas)
 	if err != nil {
 		return err
@@ -686,6 +744,7 @@ func (r *pendingRun) portion(db *sql.DB, end int) error {
 	defer tx.Rollback()
 	records := map[string]TraktorRecord{}
 	var applied, kept []pendingOp
+	var keptWhy, keptDetail string
 	i := r.at
 	for ; i < end; i++ {
 		if i > r.at && (time.Since(start) > pendingPortion || !r.room()) {
@@ -695,6 +754,13 @@ func (r *pendingRun) portion(db *sql.DB, end int) error {
 			return err
 		}
 		out, rec, err := r.ops[i].apply(r.ctx, tx)
+		if out == pendingKept {
+			kept = append(kept, r.ops[i])
+			if err != nil && keptWhy == "" {
+				keptWhy, keptDetail = PendingFailed, err.Error()
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -722,7 +788,11 @@ func (r *pendingRun) portion(db *sql.DB, end int) error {
 		o.put(&r.res.Done)
 	}
 	if len(kept) > 0 {
-		r.keep(PendingNoTrack, "", kept)
+		why := PendingNoTrack
+		if keptWhy != "" {
+			why = keptWhy
+		}
+		r.keep(why, keptDetail, kept)
 	}
 	if err := updateTraktorRecord(r.root, records); err != nil {
 		log.Printf("enginedb: Traktor import record: %v", err)
@@ -800,6 +870,30 @@ type invalidQuickCue string
 
 func (e invalidQuickCue) Error() string { return string(e) }
 
+// unreadableQuickCue means the row's packed PerformanceData needs recovery or a retry.
+type unreadableQuickCue string
+
+func (e unreadableQuickCue) Error() string { return string(e) }
+
+func isEmptyQtBlob(b []byte) bool {
+	return len(b) == 0 || (len(b) >= 4 && len(b) <= 8 && binary.BigEndian.Uint32(b) == 0)
+}
+
+func quickCueRateChecked(blob []byte) (float64, bool) {
+	if isEmptyQtBlob(blob) {
+		return 44100, true
+	}
+	raw, err := QUncompress(blob, 4096)
+	if err != nil || len(raw) < 8 {
+		return 0, false
+	}
+	rate := math.Float64frombits(binary.BigEndian.Uint64(raw))
+	if math.IsNaN(rate) || rate < 8000 || rate > 384000 {
+		return 0, false
+	}
+	return rate, true
+}
+
 // SetQuickCue sets one of the 8 Hot Cues of a track in PerformanceData.quickCues:
 // label and colour (#RRGGBB), and the position when posMS is not nil.
 func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int, label, color string, posMS *float64) error {
@@ -834,8 +928,22 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 		return err
 	}
 	raw, err := QUncompress(blob, 64<<10)
-	if err != nil || len(raw) < 8 || binary.BigEndian.Uint64(raw) != 8 {
+	if err != nil {
+		if !isEmptyQtBlob(blob) {
+			return unreadableQuickCue("unreadable hot cue data")
+		}
 		return invalidQuickCue("no hot cue data")
+	}
+	if len(raw) < 8 || binary.BigEndian.Uint64(raw) != 8 {
+		return invalidQuickCue("no hot cue data")
+	}
+	var rate float64
+	if posMS != nil {
+		var ok bool
+		rate, ok = quickCueRateChecked(trackData)
+		if !ok {
+			return unreadableQuickCue("unreadable trackData")
+		}
 	}
 	out := append([]byte(nil), raw[:8]...)
 	off := 8
@@ -855,7 +963,7 @@ func SetQuickCue(ctx context.Context, q sqlExecQuerier, trackID int64, index int
 		out = append(out, lbl...)
 		if posMS != nil {
 			var b [8]byte
-			binary.BigEndian.PutUint64(b[:], math.Float64bits(*posMS*quickCueRateFromBlob(trackData)/1000))
+			binary.BigEndian.PutUint64(b[:], math.Float64bits(*posMS*rate/1000))
 			pos = b[:]
 		}
 		out = append(out, pos...)

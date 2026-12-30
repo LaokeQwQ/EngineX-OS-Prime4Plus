@@ -205,6 +205,76 @@ static unsigned mic_echo_blocks(void)
     return least > budget;
 }
 
+/* #493 / #589: the Mic FX on one microphone, at full amount, on the block a Mixstream's mixer has (512 frames at 44.1 kHz, measured in its Engine).
+ * The Mixstream Pro has the PRIME 4's processor, which does about a tenth of a build host's work: a hundredth of the block is all it may take here. */
+static unsigned mic_fx_blocks(void)
+{
+    enum { FRAMES = 512, RATE = 44100 };
+    static float in[2][FRAMES], out[2][FRAMES];
+    static struct sc_mfx effect;
+    static float memory[SC_MFX_ECHO_SECONDS * SC_MFX_MAX_RATE + 1]; /* what the settings thread gets for one microphone */
+    assert(sizeof memory == sc_mfx_bytes());
+    resident(memory, sizeof memory);
+    effect.mem = memory;
+    for (unsigned i = 0; i < FRAMES; i++) in[0][i] = in[1][i] = 0.3f * sinf((float)i * 0.11f);
+    const uint64_t budget = (uint64_t)FRAMES * 1000000000u / RATE / 100u;
+    unsigned missed = 0;
+    size_t clear = 0;
+    for (int type = SC_MFX_REVERB; type <= SC_MFX_ECHO; type++) {
+        const struct sc_mfx_params p = {type, 1.0f, 0.5f};
+        for (unsigned block = 0; block < 4096u && !(effect.type == type && !clear); ++block) /* the other effect ends, its memory is cleared */
+            (void)sc_mfx_block(&effect, &p, in[0], in[1], out[0], out[1], FRAMES, RATE, &clear);
+        uint64_t least = UINT64_MAX;
+        for (unsigned pass = 0; pass < 64u; ++pass) {
+            uint64_t start = now_ns();
+            for (unsigned block = 0; block < BLOCKS; ++block) assert(sc_mfx_block(&effect, &p, in[0], in[1], out[0], out[1], FRAMES, RATE, &clear));
+            uint64_t elapsed = (now_ns() - start) / BLOCKS;
+            if (elapsed < least) least = elapsed;
+            observed = out[0][FRAMES - 1] + out[1][7];
+        }
+        report(type == SC_MFX_REVERB ? "mic-fx-reverb" : "mic-fx-echo", FRAMES, 0, budget, least, least > budget);
+        missed += least > budget;
+    }
+    return missed;
+}
+
+/* #578, Auto Mix Style "EQ" on all four decks at once, three shelf steps for every two channels: two decks read in pieces and two frame by frame.
+ * A thirty-second of a block of 225 frames at 96 kHz is all it may take here (measured: a fiftieth on 32 bits). The slowest unit needs about four
+ * times as long, and reads its decks at 44.1 kHz; a transition has two of them on their way, not four. */
+static unsigned auto_mix_eq_blocks(uint32_t channels, const char *name, unsigned share)
+{
+    static struct sc_am_deck decks[SC_AM_DECKS];
+    static struct sc_am_feed feed;
+    static float more[SC_AM_CHANNELS][225];
+    enum { FRAMES = 225 };
+    const uint64_t budget = (uint64_t)FRAMES * 1000000000u / 96000u / share;
+    uint64_t least = UINT64_MAX, now = 1000000000u;
+    for (unsigned pass = 0; pass < 64u; ++pass) {
+        for (unsigned d = 0; d < SC_AM_DECKS; ++d) {
+            feed.want[d] = (struct sc_am_want){.seq = 2, .serial = pass + 1, .kind = SC_AM_IN + d % 2, .ms = 700, .keep_ms = 500, .posted_ns = now};
+            feed.eq[d] = (struct sc_am_eq_want){.serial = pass + 1, .rate = 44100, .swap = BLOCKS * FRAMES / 2};
+        }
+        uint64_t start = now_ns();
+        for (unsigned block = 0; block < BLOCKS; ++block, now += 4687500u) {
+            sc_am_block(decks, &feed, now, 0);
+            for (unsigned d = 0; d < 4; ++d) {
+                float *ch[SC_AM_CHANNELS];
+                for (uint32_t c = 0; c < SC_AM_CHANNELS; ++c) ch[c] = c < 2 ? samples[d][c] : more[c];
+                if (d < 2)
+                    sc_am_planar_at(&decks[d], ch, channels, FRAMES, (double)block * FRAMES);
+                else
+                    for (unsigned i = 0; i < FRAMES; ++i) sc_am_frame_at(&decks[d], &samples[d][0][2 * i], 2, (double)block * FRAMES + i);
+            }
+        }
+        uint64_t elapsed = (now_ns() - start) / BLOCKS;
+        if (elapsed < least) least = elapsed;
+        observed = samples[0][0][7] + samples[3][0][7];
+    }
+    assert(feed.told[3].serial == 64 && decks[0].engaged && decks[3].engaged);
+    report(name, FRAMES, 0, budget, least, least > budget);
+    return least > budget;
+}
+
 /* #578: Auto Mix with all four decks on their way, two read in pieces and two frame by frame. A hundredth of a block is all it may take. */
 static unsigned auto_mix_blocks(void)
 {
@@ -233,7 +303,8 @@ static unsigned auto_mix_blocks(void)
 }
 
 /* #544: the end of the time stretcher of four decks with key lock in the same block. Each has 512 samples of its song at a time, so this comes once in
- * two to five blocks, and not for all four at once; and as many again with a key that is shifted up. */
+ * two to five blocks, and not for all four at once; and as many again with a key that is shifted up. #464: and with everything that is reckoned where the
+ * lengths take turns (keylock_turns.h), at +2 %, as it is and with the key shifted up. */
 static unsigned keylock_blocks(void)
 {
     static struct sc_curve curves[4];
@@ -241,33 +312,57 @@ static unsigned keylock_blocks(void)
     static _Alignas(16) unsigned char room[1 << 20];
     static float out[2][4096];
     struct sr_tables *t = (struct sr_tables *)room;
-    static const float steps[] = {0.998086f, 1.059463f};
+    static const float steps[] = {0.998086f, 1.059463f}, keys[] = {1.0f, 1.059463f};
     unsigned missed = 0;
     sr_tables_make(t, 64);
     resident(curves, sizeof curves);
     resident(rooms, sizeof rooms);
     resident(out, sizeof out);
-    for (unsigned s = 0; s < 2; ++s) {
+    for (unsigned s = 0; s < 4; ++s) {
         const uint64_t budget = (uint64_t)225 * 1000000000u / 96000u;
+        const int turns = s >= 2;
+        const double stretch = 1 / 1.02;
         uint64_t best[BLOCKS], maximum = 0;
-        unsigned misses = 0;
+        unsigned misses = 0, lengths = 0;
         for (unsigned block = 0; block < BLOCKS; ++block) best[block] = UINT64_MAX;
         for (unsigned pass = 0; pass < PASSES; ++pass) {
             double at[4] = {0, 0, 0, 0};
+            struct sc_grid grid[4];
+            memset(grid, 0, sizeof grid);
             for (unsigned d = 0; d < 4; ++d) {
                 curves[d].room = &rooms[d];
                 sc_curve_start(&curves[d]);
+                sc_grid_begin(&grid[d], 0, 512, 3 * 512 + 1);
+                grid[d].fed = 4 * 512;
             }
             for (unsigned block = 0; block < BLOCKS; ++block) {
                 uint64_t start = now_ns();
                 for (unsigned d = 0; d < 4; ++d) {
-                    int theirs = 0;
-                    for (; (int)at[d] < 501; at[d] += (double)steps[s]) theirs++;
-                    at[d] -= 501;
-                    sc_curve_take_in(&curves[d], (const float *const[2]){dry[0], dry[1]}, 501);
-                    const int given = sc_curve_run(&curves[d], steps[s], 501, (float *const[2]){out[0], out[1]}, theirs, t, 0);
+                    struct sc_curve *k = &curves[d];
+                    int length = 501, theirs = 0;
+                    float step = steps[s & 1];
+                    double own = 0, ahead = 0;
+                    if (turns) {
+                        const double x = 512 * stretch * (double)keys[s & 1];
+                        length = sc_turns_next(&k->turns, x, sc_turns_round(grid[d].fed / 512), 0);
+                        step = (float)(length / (512 * stretch));
+                        own = keys[s & 1];
+                        lengths |= 1u << (length - (int)x);
+                    }
+                    for (; (int)at[d] < length; at[d] += (double)step) theirs++;
+                    at[d] -= length;
+                    sc_curve_take_in(k, (const float *const[2]){dry[0], dry[1]}, length);
+                    if (turns) {
+                        grid[d].fed += 512;
+                        if (sc_grid_made(&grid[d], length, step, (float)stretch) == 1 && sc_grid_rests(&grid[d], stretch)) {
+                            const double x = k->turns.was, end = (grid[d].begun + grid[d].fed) / 512, made = sc_turns_made(k->turns.number + 1, x);
+                            ahead = own * sc_grid_frame(&grid[d], -sc_curve_next(k, length)) * stretch - made - (end - k->turns.number - 1) * x + grid[d].tail * x / 512 + 4 * 512 + 1 - sc_curve_next(k, length);
+                            k->turns.rest = k->aside + ahead - sc_turns_wander(k->turns.number, x);
+                        }
+                    }
+                    const int given = sc_curve_run(k, step, own, length, (float *const[2]){out[0], out[1]}, theirs, t, ahead);
                     observed = out[0][given / 2];
-                    assert(curves[d].known);
+                    assert(k->known);
                 }
                 uint64_t elapsed = now_ns() - start;
                 if (elapsed < best[block]) best[block] = elapsed;
@@ -277,7 +372,8 @@ static unsigned keylock_blocks(void)
             if (best[block] > maximum) maximum = best[block];
             misses += best[block] > budget;
         }
-        report("key-lock-4-decks", 225, (unsigned)(steps[s] * 100), budget, maximum, misses);
+        assert(!turns || lengths == 3); /* the shorter and the longer one */
+        report(turns ? "key-lock-turns-4-decks" : "key-lock-4-decks", 225, (unsigned)(steps[s & 1] * 100), budget, maximum, misses);
         missed += misses;
     }
     return missed;
@@ -426,6 +522,9 @@ int main(void)
     failures += keylock_blocks();
     failures += mic_echo_blocks();
     failures += auto_mix_blocks();
+    failures += auto_mix_eq_blocks(2, "auto-mix-eq-4-decks", 32);
+    failures += auto_mix_eq_blocks(SC_AM_CHANNELS, "auto-mix-eq-4-decks-8ch", 20);
+    failures += mic_fx_blocks();
     dvs_budget_ring.active_mask = 1u;
     dvs_budget_ring.packed_aux_mic = 0;
     {

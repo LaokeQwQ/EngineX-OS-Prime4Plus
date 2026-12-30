@@ -3,6 +3,7 @@ package broadcast
 import (
 	"math"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -48,9 +49,9 @@ const (
 	maxSilenceBurst = SampleRate / 4   // frames: keep-alive silence never arrives in a larger block
 )
 
-// rsCoef[p][0] is the filter for fractional position p/rsPhases, rsCoef[p][1] the
-// difference to the next position (for linear interpolation between the two).
-var rsCoef = func() *[rsPhases][2][rsTaps]float32 {
+// rsCoef builds the filter table on first use. Entry [p][0] is the filter for
+// fractional position p/rsPhases, and [p][1] the difference to the next position.
+var rsCoef = sync.OnceValue(func() *[rsPhases][2][rsTaps]float32 {
 	bessel := func(x float64) float64 { // modified Bessel function I0
 		sum, term := 1.0, 1.0
 		for k := 1; k < 40; k++ {
@@ -85,7 +86,7 @@ var rsCoef = func() *[rsPhases][2][rsTaps]float32 {
 		}
 	}
 	return &tab
-}()
+})
 
 // resampler reads s16le stereo at a variable ratio (input frames per output frame).
 type resampler struct {
@@ -110,6 +111,7 @@ func (rs *resampler) process(in []byte, ratio float64, out []byte) []byte {
 		rs.l = append(rs.l, float32(int16(uint16(in[i])|uint16(in[i+1])<<8)))
 		rs.r = append(rs.r, float32(int16(uint16(in[i+2])|uint16(in[i+3])<<8)))
 	}
+	coef := rsCoef()
 	n, pos := len(rs.l), rs.pos
 	for {
 		i := int(pos)
@@ -119,7 +121,7 @@ func (rs *resampler) process(in []byte, ratio float64, out []byte) []byte {
 		pf := (pos - float64(i)) * rsPhases
 		p := int(pf)
 		a := float32(pf - float64(p))
-		c := &rsCoef[p]
+		c := &coef[p]
 		xl := rs.l[i-rsBefore : i-rsBefore+rsTaps : i-rsBefore+rsTaps]
 		xr := rs.r[i-rsBefore : i-rsBefore+rsTaps : i-rsBefore+rsTaps]
 		var sl, sr float32

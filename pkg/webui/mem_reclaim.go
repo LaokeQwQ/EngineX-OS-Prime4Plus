@@ -365,7 +365,7 @@ func (r *memReclaimer) step() (ran bool) {
 		return false
 	}
 	r.s.uiMu.Lock()
-	autoGC := r.s.loadUI().AutoGC
+	autoGC := r.s.loadRuntimeTuning().AutoGC
 	r.s.uiMu.Unlock()
 	if !autoGC {
 		return false
@@ -388,21 +388,15 @@ func (r *memReclaimer) step() (ran bool) {
 	hasLowMem := info.LowTotalKB > 0
 	lowFreeMB := int(info.LowFreeKB / 1024)
 
-	var ms runtime.MemStats
-	if readMS != nil {
-		readMS(&ms)
-	}
-	reclaimableIdle := uint64(0)
-	if ms.HeapIdle > ms.HeapReleased {
-		reclaimableIdle = ms.HeapIdle - ms.HeapReleased
-	}
-	_, confirmedIdle := r.s.playbackTelemetry()
-
 	pressureMem := (hasMemInfo && availMB < reclaimPressureAvailMB) || (hasLowMem && lowFreeMB < reclaimPressureLowFreeMB)
 	emergencyMem := (hasMemInfo && availMB < reclaimEmergencyAvailMB) || (hasLowMem && lowFreeMB < reclaimEmergencyLowFreeMB)
 
 	// Pressure tier: MemAvailable < 256 MiB OR 32-bit ARM ZONE_NORMAL LowFree < 64 MiB (cooldown >= 45s).
 	if pressureMem && (lastPressure.IsZero() || now.Sub(lastPressure) >= reclaimPressureCooldown) {
+		confirmedIdle := false
+		if emergencyMem {
+			_, confirmedIdle = r.s.playbackTelemetry()
+		}
 		r.evictCaches(true)
 		if runGC != nil {
 			runGC()
@@ -426,23 +420,39 @@ func (r *memReclaimer) step() (ran bool) {
 	// Gentle tier: HeapIdle-HeapReleased > 16 MiB OR MemAvailable < 384 MiB OR
 	// 32-bit ARM ZONE_NORMAL LowFree < 96 MiB (cooldown >= 60s),
 	// only when confirmed idle OR under memory pressure.
-	gentleNeeded := reclaimableIdle > reclaimHeapIdleBytes ||
-		(hasMemInfo && availMB < reclaimGentleAvailMB) ||
-		(hasLowMem && lowFreeMB < reclaimGentleLowFreeMB)
-	gentleAllowed := confirmedIdle || pressureMem
-	if gentleNeeded && gentleAllowed && (lastGentle.IsZero() || now.Sub(lastGentle) >= reclaimGentleCooldown) {
-		r.evictCaches(false)
-		if runGC != nil {
-			runGC()
-		}
-		r.mu.Lock()
-		r.lastGentle = now
-		r.lastReclaimAt = now.Unix()
-		r.reclaimCount++
-		r.mu.Unlock()
-		return true
+	if !lastGentle.IsZero() && now.Sub(lastGentle) < reclaimGentleCooldown {
+		return false
 	}
-	return false
+	if !pressureMem && r.s.anyDeckPlaying() {
+		return false
+	}
+	// ReadMemStats stops the world. Don't sample it when playback, cooldown
+	// or system memory already determines the action for this tick.
+	systemLow := (hasMemInfo && availMB < reclaimGentleAvailMB) || (hasLowMem && lowFreeMB < reclaimGentleLowFreeMB)
+	if !systemLow {
+		if readMS == nil {
+			return false
+		}
+		var ms runtime.MemStats
+		readMS(&ms)
+		if ms.HeapIdle <= ms.HeapReleased || ms.HeapIdle-ms.HeapReleased <= reclaimHeapIdleBytes {
+			return false
+		}
+		// A PLAY may have arrived while we sampled the heap.
+		if r.s.anyDeckPlaying() {
+			return false
+		}
+	}
+	r.evictCaches(false)
+	if runGC != nil {
+		runGC()
+	}
+	r.mu.Lock()
+	r.lastGentle = now
+	r.lastReclaimAt = now.Unix()
+	r.reclaimCount++
+	r.mu.Unlock()
+	return true
 }
 
 // ReclaimNow runs an immediate playback-safe memory reclamation.

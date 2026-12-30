@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -945,6 +946,17 @@ func newTrackPathResolver(mountRoot string) *trackPathResolver {
 	return &trackPathResolver{mount: mount, evalMount: evalMount}
 }
 
+func stripDriveLetter(p string) (string, bool) {
+	s := p
+	if strings.HasPrefix(s, "/") {
+		s = s[1:]
+	}
+	if len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && s[2] == '/' {
+		return s[3:], true
+	}
+	return "", false
+}
+
 func resolveTrackPath(mountRoot, rawPath string) (string, string, bool) {
 	return newTrackPathResolver(mountRoot).resolve(rawPath)
 }
@@ -954,87 +966,118 @@ func (r *trackPathResolver) resolve(rawPath string) (string, string, bool) {
 		return "", "", false
 	}
 
-	var rawVariants []string
+	// At most two URL spellings, each with or without converted separators.
+	variants := make([]string, 0, 4)
 	if strings.HasPrefix(rawPath, "file://") {
 		rest := strings.TrimPrefix(rawPath, "file://")
-		if strings.HasPrefix(strings.ToLower(rest), "localhost/") {
-			rest = rest[len("localhost"):]
+		const local = "localhost/"
+		if len(rest) >= len(local) && strings.EqualFold(rest[:len(local)], local) {
+			rest = rest[len(local)-1:]
 		}
 		if unescaped, err := url.PathUnescape(rest); err == nil {
-			rawVariants = append(rawVariants, unescaped)
+			variants = append(variants, unescaped)
 		}
-		if len(rawVariants) == 0 || rawVariants[0] != rest {
-			rawVariants = append(rawVariants, rest)
+		if len(variants) == 0 || variants[0] != rest {
+			variants = append(variants, rest)
 		}
 	} else {
-		rawVariants = []string{rawPath}
+		variants = append(variants, rawPath)
 	}
 
-	var candidates []string
-	for _, variant := range rawVariants {
+	// Keep the original spelling first (macOS allows backslashes in filenames),
+	// then try backslashes converted to slashes.
+	for _, v := range variants {
+		if strings.Contains(v, `\`) {
+			variants = append(variants, strings.ReplaceAll(v, `\`, "/"))
+		}
+	}
+
+	candidates := make([]string, 0, 4)
+	for _, variant := range variants {
 		cleaned := filepath.Clean(filepath.FromSlash(variant))
 		if filepath.IsAbs(cleaned) {
 			candidates = append(candidates, cleaned)
-			parts := strings.Split(filepath.ToSlash(cleaned), "/")
+			parts := strings.SplitN(filepath.ToSlash(cleaned), "/", 6)
 			if len(parts) >= 3 && (parts[1] == "Volumes" || parts[1] == "media" || parts[1] == "mnt") {
 				relFromDrive := strings.Join(parts[3:], "/")
 				candidates = append(candidates, filepath.Join(r.mount, filepath.FromSlash(relFromDrive)))
 			}
+			if len(parts) >= 4 && parts[1] == "media" {
+				relFromDrive := strings.Join(parts[4:], "/")
+				candidates = append(candidates, filepath.Join(r.mount, filepath.FromSlash(relFromDrive)))
+			}
+			if len(parts) >= 4 && parts[1] == "run" && parts[2] == "media" {
+				candidates = append(candidates, filepath.Join(r.mount, filepath.FromSlash(strings.Join(parts[4:], "/"))))
+				if len(parts) >= 5 {
+					candidates = append(candidates, filepath.Join(r.mount, filepath.FromSlash(strings.Join(parts[5:], "/"))))
+				}
+			}
 		} else {
 			candidates = append(candidates, filepath.Join(r.mount, cleaned))
 		}
+		if relFromDrive, ok := stripDriveLetter(filepath.ToSlash(variant)); ok {
+			candidates = append(candidates, filepath.Join(r.mount, filepath.FromSlash(relFromDrive)))
+		}
 	}
 
+	// Try all literal candidates before indexing any directory. For /media/user/USB/...
+	// the shorter /media/USB/... layout is normally a miss, and a folded match
+	// there must not displace an exact file in the user-scoped layout.
+	misses := candidates[:0] // compact in place: at most one miss per candidate
 	for _, cand := range candidates {
-		candClean := filepath.Clean(cand)
-
-		rel, err := filepath.Rel(r.mount, candClean)
+		rel, err := filepath.Rel(r.mount, cand)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
-
-		// Apply the same volume-root rules to literal and normalized names.
-		// Keep the literal spelling for the initial stat (including backslashes).
-		if _, err := compat.CleanRelative(filepath.ToSlash(rel)); err != nil {
-			continue
-		}
-		st, err := os.Stat(candClean)
-		if os.IsNotExist(err) {
-			if r.index == nil {
-				r.index, err = compat.NewResolver(r.mount)
-				if err != nil {
-					continue
-				}
-			}
-			rel, err = r.index.Resolve(filepath.ToSlash(rel))
-			if err != nil {
-				continue
-			}
-			candClean = filepath.Join(r.mount, filepath.FromSlash(rel))
-			st, err = os.Stat(candClean)
-		}
-		if err != nil || !st.Mode().IsRegular() {
-			continue
-		}
-
-		evalCand, err := filepath.EvalSymlinks(candClean)
+		rel = filepath.ToSlash(rel)
+		key, err := compat.CleanRelative(rel)
 		if err != nil {
 			continue
 		}
-		relEval, err := filepath.Rel(r.evalMount, evalCand)
-		if err != nil || relEval == ".." || strings.HasPrefix(relEval, ".."+string(filepath.Separator)) {
+		st, err := os.Stat(cand)
+		if os.IsNotExist(err) {
+			if !slices.Contains(misses, key) {
+				misses = append(misses, key)
+			}
 			continue
 		}
-
-		stEval, err := os.Stat(evalCand)
-		if err != nil || !stEval.Mode().IsRegular() {
-			continue
+		if err == nil && st.Mode().IsRegular() && r.regularOnMount(cand) {
+			return cand, rel, true
 		}
-
-		return candClean, filepath.ToSlash(rel), true
 	}
 
+	for _, key := range misses {
+		if r.index == nil {
+			index, err := compat.NewResolver(r.mount)
+			if err != nil {
+				break
+			}
+			r.index = index
+		}
+		rel, err := r.index.Resolve(key)
+		if err != nil {
+			continue
+		}
+		cand := filepath.Join(r.mount, filepath.FromSlash(rel))
+		if r.regularOnMount(cand) {
+			return cand, rel, true
+		}
+	}
 	return "", "", false
+}
+
+// Both exact and indexed paths must resolve to a regular file on this volume.
+func (r *trackPathResolver) regularOnMount(cand string) bool {
+	evalCand, err := filepath.EvalSymlinks(cand)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(r.evalMount, evalCand)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	st, err := os.Stat(evalCand)
+	return err == nil && st.Mode().IsRegular()
 }
 
 func parseColorHex(v any) string {

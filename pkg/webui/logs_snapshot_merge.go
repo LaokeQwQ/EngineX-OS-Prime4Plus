@@ -9,10 +9,11 @@ package webui
 // them itself. The lines were redacted when they were first read; the text is the same as before.
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // journalPos is one journal entry's place: its cursor, and its monotonic time as the fallback when
@@ -67,9 +68,9 @@ type snapshotState struct {
 }
 
 var (
-	snapshotReadLine   = regexp.MustCompile(`^# enginex-logs: .* read=(\d+) lines \((\S+) \.\. (\S+)\) engine_starts=(\d+) engine_exits=(\d+)(.*)$`)
-	snapshotRecentLine = regexp.MustCompile(`^# recent log: .*\((\d+) lines left out, (\d+) repeated lines counted below\); events: .*\((\d+) left out\)$`)
-	snapshotRepeated   = regexp.MustCompile(`^# repeated (\d+) more times: (.*)$`)
+	snapshotReadLine   = lazyre.New(`^# enginex-logs: .* read=(\d+) lines \((\S+) \.\. (\S+)\) engine_starts=(\d+) engine_exits=(\d+)(.*)$`)
+	snapshotRecentLine = lazyre.New(`^# recent log: .*\((\d+) lines left out, (\d+) repeated lines counted below\); events: .*\((\d+) left out\)$`)
+	snapshotRepeated   = lazyre.New(`^# repeated (\d+) more times: (.*)$`)
 )
 
 // parseSnapshot reads a copy back. ok is false for anything but a copy this code wrote with the

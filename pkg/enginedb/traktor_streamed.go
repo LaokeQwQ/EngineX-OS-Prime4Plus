@@ -142,19 +142,23 @@ func ImportTraktorStreamed(ctx context.Context, libs []TraktorStreamLib, remotes
 	}
 	records := map[string]traktorRecordFile{}
 	queued := map[string]map[string]string{} // root -> recordKey -> tag
+	waiting := map[string][]PendingTraktor{} // root -> everything queued, of both programs
 	for _, l := range libs {
 		if _, ok := records[l.Root]; ok {
 			continue
 		}
-		rec, err := readTraktorRecord(l.Root)
+		rec, err := readImportRecord(l.Root, opts.Source)
 		if err != nil {
 			return rep, err
 		}
 		records[l.Root] = rec
 		q := map[string]string{}
 		if pend, err := readPending(pendingPath(l.Root)); err == nil {
+			waiting[l.Root] = pend.Traktor
 			for _, e := range pend.Traktor {
-				q[recordKey(e.DB, e.TrackID)] = e.Tag
+				if e.Source == opts.Source {
+					q[recordKey(e.DB, e.TrackID)] = e.Tag
+				}
 			}
 		}
 		queued[l.Root] = q
@@ -236,7 +240,7 @@ func ImportTraktorStreamed(ctx context.Context, libs []TraktorStreamLib, remotes
 			rj.gridOnly = gridOnly
 			p := rj.pendingForm(opts.Overwrite)
 			p.DB, p.URI = row.lib.pendingDB(), remote.URI
-			res, err := previewStreamed(ctx, row.lib, p)
+			res, err := previewStreamed(ctx, row.lib, p, waiting[row.lib.Root])
 			if err != nil {
 				return rep, err
 			}
@@ -254,7 +258,7 @@ func ImportTraktorStreamed(ctx context.Context, libs []TraktorStreamLib, remotes
 				if err := QueuePending(ctx, row.lib.Root, func(q *Pending) {
 					out := q.Traktor[:0]
 					for _, e := range q.Traktor {
-						if e.TrackID != p.TrackID || e.DB != p.DB {
+						if e.TrackID != p.TrackID || e.DB != p.DB || e.Source != p.Source {
 							out = append(out, e)
 						}
 					}
@@ -272,7 +276,7 @@ func ImportTraktorStreamed(ctx context.Context, libs []TraktorStreamLib, remotes
 				rep.Skipped++
 				if !opts.DryRun {
 					rec := TraktorRecord{Path: remote.URI, Tag: job.tag, Model: offsetengine.ModelVersion, Delta: job.delta, Grid: res.gridSHA, GridPending: res.gridWaiting, At: time.Now().UTC().Format(time.RFC3339)}
-					if err := updateTraktorRecord(row.lib.Root, map[string]TraktorRecord{key: rec}); err != nil {
+					if err := updateTraktorRecord(row.lib.Root, map[string]TraktorRecord{sourceKey(opts.Source, key): rec}); err != nil {
 						return rep, err
 					}
 				}
@@ -289,7 +293,7 @@ type streamedPreview struct {
 }
 
 // previewStreamed merges p with the row as it is now, read-only.
-func previewStreamed(ctx context.Context, l TraktorStreamLib, p PendingTraktor) (streamedPreview, error) {
+func previewStreamed(ctx context.Context, l TraktorStreamLib, p PendingTraktor, queued []PendingTraktor) (streamedPreview, error) {
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: l.path()}).String()+"?mode=ro&_pragma=busy_timeout(2000)&_pragma=query_only(1)")
 	if err != nil {
 		return streamedPreview{}, err
@@ -299,7 +303,7 @@ func previewStreamed(ctx context.Context, l TraktorStreamLib, p PendingTraktor) 
 	if err != nil {
 		return streamedPreview{}, err
 	}
-	m := mergeTraktor(row, p)
+	m := mergeTraktor(rowAfterQueued(row, queued, p), p)
 	if m.err != nil {
 		return streamedPreview{}, m.err
 	}

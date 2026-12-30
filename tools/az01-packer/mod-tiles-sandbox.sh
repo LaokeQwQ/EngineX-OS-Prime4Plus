@@ -12,8 +12,8 @@ BOARD=${2:?board required}
 LAB=${ENGINEX_LAB:-$(PYTHONPATH="$REPO/tools/az01-packer" python3 -c 'import legacy_names; print(legacy_names.LAB)')}
 goarch=arm
 case $BOARD in
-    JP07) image=$(echo "$LAB"/release-*/SC5000-*-JP07-Update.img) ;;
-    JC11) image=$(echo "$LAB"/release-*/PRIME4-*-JC11-Update.img) ;;
+    JP07) image=$(echo "$LAB"/release-*/SC5000-*-JP07*-Update.img) ;;
+    JC11) image=$(echo "$LAB"/release-*/PRIME4-*-JC11*-Update.img) ;;
     JP21) image=$LAB/fw-5.4.0/SCLIVE4-5.4.0-Update.img ;;
     RMZ2) image=$LAB/fw-5.4.0-gen2/SYSTEMONE-5.4.0-Update.img goarch=arm64; export DOC_SHOT_SCREEN_WIDTH=800 DOC_SHOT_SCREEN_HEIGHT=1280 ;;
     JP24) image=$LAB/fw-5.4.0-gen2/PRIME4G2-5.4.0-Update.img goarch=arm64 ;;

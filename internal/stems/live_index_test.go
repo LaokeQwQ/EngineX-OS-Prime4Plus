@@ -168,8 +168,10 @@ func TestLiveIndexWriterRecoversFromOddSeqOnReopen(t *testing.T) {
 
 func TestLiveSchedulerIndexAndActiveMaskLifecycle(t *testing.T) {
 	indexPath := filepath.Join(t.TempDir(), "custom-live-index")
-	o := schedulerOpts(t, 40000, func(_ context.Context, q LiveSegmentRequest) (*http.Response, error) {
-		return schedulerResponse(q)
+	// No piece comes in here: the jump below goes to a place that has none, which is what makes it a new generation.
+	o := schedulerOpts(t, 40000, func(ctx context.Context, q LiveSegmentRequest) (*http.Response, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
 	})
 	o.IndexPath = indexPath
 	s := NewLiveScheduler(o)

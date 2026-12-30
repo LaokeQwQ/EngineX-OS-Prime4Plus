@@ -94,10 +94,23 @@ class Report(unittest.TestCase):
         self.assertEqual(rc, 1, text)
         self.assertIn('the streamed row "Streamed TIDAL" lost stock\'s left action: Deck 1, Prepare', text)
 
+    def test_a_knob_or_back_that_goes_nowhere_is_a_finding(self):
+        # An owner's SC5000: a window without a place in ControlFocusNode's list took both away until a finger closed it. The probe looks all the time.
+        rc, text = self.run_report(("stock-tour", [START, END]), ("enginex-monkey", [START, END, ("W", 'UIMK KNOB|7|BACK goes nowhere|{"dialog":true}')]))
+        self.assertEqual(rc, 1, text)
+        self.assertIn("KNOB: 7|BACK goes nowhere", text)
+
     def test_a_failed_page_step_is_a_finding(self):
         rc, text = self.run_report(("stock-tour", [START, END]), ("enginex-tour", [START, ("W", "UIMK FAIL|Track Info Label: x"), END]))
         self.assertEqual(rc, 1, text)
         self.assertIn("FAIL: Track Info Label: x", text)
+
+    def test_a_drive_arm_without_its_drives_is_a_finding(self):
+        # Fails before: the drive service did not start (a "+" in the work folder's name is no D-Bus address), Engine showed no drive, and the
+        # usb arm ended calm, with no pull and no eject behind it.
+        rc, text = self.run_report(("stock-tour", [START, END]), ("enginex-usb", [START, ("W", "UIMK TIMEOUT|drives come"), ("W", "UIMK USB|drives|Demo Tracks"), END]))
+        self.assertEqual(rc, 1, text)
+        self.assertIn("the USB drives never came", text)
 
     def test_a_regular_quit_is_no_crash(self):
         rc, text = self.run_report(("stock-tour", [START, END]),
@@ -290,6 +303,16 @@ class Fixes(unittest.TestCase):
 
 
 class Runner(unittest.TestCase):
+    def test_a_drive_service_that_does_not_start_ends_the_run(self):
+        runner = (HERE / "ui-monkey.sh").read_text()
+        guard = re.search(r'    grep -q ready "\$O/drives\.log" \|\| \{.*\}\n', runner).group(0)
+        for said, code in (("plugged USB-A\nready\n", 0), ("Error.BadAddress\n", 1)):
+            with self.subTest(said=said), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "drives.log").write_text(said)
+                r = subprocess.run(["bash", "-eu", "-c", guard], env={"O": tmp, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True)
+                self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+                self.assertEqual("the drive service did not start" in r.stdout, bool(code))
+
     def test_the_hook_comes_from_the_source_under_test(self):
         # Fails before: the armhf boards took rootfs-overlay's binary, which is rebuilt only for a release, so a run tested
         # yesterday's hook under today's pack.

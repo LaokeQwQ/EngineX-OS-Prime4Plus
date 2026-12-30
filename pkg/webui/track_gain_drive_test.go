@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -267,6 +268,111 @@ func TestLoudnessDriveTwoDecksShareACard(t *testing.T) {
 		t.Fatalf("deck A, track 3: %v", l)
 	}
 	// Nothing left to trade: neither deck writes again.
+	for _, d := range []*tdDeck{a, b, a} {
+		if res := d.sync(t, f); res.wrote || res.imported != 0 {
+			t.Fatalf("deck %s after both synced: %+v", d.name, res)
+		}
+	}
+}
+
+// A fresh deck knows nothing until its first load imports a guess from a card written by an older version.
+func TestTrackGainFirstLoadMeasuresGuessFromCard(t *testing.T) {
+	f := newTdFix(t, 1)
+	b := f.deck(t, "B")
+	guess := analyzer.LoudnessEntry{TrackLoudness: analyzer.TrackLoudness{LUFS: -7, PeakDB: -1, PeakKnown: true, Source: analyzer.LoudnessBS1770},
+		Stamp: tdStamp(t, f.files[1]), When: time.Now().Unix() - 60, Guess: true}
+	// Recreate the legacy v1 record with the g flag, independently of the current writer.
+	guess.Guess = false
+	raw, err := analyzer.EncodeDriveLoudness(tdUUID, map[int64]analyzer.LoudnessEntry{1: guess})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(raw, []byte("\n"))
+	if len(lines) != 4 {
+		t.Fatalf("unexpected legacy fixture layout: %d lines", len(lines))
+	}
+	payload := fmt.Sprintf("%s\n%s,\"g\":true}\n", lines[0], bytes.TrimSuffix(lines[1], []byte("}")))
+	raw = []byte(fmt.Sprintf("%s{\"end\":1,\"crc32\":\"%08x\"}\n", payload, crc32.ChecksumIEEE([]byte(payload))))
+	if err := os.MkdirAll(filepath.Dir(f.drivePath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.drivePath(), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if m := f.driveCopy(t); !m[1].Guess {
+		t.Fatalf("legacy guess was lost: %+v", m)
+	}
+	var measured atomic.Int32
+	done := make(chan struct{}, 1)
+	b.s.trackGainQ = newTrackGainQueue(trackGainQueueSeams{
+		guard: func() *resourceguard.Guard { return resourceguard.New(resourceguard.Config{Disabled: true}) },
+		measure: func(string, analyzer.Ticker) (analyzer.FileLoudness, error) {
+			measured.Add(1)
+			return analyzer.FileLoudness{LUFS: -23, PeakDB: -2}, nil
+		},
+		busy:        func(bool) (bool, string) { return false, "" },
+		done:        func(_ *trackGainJob, _ *analyzer.TrackLoudness) { done <- struct{}{} },
+		driveImport: b.s.loudnessDriveImportUUID,
+	})
+	srv := httptest.NewServer(b.s)
+	t.Cleanup(func() { srv.Close(); b.s.trackGainQ.close() })
+	code, r := tgPost(t, srv.URL, fmt.Sprintf("deck=1&play=0&line=0&databaseUuid=%s&trackId=1", tdUUID))
+	if code != 200 || r.Known {
+		t.Fatalf("first load: %d %+v (no local reading yet)", code, r)
+	}
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first job did not finish")
+	}
+	if e, ok := analyzer.LookupLoudnessEntry(tdUUID, 1); !ok || e.Guess || e.LUFS != -23 || measured.Load() != 1 {
+		t.Fatalf("measurements=%d, reading=%+.2f LUFS, guess=%v, present=%v; want one measurement at -23 LUFS", measured.Load(), e.LUFS, e.Guess, ok)
+	}
+}
+
+// After a new export deck A keeps file-only guesses locally. The song is heard on deck A and
+// is as loud as it was: the card says so from then on, and deck B takes a reading that needs no second measurement.
+func TestLoudnessDriveAHeardGuessIsMeasuredForTheOthersToo(t *testing.T) {
+	f := newTdFix(t, 3)
+	a := f.deck(t, "A")
+	guess := analyzer.LoudnessEntry{TrackLoudness: analyzer.TrackLoudness{LUFS: -11, PeakDB: -1, PeakKnown: true, Source: analyzer.LoudnessBS1770},
+		Stamp: tdStamp(t, f.files[1]), When: time.Now().Unix() - 60, Guess: true}
+	other := guess
+	other.Stamp = tdStamp(t, f.files[2])
+	a.use()
+	if n, err := analyzer.ImportLoudness(tdUUID, map[int64]analyzer.LoudnessEntry{1: guess, 2: other},
+		func(int64, analyzer.LoudnessEntry, bool, analyzer.LoudnessEntry) bool { return true }); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	f.measure(t, a, 3, -13)
+	if res := a.sync(t, f); !res.wrote || res.exported != 1 {
+		t.Fatalf("a provisional reading left the deck: exported %d readings, want only the measured one", res.exported)
+	}
+	if m := f.driveCopy(t); len(m) != 1 || m[3].LUFS != -13 || m[3].Guess {
+		t.Fatalf("first card copy: %+v", m)
+	}
+	b := f.deck(t, "B")
+	if res := b.sync(t, f); res.imported != 1 {
+		t.Fatalf("deck B's import: %+v", res)
+	}
+	f.measure(t, a, 1, -11)
+	if res := a.sync(t, f); !res.wrote {
+		t.Fatalf("deck A has heard track 1: %+v", res)
+	}
+	if m := f.driveCopy(t); len(m) != 2 || m[1].Guess || m[1].LUFS != -11 {
+		t.Fatalf("the card: %+v", m)
+	}
+	a.use()
+	if e, ok := analyzer.LookupLoudnessEntry(tdUUID, 2); !ok || !e.Guess {
+		t.Fatalf("an unheard guess must still be present locally: %+v", e)
+	}
+	if res := b.sync(t, f); res.imported != 1 {
+		t.Fatalf("deck B did not import the newly measured row: %+v", res)
+	}
+	b.use()
+	if e, ok := analyzer.LookupLoudnessEntry(tdUUID, 1); !ok || e.Guess || e.LUFS != -11 {
+		t.Fatalf("deck B, track 1: %v %+v", ok, e)
+	}
 	for _, d := range []*tdDeck{a, b, a} {
 		if res := d.sync(t, f); res.wrote || res.imported != 0 {
 			t.Fatalf("deck %s after both synced: %+v", d.name, res)
@@ -785,5 +891,39 @@ func TestLoudnessDriveImportsWhileADeckPlays(t *testing.T) {
 	a.s.loudnessDrivePass(context.Background(), nil)
 	if got := f.driveCopy(t); len(got) != 2 || got[2].LUFS != -10 {
 		t.Fatalf("after the decks stopped: %+v", got)
+	}
+}
+
+func TestLoudnessDriveDueDuringConcurrentImport(t *testing.T) {
+	f := newTdFix(t, 1)
+	a := f.deck(t, "A")
+	mdb := filepath.Join(f.vol, "Engine Library", "Database2", "m.db")
+	mdbSig := fileSigOf(mdb)
+	state := &a.s.loudDrive
+	a.s.loudnessDriveRemember(mdb, mdbSig, tdUUID, fileSig{}, fileSig{}, true, false)
+	begin := make(chan struct{})
+	var done sync.WaitGroup
+	done.Add(2)
+	go func() {
+		defer done.Done()
+		<-begin
+		for range 2500 {
+			a.s.loudnessDriveDue(mdb)
+		}
+	}()
+	go func() {
+		defer done.Done()
+		<-begin
+		for range 2500 {
+			a.s.loudnessDriveRemember(mdb, mdbSig, tdUUID, fileSig{}, fileSig{}, true, false)
+		}
+	}()
+	close(begin)
+	done.Wait()
+	state.mu.Lock()
+	have := state.libs[mdb]
+	state.mu.Unlock()
+	if have == nil || have.uuid != tdUUID {
+		t.Fatal("the last snapshot disappeared")
 	}
 }

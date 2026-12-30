@@ -15,11 +15,11 @@ BUNDLES = [f"B{i}" for i in range(8)]
 PLATFORMS = ["linux-amd64.tar.gz", "macos-amd64.zip", "macos-arm64.zip", "windows-amd64.zip"]
 
 
-def release_files(version=VERSION, bundles=False):
-    names = [f"{m}-{version}-EngineX-OS-Model-{m}-Update.img" for m in MODELS]
+def release_files(version=VERSION, bundles=False, rev="-r02"):
+    names = [f"{m}-{version}-EngineX-OS-Model-{m}{rev}-Update.img" for m in MODELS]
     if bundles:
         names += [f"{b}-{version}-EngineX-OS-Data-Bundle.tar.gz" for b in BUNDLES]
-    names += [f"EngineX-Installer-{version}-{p}" for p in PLATFORMS]
+    names += [f"EngineX-Installer-{version}{rev}-{p}" for p in PLATFORMS]
     return names
 
 
@@ -31,9 +31,9 @@ class ReleaseManifestCheck(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp(prefix="manifest-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
 
-    def build(self, tag=TAG, version=VERSION, extra=(), skip=(), bundles=False):
+    def build(self, tag=TAG, version=VERSION, extra=(), skip=(), bundles=False, rev="-r02"):
         (self.dir / "RELEASE-TAG.txt").write_text(tag + "\n")
-        names = [n for n in release_files(version, bundles=bundles) if n not in skip]
+        names = [n for n in release_files(version, bundles=bundles, rev=rev) if n not in skip]
         for n in names:
             (self.dir / n).write_bytes(n.encode())
         for n in extra:
@@ -88,7 +88,7 @@ chmod 755 "$2"
         self.assertEqual(log.read_text().strip(), "/root/.config/enginex/release.key")
 
     def test_plain_tag_and_legacy_bundle_override(self):
-        self.build(tag="v5.4.0.1", version="5.4.0.1")
+        self.build(tag="v5.4.0.1", version="5.4.0.1", rev="")
         self.assertEqual(self.check().returncode, 0)
         self.assertRefused("expected 8 *-Data-Bundle.tar.gz", ENGINEX_EXPECT_BUNDLES=8)
 
@@ -102,6 +102,31 @@ chmod 755 "$2"
     def test_an_artifact_missing_from_the_list_is_refused_by_its_whole_name(self):
         self.build(extra=["SC5000-5.3.0.5-EngineX-OS-x-Update.img"])  # in the directory, not in the list
         self.assertRefused("SC5000-5.3.0.5-EngineX-OS-x-Update.img is in the directory but not in SHA256SUMS.txt")
+
+    def test_a_file_says_of_which_release_it_is(self):
+        """Discussion 554: r9 and r10 had the same file name, and in one folder nobody could tell them apart."""
+        self.build()
+        self.assertEqual(self.check().returncode, 0, self.check().stderr)
+        for tag, rev, why in (("v5.3.0.5-r2", "", "does not say that it is of release v5.3.0.5-r2"),
+                              ("v5.3.0.5-r2", "-r2", "is not a file of release v5.3.0.5-r2"),  # after r10 for Engine: always two digits
+                              ("v5.3.0.5-r10", "-r01", "is not a file of release v5.3.0.5-r10"),
+                              ("v5.3.0.5-r1", "-r11", "is not a file of release v5.3.0.5-r1"),
+                              ("v5.3.0.5", "-r02", "is not a file of release v5.3.0.5")):
+            with self.subTest(tag=tag, rev=rev):
+                self.setUp()
+                self.build(tag=tag, rev=rev)
+                self.assertRefused(why)
+        for tag, rev in (("v5.3.0.5", ""), ("v5.3.0.5-r10", "-r10")):
+            with self.subTest(tag=tag):
+                self.setUp()
+                self.build(tag=tag, rev=rev)
+                self.assertEqual(self.check().returncode, 0, self.check().stderr)
+        self.setUp()  # an installer without the number beside images that have it
+        self.build(skip=[release_files()[-1]])
+        old = f"EngineX-Installer-{VERSION}-{PLATFORMS[-1]}"
+        (self.dir / old).write_bytes(b"x")
+        self.write_sums([n for n in release_files() if n != release_files()[-1]] + [old, "RELEASE-TAG.txt"])
+        self.assertRefused(f"{old} is not an installer of release {TAG}")
 
     def test_a_longer_name_does_not_cover_a_shorter_one(self):
         self.build()

@@ -61,6 +61,7 @@ type dbSnapshotMeta struct {
 	MP3GridStamp     string `json:"mp3_grid_stamp,omitempty"`
 	MP3GridCursor    string `json:"mp3_grid_cursor,omitempty"`
 	SavedAt          string `json:"saved_at"`
+	SongsPartial     bool   `json:"songs_partial,omitempty"`
 }
 
 type dbSnapshotManifest struct {
@@ -71,6 +72,9 @@ type dbSnapshotManifest struct {
 	Current           *dbSnapshotMeta `json:"current,omitempty"`
 	Previous          *dbSnapshotMeta `json:"previous,omitempty"`
 	Populated         *dbSnapshotMeta `json:"populated,omitempty"`
+	// Round is the copy from before a check of the songs that has not come to its end, or whose end the last copies do not show yet. Only rowCopy
+	// takes values from it, when neither of the two newer ones has them.
+	Round *dbSnapshotMeta `json:"round,omitempty"`
 }
 
 type liveAuthState struct {
@@ -480,7 +484,7 @@ func cloneSnapshotMeta(m *dbSnapshotMeta) *dbSnapshotMeta {
 
 func maxManifestGen(m dbSnapshotManifest) uint64 {
 	maxGen := uint64(0)
-	for _, g := range []*dbSnapshotMeta{m.Current, m.Previous, m.Populated} {
+	for _, g := range []*dbSnapshotMeta{m.Current, m.Previous, m.Round, m.Populated} {
 		if g != nil {
 			if g.Generation > maxGen {
 				maxGen = g.Generation
@@ -518,6 +522,9 @@ func loadSnapshotManifest(mount string) (dbSnapshotManifest, bool, error) {
 		}
 		if !validSnapshotMeta(manifest.Populated) {
 			manifest.Populated = nil
+		}
+		if !validSnapshotMeta(manifest.Round) {
+			manifest.Round = nil
 		}
 		if manifest.Current == nil && manifest.Previous == nil && manifest.Populated == nil && manifest.MinAutoRestoreGen == 0 {
 			return manifest, false, fmt.Errorf("empty v2 snapshot manifest: %w", errSnapshotManifestCorrupt)
@@ -2094,7 +2101,7 @@ func restoreMainSnapshot(ctx context.Context, mount, livePath, reason string) (s
 func gcUnreferencedSnapshots(mount string, manifest dbSnapshotManifest) {
 	dir := snapshotDir(mount)
 	keep := map[string]bool{}
-	for _, g := range []*dbSnapshotMeta{manifest.Current, manifest.Previous, manifest.Populated} {
+	for _, g := range []*dbSnapshotMeta{manifest.Current, manifest.Previous, manifest.Round, manifest.Populated} {
 		if g != nil && g.File != "" {
 			keep[g.File] = true
 		}
@@ -2375,6 +2382,12 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		return
 	}
 	counted := countedLibrary{hdr: liveHdr, stats: stats}
+	var inRound bool
+	if r != nil && r.songsRoundKnown {
+		inRound = r.songsInRound
+	} else {
+		inRound = checkedInRound(mount, counted.stats.UUID)
+	}
 
 	if hasManifest && manifest.Current != nil {
 		prev := *manifest.Current
@@ -2398,6 +2411,18 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 			} else if afterHdr != counted.hdr {
 				deferMount(r, "the library changed during snapshot check")
 				return
+			}
+			// The round can finish without changing the database. Allow the next
+			// round to use this generation as its anchor without copying it again.
+			if prev.SongsPartial && !inRound {
+				updated := manifest
+				updated.Current = cloneSnapshotMeta(manifest.Current)
+				updated.Current.SongsPartial = false
+				if updated.Populated != nil && updated.Populated.File == updated.Current.File {
+					updated.Populated = cloneSnapshotMeta(updated.Populated)
+					updated.Populated.SongsPartial = false
+				}
+				_ = writeSnapshotManifestAtomic(mount, updated)
 			}
 			return
 		}
@@ -2466,7 +2491,27 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	}
 	closeCurDB()
 
+	// A copy that the time ends is thrown away, and with a very large library that was so at every insertion: seconds of waiting for
+	// nothing. After such a try the next one is made when there is more time for it, or less to copy.
+	var left time.Duration
+	if dl, ok := ctx.Deadline(); ok {
+		left = time.Until(dl)
+		if _, out := leaveOut(copyTriedPath(mount), counted.hdr.size, left); out && !confirmedDeletion { // counted down in any case
+			return
+		}
+	}
+
 	free, err := statfsFreeBytesFn(mount)
+	if err == nil && free < uint64(counted.hdr.size)*3+snapshotMinFreeBytes && hasManifest && manifest.Round != nil {
+		// A new copy is worth more than the oldest one.
+		slim := manifest
+		slim.Round = nil
+		if writeSnapshotManifestAtomic(mount, slim) == nil {
+			manifest = slim
+			gcUnreferencedSnapshots(mount, manifest)
+			free, err = statfsFreeBytesFn(mount)
+		}
+	}
 	if err == nil && free < uint64(counted.hdr.size)*3+snapshotMinFreeBytes {
 		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
 			deferMount(r, why)
@@ -2504,8 +2549,14 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	tmpDB := filepath.Join(dir, "."+genFile+".tmp")
 	_ = os.Remove(tmpDB)
 	sum, copied, err := copyFileChunked(ctx, livePath, tmpDB)
+	outOfTime := func() {
+		if left > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			tried{Size: counted.hdr.size, MS: left.Milliseconds(), Left: leaveCut, Cut: true}.write(copyTriedPath(mount))
+		}
+	}
 	if err != nil {
 		_ = os.Remove(tmpDB)
+		outOfTime()
 		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
 			deferMount(r, why)
 		} else if ctx.Err() == nil {
@@ -2517,6 +2568,7 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	// anything or moving the deletion fence (#336 S4).
 	if why := verifyCopiedSnapshot(ctx, livePath, tmpDB, copied, counted); why != "" {
 		_ = os.Remove(tmpDB)
+		outOfTime()
 		if ctx.Err() == nil {
 			deferMount(r, why)
 		} else if lwhy := liveLibraryChangedWhy(livePath, counted.hdr); lwhy != "" {
@@ -2552,6 +2604,7 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 		MP3GridStamp:     curStamp,
 		MP3GridCursor:    curCursor,
 		SavedAt:          snapshotNowFn().Format(time.RFC3339),
+		SongsPartial:     inRound,
 	}
 	newManifest := dbSnapshotManifest{
 		Version: 2,
@@ -2570,6 +2623,17 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	}
 	if hasManifest && manifest.Current != nil && manifest.Current.UUID == counted.stats.UUID && manifest.Current.File != newGen.File {
 		newManifest.Previous = cloneSnapshotMeta(manifest.Current)
+		// A copy made during the round can have damage in a row that is not checked yet: the copy from before the round stays beside it.
+		// It does not take the place of the newer one, which alone has what was set in the rows behind the cursor.
+		if manifest.Current.SongsPartial {
+			before := manifest.Round
+			if before == nil && manifest.Previous != nil && !manifest.Previous.SongsPartial {
+				before = manifest.Previous
+			}
+			if before != nil && before.UUID == counted.stats.UUID && before.File != newGen.File && before.File != manifest.Current.File && snapshotGenFilePresent(mount, *before) {
+				newManifest.Round = cloneSnapshotMeta(before)
+			}
+		}
 	}
 	if counted.stats.Tracks > 0 || counted.stats.Playlists > 0 {
 		newManifest.Populated = cloneSnapshotMeta(&newGen)
@@ -2578,7 +2642,11 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	}
 
 	if err := writeSnapshotManifestAtomic(mount, newManifest); err != nil {
-		_ = os.Remove(genPath)
+		// Its last step writes the folder itself, and can fail when the new list is in place already. What that list names must stay:
+		// after a confirmed deletion it is the only backup that counts.
+		if m, ok, lerr := loadSnapshotManifest(mount); lerr == nil && (!ok || m.Current == nil || m.Current.File != genFile) {
+			_ = os.Remove(genPath)
+		}
 		if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
 			deferMount(r, why)
 		}
@@ -2587,6 +2655,7 @@ func maybeSaveMainSnapshotWithHint(ctx context.Context, mount, livePath string, 
 	// Remove older unreferenced generation files ONLY AFTER the new manifest
 	// is durably synced on disk.
 	gcUnreferencedSnapshots(mount, newManifest)
+	_ = os.Remove(copyTriedPath(mount))
 	if why := liveLibraryChangedWhy(livePath, counted.hdr); why != "" {
 		// Keep the already-verified snapshot and manifest intact (including any
 		// confirmed deletion fence for the pre-swap library), and defer readiness

@@ -221,6 +221,7 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
         hw_rate_hz = r;
     }
     clock_hz = env_uint("SBX_CLOCK_HZ", 48000);
+    if (!clock_hz) clock_hz = hw_rate_hz; /* SBX_CLOCK_HZ=0: the rate the card was opened with, as a real one plays */
     if (get_ch) get_ch(params, &ch);
     if (rc >= 0 && !usb && ch >= 2 && get_stream && get_stream(pcm) == 0) sound_open(pcm, ch);
 #ifdef LSW_PLAY
@@ -248,10 +249,29 @@ int snd_pcm_hw_params(snd_pcm_t *pcm, void *params) {
     return rc;
 }
 
+/* SBX_NAMES=1: a stream is called what it was opened as ("hw:0"), as on a unit, and not "null". The hook goes by that name to know the converter. It only
+ * gets these when this library is behind the hook in LD_PRELOAD. */
+static struct { snd_pcm_t *pcm; char name[64]; } named[16];
+static unsigned named_count;
+const char *snd_pcm_name(snd_pcm_t *pcm) {
+    static const char *(*real_name)(snd_pcm_t *);
+    for (unsigned i = 0; env_uint("SBX_NAMES", 0) && i < 16; i++)
+        if (named[i].pcm == pcm) return named[i].name;
+    if (!real_name) real_name = dlsym(RTLD_NEXT, "snd_pcm_name");
+    return real_name(pcm);
+}
+
 int snd_pcm_open(snd_pcm_t **pcm, const char *name, int stream, int mode) {
     int (*real_open)(snd_pcm_t **, const char *, int, int) = dlsym(RTLD_NEXT, "snd_pcm_open");
-    int rc = denied(name) ? -19 : real_open(pcm, "null", stream, mode);
+    int rc = denied(name) || (stream == 1 && env_uint("SBX_NO_CAPTURE", 0)) ? -19 : real_open(pcm, "null", stream, mode);
     if (rc >= 0 && strstr(name, "UAC2") && stream >= 0 && stream < 2) usb_pcm[stream] = *pcm;
+    if (rc >= 0) {
+        unsigned i = 0;
+        while (i < named_count && named[i].pcm != *pcm) i++;
+        if (i == named_count) named_count < 16 ? named_count++ : (i = 0);
+        named[i].pcm = *pcm;
+        snprintf(named[i].name, sizeof named[i].name, "%s", name);
+    }
     fprintf(stderr, "SBXA OPEN|name=%s|stream=%d|rc=%d|\n", name, stream, rc);
     fflush(stderr);
     return rc;
@@ -334,24 +354,22 @@ static void pace_stream(int stream, snd_pcm_uframes_t frames) {
 }
 
 /* SBX_MIC=<file>: what somebody says into the first input channel (S32_LE, one channel). It begins with the block after the file appears, and the file is
- * called <file>.said when it has been heard to its end; then the next one can come. */
-static void microphone(snd_pcm_t *pcm, int32_t *buf, snd_pcm_uframes_t frames, size_t frame_bytes) {
-    static const char *path;
-    static char said[512];
-    static int fd = -1, asked;
-    if (!asked) asked = 1, path = getenv("SBX_MIC");
-    if (!path || !*path || pcm == usb_pcm[1] || frame_bytes < 4) return;
-    if (fd < 0 && (fd = open(path, O_RDONLY | O_CLOEXEC)) < 0) return;
+ * called <file>.said when it has been heard to its end; then the next one can come. SBX_MIC2=<file>: the same for the second input channel. */
+struct voice { const char *path; char said[512]; int fd, asked; };
+static void microphone(struct voice *v, const char *variable, unsigned channel, snd_pcm_t *pcm, int32_t *buf, snd_pcm_uframes_t frames, size_t frame_bytes) {
+    if (!v->asked) v->asked = 1, v->fd = -1, v->path = getenv(variable);
+    if (!v->path || !*v->path || pcm == usb_pcm[1] || frame_bytes < 4 * (channel + 1)) return;
+    if (v->fd < 0 && (v->fd = open(v->path, O_RDONLY | O_CLOEXEC)) < 0) return;
     int32_t block[1024];
     const size_t step = frame_bytes / 4;
     for (snd_pcm_uframes_t at = 0; at < frames;) {
         const size_t want = frames - at < 1024 ? frames - at : 1024;
-        const ssize_t n = read(fd, block, want * 4) / 4;
-        for (ssize_t i = 0; i < n; i++) buf[(at + (size_t)i) * step] = block[i];
+        const ssize_t n = read(v->fd, block, want * 4) / 4;
+        for (ssize_t i = 0; i < n; i++) buf[(at + (size_t)i) * step + channel] = block[i];
         if (n < (ssize_t)want) {
-            close(fd);
-            fd = -1;
-            if (snprintf(said, sizeof said, "%s.said", path) < (int)sizeof said) (void)rename(path, said);
+            close(v->fd);
+            v->fd = -1;
+            if (snprintf(v->said, sizeof v->said, "%s.said", v->path) < (int)sizeof v->said) (void)rename(v->path, v->said);
             return;
         }
         at += want;
@@ -374,21 +392,24 @@ snd_pcm_sframes_t snd_pcm_readi(snd_pcm_t *pcm, void *buf, snd_pcm_uframes_t fra
     if (!to_bytes) to_bytes = dlsym(RTLD_NEXT, "snd_pcm_frames_to_bytes");
     if (got > 0 && buf && to_bytes) {
         memset(buf, 0, (size_t)to_bytes(pcm, got));
-        microphone(pcm, buf, (snd_pcm_uframes_t)got, (size_t)to_bytes(pcm, 1));
+        static struct voice first, second;
+        microphone(&first, "SBX_MIC", 0, pcm, buf, (snd_pcm_uframes_t)got, (size_t)to_bytes(pcm, 1));
+        microphone(&second, "SBX_MIC2", 1, pcm, buf, (snd_pcm_uframes_t)got, (size_t)to_bytes(pcm, 1));
     }
     return got;
 }
 
 /* SBX_PCM=<file>: everything the outputs play is appended to it as it is written (interleaved S32_LE, all channels).
  * <file>.t gets one record per block, three 64-bit numbers: the block's first frame, its length, and the CLOCK_MONOTONIC ns at
- * which its last frame has left the card. Two units on one host have that clock in common: check_link_phase.py. */
+ * which its last frame has left the card. Two units on one host have that clock in common: check_link_phase.py. O_LARGEFILE: without it a 32-bit
+ * Engine's recording ends at 2 GB, which is 25 minutes of eight channels. */
 static void record_time(snd_pcm_uframes_t frames) {
     static int fd = -2;
     static uint64_t first;
     if (fd == -2) {
         const char *path = getenv("SBX_PCM");
         char name[512];
-        fd = path && *path && snprintf(name, sizeof name, "%s.t", path) < (int)sizeof name ? open(name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
+        fd = path && *path && snprintf(name, sizeof name, "%s.t", path) < (int)sizeof name ? open(name, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_LARGEFILE, 0644) : -1;
     }
     const uint64_t rec[3] = {first, frames, stream_next_ns[0]};
     if (fd >= 0) (void)!write(fd, rec, sizeof rec);
@@ -400,7 +421,7 @@ static void record_pcm(snd_pcm_t *pcm, const void *buf, snd_pcm_uframes_t frames
     static snd_pcm_sframes_t (*to_bytes)(snd_pcm_t *, snd_pcm_sframes_t);
     if (fd == -2) {
         const char *path = getenv("SBX_PCM");
-        fd = path && *path ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
+        fd = path && *path ? open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_LARGEFILE, 0644) : -1;
         to_bytes = dlsym(RTLD_NEXT, "snd_pcm_frames_to_bytes");
     }
     if (fd >= 0 && to_bytes) (void)!write(fd, buf, (size_t)to_bytes(pcm, (snd_pcm_sframes_t)frames));

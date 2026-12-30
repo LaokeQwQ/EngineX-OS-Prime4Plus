@@ -96,6 +96,69 @@ func TestLinkedDeckGetsRekordboxsWaveforms(t *testing.T) {
 	}
 }
 
+// A real unit names its drives on the network with the socket behind the label, the folder of the mount has the label alone. Until
+// 5.4.0.5 r10 the deck with the stick looked for a folder "STICK (USB 2)": no linked deck ever got rekordbox's waveform or
+// analysis by the file, and Engine there read or analysed the song again (the maintainer's two SC5000, 2026-12-27).
+func TestLinkedDeckNamesTheSocketBehindTheDrive(t *testing.T) {
+	a, b, stick, ask := linkedDecks(t, nil)
+	named := func(volume string) string { return strings.Replace(netTrack(1), "/STICK/", "/"+volume+"/", 1) }
+	for route, what := range map[string]string{RekordboxAnalysisRoute: rbFileAnalysis, RekordboxWaveRoute: rbFileWave} {
+		_, want := ask(route, rbFileRequest{File: netTrack(1), RGB: what == rbFileAnalysis})
+		for _, volume := range []string{"STICK (USB 2)", "STICK (SD)"} {
+			if status, body := ask(route, rbFileRequest{File: named(volume), RGB: what == rbFileAnalysis}); status != http.StatusOK || !bytes.Equal(body, want) {
+				t.Errorf("%s of a song on %q: status %d, %d bytes, want %d", what, volume, status, len(body), len(want))
+			}
+		}
+	}
+	// The same on the deck that has the stick, and for the copy of a shadow deck on either side.
+	want := b.fetchShadowWave(t.Context(), netTrack(1))
+	if len(want) == 0 || !bytes.Equal(a.fetchShadowWave(t.Context(), named("STICK (USB 2)")), want) || !bytes.Equal(b.fetchShadowWave(t.Context(), named("STICK (USB 2)")), want) {
+		t.Error("the copy of a shadow deck has no waveform for a drive named with its socket")
+	}
+	for _, other := range []string{"OTHER (USB 2)", "STIC (USB 2)", " (USB 2)", "(USB 2)"} { // another drive is never answered for
+		if status, _ := ask(RekordboxWaveRoute, rbFileRequest{File: named(other)}); status != http.StatusNotFound {
+			t.Errorf("%q: status %d", other, status)
+		}
+	}
+
+	if status, _ := ask(RekordboxWaveRoute, rbFileRequest{File: "net://" + linkFileOwner + "/STICK (USB 2)/../../etc/passwd"}); status != http.StatusNotFound {
+		t.Errorf("out of the drive: status %d", status)
+	}
+
+	// Two drives of one label: the one that has the song. A label that ends like a socket itself is its own folder.
+	media := filepath.Dir(stick)
+	song := func(folder, inside string) string {
+		file := filepath.Join(media, folder, filepath.FromSlash(inside))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("audio"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	song("TWIN", "Contents/twin/first.mp3")
+	if want, got := song("TWIN_1", "Contents/twin/second.mp3"), a.volumeFile("TWIN (USB 2)", "Contents/twin/second.mp3"); got != want {
+		t.Errorf("two drives of one label: %s, want %s", got, want)
+	}
+	// The folder of a drive does not say in which socket it is. Two copies of one stick hold the same song under a name, so either will do;
+	// a file of another size is another song, and then nobody here can tell which one is meant.
+	p := song("TWIN", "Contents/twin/collision.mp3")
+	song("TWIN_1", "Contents/twin/collision.mp3")
+	if got := a.volumeFile("TWIN (USB 2)", "Contents/twin/collision.mp3"); got == "" {
+		t.Error("two copies of one stick: no file for a song that both hold")
+	}
+	if err := os.WriteFile(p, []byte("another song by the same name"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.volumeFile("TWIN (USB 2)", "Contents/twin/collision.mp3"); got != "" {
+		t.Errorf("two different songs at the same path: chose %s instead of declining", filepath.Dir(got))
+	}
+	if want, got := song("STICK (USB 2)", "Contents/own/a.mp3"), a.volumeFile("STICK (USB 2)", "Contents/own/a.mp3"); got != want {
+		t.Errorf("a label that ends like a socket: %s, want %s", got, want)
+	}
+}
+
 // The full analysis goes to a deck that then stores the track without rekordbox's cues, in the library on deck A's stick:
 // deck A marks the row, as for a load of its own.
 func TestLinkedDecksAnalysisMarksTheRow(t *testing.T) {

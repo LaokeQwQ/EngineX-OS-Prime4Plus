@@ -49,7 +49,7 @@ func TestOutputEQAndMicFXSettings_511_493(t *testing.T) {
 	// Which models offer them: the Output EQ on every mixer whose Engine keeps its own to itself, never on a player. The software of
 	// the PRIME 4 G2 and SYSTEM ONE shows Engine's own, and two in a row would move every band twice.
 	for board, want := range map[string][3]bool{"PRIME4": {true, true, false}, "PRIME2": {true, false, false}, "SCLIVE4": {true, false, true}, "SCLIVE2": {true, false, true},
-		"MIXSTREAMPRO": {true, false, false}, "SC5000": {}, "SC6000M": {}, "PRIME4G2": {}, "SYSTEMONE": {}} {
+		"MIXSTREAMPRO": {true, false, true}, "MIXSTREAMPROPLUS": {true, false, true}, "MIXSTREAMPROGO": {true, false, true}, "PRIMEGO": {true, false, false}, "SC5000": {}, "SC6000M": {}, "PRIME4G2": {}, "SYSTEMONE": {}} {
 		if c := boardCapabilities(board); [3]bool{c.OutputEQ, c.OutputEQBooth, c.MicFX} != want {
 			t.Errorf("%s: %v %v %v, want %v", board, c.OutputEQ, c.OutputEQBooth, c.MicFX, want)
 		}
@@ -196,5 +196,30 @@ func TestMicFXTempo_493(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(micFXTempoPath); string(b) != "128.00\n" {
 		t.Fatalf("a refused tempo was written: %q", b)
+	}
+}
+
+// #589: the Mixstreams have the Mic FX for their one microphone. A SC LIVE's settings copied to one carry it over, never a second microphone's;
+// the other units of the Mixstream Pro's program (PRIME 4, PRIME 2, PRIME GO) take none of it.
+func TestMicFXMixstreams_589(t *testing.T) {
+	v := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil).loadUI()
+	v.MicFX, v.MicFXAmount, v.MicFXBeats, v.MicFX2, v.MicFX2Amount = "echo", 70, "0.75", "reverb", 35
+	sent := copyUIForOthers(v)
+	for _, board := range []string{"MIXSTREAMPRO", "MIXSTREAMPROPLUS", "MIXSTREAMPROGO"} {
+		if c := boardCapabilities(board); !c.MicFX || c.MicFX2 {
+			t.Errorf("%s: Mic FX %v, a second microphone %v", board, c.MicFX, c.MicFX2)
+		}
+		old := New(Config{AccessToken: "c", UIDir: t.TempDir(), StateDir: t.TempDir()}, nil).loadUI()
+		got, _, err := copyUIMerge(old, sent, board)
+		if err != nil || got.MicFX != "echo" || got.MicFXAmount != 70 || got.MicFXBeats != "0.75" || got.MicFX2 != "same" || got.MicFX2Amount != 50 {
+			t.Errorf("%s takes %q %d %q, Mic 2 %q %d (%v)", board, got.MicFX, got.MicFXAmount, got.MicFXBeats, got.MicFX2, got.MicFX2Amount, err)
+		}
+	}
+	for _, board := range []string{"PRIME4", "PRIME2", "PRIMEGO", "PRIMEGOPLUS", "SC5000", "PRIME4G2", "SYSTEMONE"} {
+		for _, key := range []string{"micFx", "micFxAmount", "micFxBeats"} {
+			if copyUISupported(key, board) {
+				t.Errorf("%s takes %s from another unit", board, key)
+			}
+		}
 	}
 }

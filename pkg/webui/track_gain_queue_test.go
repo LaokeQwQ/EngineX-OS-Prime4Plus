@@ -268,7 +268,7 @@ func TestTrackGainMeasuresATrackWithoutSidecar(t *testing.T) {
 	}
 	l, ok := analyzer.LookupLoudnessEntry(tgLibUUID, 1)
 	fi, _ := os.Stat(f.drive)
-	if !ok || !l.ValidFor(fi) || l.Stamp != analyzer.StampOf(fi) || l.Source != analyzer.LoudnessBS1770 {
+	if !ok || !l.ValidFor(fi, false) || l.Stamp != analyzer.StampOf(fi) || l.Source != analyzer.LoudnessBS1770 {
 		t.Fatalf("sidecar: %+v ok=%v", l, ok)
 	}
 	// The next load finds it in the sidecar and measures nothing.
@@ -974,4 +974,117 @@ func TestTrackGainBusyReadsTheTickAndTheDeckActivity(t *testing.T) {
 	set(0, trackGainPlaying)
 	clock.add(trackGainStateTTL + time.Second) // the tick has gone quiet: not known, so not blocking
 	check("old state", false, false)
+}
+
+func TestTrackGainJobDoneUpdatesWhenPeakChanges(t *testing.T) {
+	tgResetState()
+	oldNow := trackGainNow
+	oldFeed := trackGainFeedPath
+	now := time.Now()
+	trackGainNow = func() time.Time { return now }
+	trackGainFeedPath = filepath.Join(t.TempDir(), "track-gain")
+	t.Cleanup(func() { trackGainNow = oldNow; trackGainFeedPath = oldFeed; tgResetState() })
+	job := &trackGainJob{key: trackGainKey{uuid: tgLibUUID, id: 1}}
+	trackGainState.Lock()
+	trackGainState.key[0] = job.key
+	trackGainState.play[0] = trackGainStopped
+	trackGainState.playAt[0] = now
+	trackGainState.stopAt[0] = now.Add(-2 * trackGainSettle)
+	trackGainState.loud[0] = &analyzer.TrackLoudness{Source: analyzer.LoudnessBS1770, LUFS: -12, PeakDB: -6, PeakKnown: true}
+	trackGainState.Unlock()
+	(&Server{}).trackGainJobDone(job, &analyzer.TrackLoudness{Source: analyzer.LoudnessBS1770, LUFS: -12, PeakDB: -0.5, PeakKnown: true})
+	trackGainState.Lock()
+	got := trackGainState.loud[0].PeakDB
+	trackGainState.Unlock()
+	if got != -0.5 {
+		t.Fatalf("peak stayed %.2f", got)
+	}
+}
+
+func TestTrackGainQueuePromotesRunningBulkJobWaitingForPlayingDeck(t *testing.T) {
+	var measures atomic.Int32
+	file := filepath.Join(t.TempDir(), "a.wav")
+	if err := os.WriteFile(file, tgTone(-20, 0.2, false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldDir := analyzer.LoudnessDir
+	analyzer.LoudnessDir = t.TempDir()
+	t.Cleanup(func() { analyzer.LoudnessDir = oldDir })
+	q := newTrackGainQueue(trackGainQueueSeams{holdPoll: 10 * time.Millisecond, busy: func(bulk bool) (bool, string) {
+		if bulk {
+			return true, "deck playing"
+		}
+		return false, ""
+	}, measure: func(string, analyzer.Ticker) (analyzer.FileLoudness, error) {
+		measures.Add(1)
+		return analyzer.FileLoudness{LUFS: -14, PeakDB: -1, Stereo: true}, nil
+	}})
+	defer q.close()
+	key := trackGainKey{tgLibUUID, 101}
+	q.enqueue(&trackGainJob{key: key, file: file, bulk: true, backfill: true})
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		q.mu.Lock()
+		paused := q.slot.paused
+		q.mu.Unlock()
+		if paused == "deck playing" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if measures.Load() != 0 {
+		t.Fatalf("bulk job measured while deck plays: %d", measures.Load())
+	}
+	q.enqueue(&trackGainJob{key: key, file: file})
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && q.has(key) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if measures.Load() != 1 {
+		t.Fatalf("promoted job measured %d times", measures.Load())
+	}
+}
+
+func TestTrackGainBackfillStoppedScanDoesNotCancelNextRun(t *testing.T) {
+	f := newTgFix(t, nil)
+	entered1, release1 := make(chan struct{}), make(chan struct{})
+	entered2, release2 := make(chan struct{}), make(chan struct{})
+	var once1, once2 sync.Once
+	unblock1 := func() { once1.Do(func() { close(release1) }) }
+	unblock2 := func() { once2.Do(func() { close(release2) }) }
+	t.Cleanup(func() { unblock1(); unblock2() })
+
+	var calls atomic.Int32
+	f.s.trackGainQ.busy = func(bool) (bool, string) {
+		switch calls.Add(1) {
+		case 1:
+			close(entered1)
+			<-release1
+		case 2:
+			close(entered2)
+			<-release2
+		}
+		return false, ""
+	}
+
+	if !f.s.startBackfill(f.s.trackGainQ) {
+		t.Fatal("first startBackfill returned false")
+	}
+	<-entered1
+	f.s.trackGainQ.stopBackfill()
+	if !f.s.startBackfill(f.s.trackGainQ) {
+		t.Fatal("second startBackfill returned false")
+	}
+	<-entered2
+	unblock1()
+	time.Sleep(100 * time.Millisecond)
+	if st := f.s.trackGainQ.backfillStatus(); st.State != "scanning" {
+		t.Fatalf("stopped scan changed next run state to %q: %+v", st.State, st)
+	}
+	unblock2()
+	st := tgWaitBackfill(t, f.srv.URL, "done")
+	if st.Total != 3 || st.Done != 2 || st.Failed != 1 {
+		t.Fatalf("second run finished unexpectedly: %+v", st)
+	}
 }

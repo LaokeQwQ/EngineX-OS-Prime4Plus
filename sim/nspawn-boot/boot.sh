@@ -185,7 +185,7 @@ if grep -qs '^enabled' /proc/sys/fs/binfmt_misc/qemu-arm; then
 fi
 command -v systemd-nspawn >/dev/null || { echo 'install systemd-container on the ARM build host' >&2; exit 2; }
 IMAGE=$(realpath "$1")
-[[ $(basename "$IMAGE") =~ -([A-Z]{2}[0-9]{2})-Update\.img$ ]] || { echo 'expected an AZ01 Update.img' >&2; exit 2; }
+[[ $(basename "$IMAGE") =~ -([A-Z]{2}[0-9]{2})(-r[0-9]{2})?-Update\.img$ ]] || { echo 'expected an AZ01 Update.img' >&2; exit 2; }
 export PRODUCT=${BASH_REMATCH[1]}
 W=$(mktemp -d /var/tmp/nspawn-boot.XXXXXX)
 cleanup() { if [ "${2:-}" != --keep ]; then rm -rf "$W"; else echo "work directory: $W"; fi; }

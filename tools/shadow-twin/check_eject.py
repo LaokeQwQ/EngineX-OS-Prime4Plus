@@ -19,6 +19,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import threading
@@ -119,14 +120,20 @@ def drive_service(root: str, port: str, fs: str, same_name: str, *images: str) -
 
         def go_in(self, done, fail):
             at = time.monotonic()
-            loop = subprocess.run(["losetup", *(["-r"] if "protected" in kind else []), "-f", "--show", str(self.image)], check=True, capture_output=True, text=True).stdout.strip()
             dev, point = Path(root) / "dev" / self.node, self.folder()
             dev.unlink(missing_ok=True)
-            subprocess.run(["mknod", str(dev), "b", "7", loop.removeprefix("/dev/loop")], check=True)
+            held = os.stat(self.image)
+            if stat.S_ISBLK(held.st_mode):  # a device of the bench's own (dm-log-writes and the like), mounted as it is
+                loop = ""
+                os.mknod(dev, stat.S_IFBLK | 0o600, held.st_rdev)
+            else:
+                loop = subprocess.run(["losetup", *(["-r"] if "protected" in kind else []), "-f", "--show", str(self.image)], check=True, capture_output=True, text=True).stdout.strip()
+                subprocess.run(["mknod", str(dev), "b", "7", loop.removeprefix("/dev/loop")], check=True)
             point.mkdir(parents=True, exist_ok=True)
             options = "nosuid,nodev,noexec," + {"vfat": "utf8=1,shortname=mixed", "exfat": "iocharset=utf8"}[fs]
             r = inside("mount", "-t", fs, "-o", options, f"/dev/{self.node}", f"/media/{self.name}")
-            subprocess.run(["losetup", "-d", loop], check=False)
+            if loop:
+                subprocess.run(["losetup", "-d", loop], check=False)
             note(did="mount", drive=self.name, rc=r.returncode, s=round(time.monotonic() - at, 2), said=(r.stdout + r.stderr).strip()[-900:])
 
             def answer():
@@ -312,10 +319,12 @@ class Eject(Bench):
 
     def make_card(self) -> Path:
         """demo: the official library every unit has (13 analysed songs in M4A, with their Stems and covers), on a card of its own.
-        kinds: one song of each kind of file, not analysed yet. rekordbox: the same songs as an export of rekordbox."""
+        kinds: one song of each kind of file, not analysed yet. rekordbox: the same songs as an export of rekordbox.
+        A full one (--drive full) has not a byte left and no library: the mount hook mounts it read-only with its library on the unit."""
         kind = self.args.card
         image = twin.WORK / "drives" / f"{VOLUME}.img"
-        pristine = twin.WORK / "drives" / f"{kind}-{self.args.fs}.pristine"
+        full = "full" in self.args.drive
+        pristine = twin.WORK / "drives" / f"{kind}-{self.args.fs}{'-full' if full else ''}.pristine"
         image.parent.mkdir(exist_ok=True)
         if not pristine.is_file():
             content, mnt = twin.WORK / "content", twin.WORK / "fill"
@@ -324,7 +333,8 @@ class Eject(Bench):
                 rb_stick.write_stick(content, [rb_stick.Spec(n, codec, bpm=120 + i, seconds=self.args.seconds) for i, (n, codec) in enumerate(SONGS)], "device")
             made = pristine.with_suffix(".new")
             made.unlink(missing_ok=True)
-            subprocess.run(["truncate", "-s", "1G", str(made)], check=True)
+            size = sum(f.stat().st_size for f in content.rglob("*") if f.is_file()) if full else 0
+            subprocess.run(["truncate", "-s", f"{(size * 9 // 8 >> 20) + 80}M" if full else "1G", str(made)], check=True)
             subprocess.run([*{"vfat": ["mkfs.vfat", "-F", "32", "-n"], "exfat": ["mkfs.exfat", "-L"]}[self.args.fs], VOLUME, str(made)], check=True, stdout=subprocess.DEVNULL)
             mnt.mkdir(exist_ok=True)
             subprocess.run(["mount", "-o", "loop" + (",utf8=1" if self.args.fs == "vfat" else ""), str(made), str(mnt)], check=True)
@@ -339,10 +349,17 @@ class Eject(Bench):
                     shutil.rmtree(mnt / "PIONEER")
                     for f in (mnt / "Engine Library/Database2").glob(".rb-bridge*"):
                         f.unlink()
+                if full:
+                    room = os.statvfs(mnt)
+                    (mnt / "filler.bin").write_bytes(bytes(room.f_bavail * room.f_frsize))
             finally:
                 subprocess.run(["umount", str(mnt)], check=True)
             made.rename(pristine)
-        subprocess.run(["cp", "--sparse=always", str(pristine), str(image)], check=True)
+        # A file of its own: the card that was pulled is written to until Engine has closed its last file on it, and in the same file those writes
+        # damaged the new card ("Corrupted Database", or a list that stays empty).
+        fresh = image.with_suffix(".next")
+        subprocess.run(["cp", "--sparse=always", str(pristine), str(fresh)], check=True)
+        fresh.rename(image)
         (image.parent / "card").write_text(pristine.name)
         return image
 
@@ -400,6 +417,10 @@ class Eject(Bench):
             return bool(mine) and "Checking Device" not in json.dumps(mine)
         wait_for(ready, timeout=40, interval=0.3, label="the card is looked through")
         time.sleep(0.3)
+        # What `search` typed stays, over an Eject too. Only then: a write into the empty field while Engine opens the card leaves its list empty now and
+        # then, in the official software as well, and no finger does that.
+        twin.ev(SIDE, "(() => { const t = Planck.getProperty('/Client/Librarian/Collection/Search').translator; if (t.string === '') return 'no search';"
+                      " t.string = ''; return 'search cleared' })()")
         self.select(VOLUME, len(self.songs))
 
     def load(self, song: int, deck: int, wait: bool = True) -> None:  # noqa: the bench's own, not Bench.load
@@ -679,18 +700,21 @@ class Eject(Bench):
     def in_making(self, i):
         """Engine makes the Stems of three songs of the card (--card kinds, --restart); every second time one of them plays."""
         self.new_card()
-        shown = browse_rows(SIDE)
         if i % 2:
             self.load(0, self.decks[0])
             self.play(self.decks[0])
+        # For three to four seconds after an insertion the list can be empty, with the official software too. Read once in that moment, no Stems were asked for.
+        shown = wait_for(lambda: (b := browse_rows(SIDE)) and len(b["rows"]) >= len(self.songs) and b, timeout=20, interval=0.3, label="the songs of the card")
         left = lambda: twin.evj(SIDE, "(() => { const q = Planck.librarianController.stemsQueueManager; return JSON.stringify([q.renderStemsQueueCount, q.renderProgress]) })()")  # noqa: E731
+        asked = []
         for row in shown["rows"][1:4]:
-            twin.evj(SIDE, "(() => { const lc = Planck.librarianController, cm = lc.currentCollectionController.collectionModel, at = cm.index(%d, 0);"
+            asked += [twin.evj(SIDE, "(() => { const lc = Planck.librarianController, cm = lc.currentCollectionController.collectionModel, at = cm.index(%d, 0);"
                            " for (let r = 256; r < 420; r++) { let v; try { v = cm.data(at, r) } catch (e) { continue }"
                            "  if (!/^[0-9]+$/.test(String(v)) || String(v) === '0') continue;"
                            "  if (String(lc.collectionController.getTrackUrisFromUniversalIds([v]) || '').indexOf('/Matrix/') < 0) continue;"
                            "  lc.stemsQueueManager.startRenderTracks(String(v)); return JSON.stringify([r, String(v)]) }"
-                           " return JSON.stringify('no track') })()" % row["i"])
+                           " return JSON.stringify('no track') })()" % row["i"])]
+        assert len(asked) == 3 and all(isinstance(a, list) for a in asked), asked
         wait_for(lambda: any(name_of(p) == "stem-fx-parts" for p in os.listdir("/proc") if p.isdigit()), timeout=40, interval=0.2, label="the Stems are being made")
         time.sleep(0.5 * (i % 5))
         self.queue = left()
@@ -802,7 +826,8 @@ def main() -> int:
     ap.add_argument("--demo", default="", help="the folder DemoDevice of another model's software (that of the first players has two songs, without Stems)")
     ap.add_argument("--slow-analyzer", type=float, default=1.0, metavar="TIMES", help="Engine's analyzer so many times slower than on this host")
     ap.add_argument("--fresh", action="store_true", help="with --attach: a new copy of the card")
-    ap.add_argument("--drive", action="append", default=[], choices=("protected", "internal"), help="the card's write protection is on; the drive is built in (both: say it twice)")
+    ap.add_argument("--drive", action="append", default=[], choices=("protected", "internal", "full"),
+                    help="the card's write protection is on; the drive is built in; it is full (with --card rekordbox). Several: say it again")
     ap.add_argument("--same-name", action="store_true", help="the drive is /dev/sda1 at every insert (with --up or --restart)")
     ap.add_argument("--pair", action="store_true", help="with --up: a second player, linked (states linked, ...)")
     ap.add_argument("--stock", default="", choices=("program", "screens"), help="the official software (with --up or --restart)")

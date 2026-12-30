@@ -12,6 +12,7 @@ if [[ -z ${ENGINEX_OUTER_MNTNS:-} || $(readlink /proc/self/ns/mnt) == "$ENGINEX_
 fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
 ip link set lo up
+[[ -d /data ]] || mkdir /data # a place to mount on: a test machine has the folder only once another test has made it
 mount -t tmpfs tmpfs /data
 cp -a /etc/alternatives /data/alternatives
 for directory in /etc /var/lib /usr/local/bin /opt; do
@@ -339,6 +340,7 @@ grep -q existing-renderer-token /etc/enginex-stems/token
 sha256sum /etc/enginex-stems/token > /data/token-before
 dropin=/etc/systemd/system/enginex-stemsd.service.d/50-demucs.conf
 test ! -e "$dropin"
+cmp "$repo/tools/stems/drive_stems.py" /opt/enginex-stems/drive_stems.py # it makes the whole songs that a unit hands out from a list (#548)
 test ! -e /opt/enginex-stems/venv
 test ! -e /data/pip-calls
 grep -qx 'Stems backend: hpss' /data/summary

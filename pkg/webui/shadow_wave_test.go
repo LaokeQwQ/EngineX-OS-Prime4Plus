@@ -2,6 +2,7 @@ package webui
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -89,5 +90,78 @@ func TestShadowCopyHasRekordboxsWaveform(t *testing.T) {
 	none <- nil
 	if saveShadowWave(local, none); has(shadowWaveExt) || has(shadowWavePart) {
 		t.Fatal("an older source's copy keeps a waveform")
+	}
+}
+
+// The first copy got no picture. When Engine asks again the same song is on a different deck of the source.
+func TestShadowCopyWaveFollowsMovedDeck(t *testing.T) {
+	oldWait, oldAgain := copyWaveLoad, copyWaveAgain
+	copyWaveLoad, copyWaveAgain = 300*time.Millisecond, 10*time.Millisecond
+	t.Cleanup(func() { copyWaveLoad, copyWaveAgain = oldWait, oldAgain })
+	old := peerDeck{deckState: deckState{Deck: 1, Key: "0123456789abcdef-11111111", DurationMS: 1000}, ip: "127.0.0.1"}
+	live := peerDeck{deckState: deckState{Deck: 2, Key: "0123456789abcdef-22222222", DurationMS: 1000}, ip: old.ip}
+	other := peerDeck{deckState: deckState{Deck: 3, Key: "0123456789abcdef-33333333"}, ip: "10.0.0.99"}
+	want := (&engineWaveFile{head: [6]int32{420, 2, 1, 2}}).file(bytes.NewReader(bytes.Repeat([]byte{1, 2, 3, 4, 5, 6}, 2)))
+	first := make(chan string, 1)
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case first <- r.URL.RequestURI():
+		default:
+		}
+		if r.URL.Path != "/peer/decks/2/wave" || r.URL.Query().Get("key") != live.Key {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		_, _ = w.Write(want)
+	}))
+	t.Cleanup(source.Close)
+	s := receiverOf(t, source)
+	local := filepath.Join(t.TempDir(), "copy.wav")
+	if err := os.WriteFile(local, []byte("synthetic copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.shadow.mu.Lock()
+	w := s.shadow.noteCopyWave(local, old, s.shadow.peerPort)
+	w.busy = true
+	s.shadow.followCopyWaves(other)
+	if w.p.ip != old.ip {
+		t.Errorf("same track key changed the source address to %s", w.p.ip)
+	}
+	w.p, w.busy = old, false
+	s.shadow.peerDecks = map[int]peerDeck{2: live}
+	s.shadow.mu.Unlock()
+	body, err := json.Marshal(map[string]string{"file": local})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := httptest.NewRecorder()
+	s.serveShadowCopyWave(reply, httptest.NewRequest(http.MethodPost, ShadowCopyWaveRoute, bytes.NewReader(body)))
+	if reply.Code != http.StatusAccepted {
+		t.Fatalf("copy waveform status %d", reply.Code)
+	}
+	select {
+	case got := <-first:
+		want := "/peer/decks/2/wave?file=1&wait=1&key=" + live.Key
+		if got != want {
+			t.Errorf("waveform asked the old deck: got %s, want %s", got, want)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the copy did not ask its source")
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		s.shadow.mu.Lock()
+		busy := w.busy
+		s.shadow.mu.Unlock()
+		got, err := os.ReadFile(local + shadowWaveExt)
+		_, partErr := os.Stat(local + shadowWavePart)
+		if !busy && os.IsNotExist(partErr) {
+			if err != nil || !bytes.Equal(got, want) {
+				t.Errorf("the re-asked waveform was not saved: %d bytes, %v", len(got), err)
+			}
+			break
+		}
+		if !time.Now().Before(end) {
+			t.Fatal("waveform fetch did not finish")
+		}
 	}
 }

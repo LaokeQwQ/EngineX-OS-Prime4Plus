@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -194,6 +195,7 @@ func healArtworkMetadata(ctx context.Context, tx *sql.Tx, r *Report) error {
 type artworkBlobMeta struct {
 	id   int64
 	size int64
+	hash any // of the picture it was made from
 }
 
 type sqlQueryer interface {
@@ -202,7 +204,7 @@ type sqlQueryer interface {
 }
 
 func listArtworkBlobMetaPage(ctx context.Context, q sqlQueryer, afterID int64) ([]artworkBlobMeta, error) {
-	rows, err := q.QueryContext(ctx, "SELECT id, length(albumArt) FROM AlbumArt WHERE id>? AND albumArt IS NOT NULL AND length(albumArt)>0 ORDER BY id LIMIT ?", afterID, artworkIDPageSize)
+	rows, err := q.QueryContext(ctx, "SELECT id, length(albumArt), hash FROM AlbumArt WHERE id>? AND albumArt IS NOT NULL AND length(albumArt)>0 ORDER BY id LIMIT ?", afterID, artworkIDPageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +212,7 @@ func listArtworkBlobMetaPage(ctx context.Context, q sqlQueryer, afterID int64) (
 	var page []artworkBlobMeta
 	for rows.Next() {
 		var m artworkBlobMeta
-		if err := rows.Scan(&m.id, &m.size); err != nil {
+		if err := rows.Scan(&m.id, &m.size, &m.hash); err != nil {
 			return nil, err
 		}
 		page = append(page, m)
@@ -225,6 +227,10 @@ func resizeSingleArtworkBlob(ctx context.Context, q sqlQueryer, update func([]by
 		return false, err
 	}
 	if m.size <= 0 {
+		return false, nil
+	}
+	mem, key := checkedOf(ctx), blobCoverKey(m)
+	if !mem.due(key, coverRound) && mem.knows(key) {
 		return false, nil
 	}
 	if m.size > maxBlobSize {
@@ -264,6 +270,7 @@ func resizeSingleArtworkBlob(ctx context.Context, q sqlQueryer, update func([]by
 		return false, nil
 	}
 	if !artworkOversized(cfg, m.size) {
+		mem.good(key)
 		return false, nil
 	}
 	if full == nil {
@@ -382,6 +389,7 @@ func resizeOversizedArtworkBlobsMount(ctx context.Context, db *sql.DB, r *Report
 type artFileInfo struct {
 	regular bool
 	size    int64
+	key     uint64 // checked.go; 0 for a file that this mount wrote
 }
 
 type artworkDirCache struct {
@@ -439,7 +447,7 @@ func (c *artworkDirCache) ensureScanned(ctx context.Context, artDir string, r *R
 			if ierr != nil {
 				continue
 			}
-			c.files[ent.Name()] = artFileInfo{regular: true, size: info.Size()}
+			c.files[ent.Name()] = artFileInfo{regular: true, size: info.Size(), key: coverKey(ent.Name(), info)}
 		}
 		if e == io.EOF {
 			break
@@ -696,6 +704,12 @@ func inspectAndNormalizeArtworkFile(ctx context.Context, cache *artworkDirCache,
 	if cache.verified[fname] {
 		return diskArtOK, false
 	}
+	mem, key := checkedOf(ctx), cache.files[fname].key
+	if key != 0 && !mem.due(key, coverRound) && mem.knows(key) {
+		cache.verified[fname] = true
+		r.CoversKnown++
+		return diskArtOK, false
+	}
 	if size > maxBlobSize {
 		appendWarningUnique(r, fmt.Sprintf("Artwork %s exceeds safe decoding budget; preserved", fname))
 		return diskArtUnsafe, false
@@ -728,6 +742,9 @@ func inspectAndNormalizeArtworkFile(ctx context.Context, cache *artworkDirCache,
 	oversized := artworkOversized(cfg, size)
 	if format == "jpeg" && !oversized {
 		cache.verified[fname] = true
+		if key != 0 {
+			mem.good(key)
+		}
 		return diskArtOK, false
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -767,7 +784,19 @@ func inspectAndNormalizeArtworkFile(ctx context.Context, cache *artworkDirCache,
 
 // recoverEmbeddedArtworkForRow probes referencing non-streaming tracks in bounded ID
 // pages under the mount context until embedded artwork is found or ctx expires.
-func recoverEmbeddedArtworkForRow(ctx context.Context, db *sql.DB, mount string, artID int64, extract func(context.Context, string) ([]byte, error), r *Report) ([]byte, bool) {
+func recoverEmbeddedArtworkForRow(ctx context.Context, db *sql.DB, mount string, c artCandidate, extract func(context.Context, string) ([]byte, error), r *Report) ([]byte, bool) {
+	mem, key := checkedOf(ctx), noCoverKey(c.id, c.sum)
+	if extract == nil || !mem.due(key, noCoverRound) && mem.knows(key) {
+		return nil, false
+	}
+	b, ok := embeddedArtworkForRow(ctx, db, mount, c.id, extract, r)
+	if !ok && ctx.Err() == nil {
+		mem.good(key)
+	}
+	return b, ok
+}
+
+func embeddedArtworkForRow(ctx context.Context, db *sql.DB, mount string, artID int64, extract func(context.Context, string) ([]byte, error), r *Report) ([]byte, bool) {
 	if extract == nil || ctx.Err() != nil {
 		return nil, false
 	}
@@ -942,7 +971,7 @@ func reconcileUnresolvedHashRow(
 		return err
 	}
 	if len(blob) == 0 {
-		if jpegBytes, ok := recoverEmbeddedArtworkForRow(ctx, db, mount, c.id, extractEmbedded, r); ok {
+		if jpegBytes, ok := recoverEmbeddedArtworkForRow(ctx, db, mount, c, extractEmbedded, r); ok {
 			h := sha1.Sum(jpegBytes)
 			sum := h[:]
 			fname := artworkFileName(sum)
@@ -1060,7 +1089,7 @@ func reconcileValidHashRow(
 	}
 
 	// AlbumArt.albumArt is NULL (post-5.0 migrated): recover from embedded audio tags if available.
-	if jpegBytes, ok := recoverEmbeddedArtworkForRow(ctx, db, mount, c.id, extractEmbedded, r); ok {
+	if jpegBytes, ok := recoverEmbeddedArtworkForRow(ctx, db, mount, c, extractEmbedded, r); ok {
 		if err := cache.writeAtomic(libDir, artDir, fname, jpegBytes); err != nil {
 			appendWarningUnique(r, fmt.Sprintf("Artwork %s: write skipped: %v", fname, err))
 			return nil
@@ -1137,8 +1166,13 @@ func reconcileArtwork(ctx context.Context, db *sql.DB, mount string, resizedIDs 
 
 	flusher := &artHashFlusher{db: db}
 	probeBuf := make([]byte, artworkHeaderProbeSize)
-	for _, c := range work {
+	mem, began, known := checkedOf(ctx), time.Now(), r.CoversKnown
+	for i, c := range work {
 		if ctx.Err() != nil {
+			break
+		}
+		if mem != nil && i-(r.CoversKnown-known) >= 32 && time.Since(began) >= coversShare { // some new ones every time
+			mem.left, r.CoversLeft = true, true
 			break
 		}
 		if len(c.sum) != 20 {

@@ -7,7 +7,7 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(realpath -m "${1:?new private sandbox directory required}")
 [ ! -e "$W" ] || { echo "refusing existing sandbox $W" >&2; exit 1; }
 LAB=${ENGINEX_LAB:-$(PYTHONPATH="$REPO/tools/az01-packer" python3 -c 'import legacy_names; print(legacy_names.LAB)')}
-image=$(echo "$LAB"/release-*/SC5000-*-JP07-Update.img); image=${image##* }
+image=$(echo "$LAB"/release-*/SC5000-*-JP07*-Update.img); image=${image##* }
 mkdir -p "$W/mods"
 mod() { mkdir -p "$1/$2"; printf '%s' "$3" > "$1/$2/mod.json"; }
 mod "$W/mods" aaa-nospace '{"id":"aaa-nospace","version":"1.0.0","qmlFiles":{"Tile.qml":"EngineXMods/aaa-nospace/Tile.qml"},"controlCenterTiles":[{"file":"Tile.qml","order":0}]}'

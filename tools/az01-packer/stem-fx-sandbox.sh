@@ -4,7 +4,7 @@
 # processor that answers with exactly those parts (stem-fx-parts.go), and plays it on a sound card that records every sample
 # (../shadow-twin/alsa_null_fixture.c, SBX_PCM). stem-fx-driver.py presses the pads and measures each part in the recording.
 #   bash tools/az01-packer/stem-fx-sandbox.sh <work-dir> <board> ...      (root, under the host's enginex-run sandbox slot)
-# Boards: JP07 JP13 JP14 JP11 JC11 JC16 NH08 (first generation), JP20 JP21 JC11S JP11S NH08S NH10 (32-bit second generation), JP24 RMZ2 (64-bit: the case `live`, the FX pads there are
+# Boards: JP07 JP08 JP13 JP14 JP11 JC11 JC16 NH08 (first generation), JP20 JP21 JC11S JP11S NH08S NH10 (32-bit second generation), JP24 RMZ2 (64-bit: the case `live`, the FX pads there are
 # Engine's own; and `slow`, `mutes`, `monkey`, `solo`, but no Stems can be made there, so a 32-bit board has to run in the work directory first: its drive,
 # with its Stems, is kept). RMZ2 plays with its platter motors off: with them on its decks wait for the platters, and there are none here.
 # Output per board in <work-dir>/<board>/: results.txt (PASS / FAIL / INFO lines), shots/*.png, *.wav (what the deck played), engine.log.
@@ -42,7 +42,7 @@ PORT=9120
 # kind, image, sound card name, its outputs and inputs, screen
 board_spec() {
     case "$1" in
-        JP07) echo 'gen1|fw-5.4.0/SC5000|JP07|4|2|1280x800' ;;
+        JP07 | JP08) echo 'gen1|fw-5.4.0/SC5000|JP07|4|2|1280x800' ;; # the SC5000M's Engine looks for the SC5000's sound card, too
         JP13 | JP14) echo 'gen1|fw-5.4.0/SC6000|JP07|4|2|1280x800' ;; # their Engine looks for the SC5000's sound card
         JP11) echo 'gen1|fw-5.4.0/PRIMEGO|JP11|8|2|1280x800' ;;
         JC11) echo 'gen1|fw-5.4.0/PRIME4|PRIME 4 Audio|8|2|1280x800' ;;
@@ -138,7 +138,7 @@ fi
 # ---- one board, in private mount, network and PID namespaces ----
 b=${3:?board required}
 IFS='|' read -r kind _ card outs ins screen < <(board_spec "$b")
-clock=44100; case "$b" in JP07 | JP13 | JP14) clock=48000 ;; esac # the rate Engine opens the board's sound card with
+clock=44100; case "$b" in JP07 | JP08 | JP13 | JP14) clock=48000 ;; esac # the rate Engine opens the board's sound card with
 O=$W/$b${SFX_TAG:-} L=$O/lower R=$O/root B=$W/bin
 [ "$kind" != az04 ] || { B=$W/bin64; clock=48000; }
 mount --make-rprivate /
@@ -181,16 +181,24 @@ for c in "$R"/usr/Engine/ScreenConfiguration/{Default,"$b"}/ScreenConfiguration.
 mkdir -p "$R/mnt/ex" "$R/usr/local/bin" "$R/data/enginex/ui/packs" "$R/data/enginex/state" "$R/data/enginex/cache/engine" "$R/data/enginex/bundle/bin" \
     "$R/data/enginex/stream-save" "$R/data/enginex/Stream" "$R/data/music" "$R/media"
 mount -t tmpfs tmpfs "$R/media"; mkdir "$R/media/STICK"
+# A drive is a mount: the hook makes no library for a plain folder under /media.
+mount -t tmpfs tmpfs "$R/media/STICK"
 [ -z "${SFX_KEEP:-}" ] || { mkdir -p "$SFX_KEEP/data" "$SFX_KEEP/home" "$R/data/AppDataUser"; mount --bind "$SFX_KEEP/data" "$R/data/AppDataUser"; mount --bind "$SFX_KEEP/home" "$R/tmp/home"; }
 cp "$B"/*.so "$B/enginex-suite" "$B/stem-fx-parts" "$R/mnt/ex/"
 for d in /usr/local/bin /data/enginex/bundle/bin; do # where the first and the second generation have it
     printf '#!/bin/sh\nexec /mnt/ex/stem-fx-parts stems-processor "$@"\n' > "$R$d/stems-processor"; chmod 755 "$R$d/stems-processor"
 done
 preload=/mnt/ex/alsa.so:/mnt/ex/libengine-ui-hook.so
+# SFX_CARD_LAST=1: the sound card below the hook, as on a unit, so that what the hook does on the way to the card (PHONO, Line levels) is recorded.
+# SFX_CARD_NAMES=1 (with it): its streams are called what they were opened as, as on a unit; the hook knows the converter by that.
+[ "${SFX_CARD_LAST:-0}" != 1 ] || preload=/mnt/ex/libengine-ui-hook.so:/mnt/ex/alsa.so
+# SFX_NO_CAPTURE=1: a card without an input, as the players have it (with one, Engine leaves out their 96 kHz stage). SFX_CARD_CLOCK=0: the card runs
+# at the rate Engine opens it with.
+[ -z "${SFX_CARD_CLOCK:-}" ] || clock=$SFX_CARD_CLOCK
 [ "$kind" = gen1 ] || preload=/mnt/ex/identity.so:$preload
 panel=
-# Not JP14: its panel also names the firmware of the platter motor, the stand-in does not, and Engine quits to update it.
-if [ "$b" != JP14 ] && { [ "$kind" != az04 ] || [ "${SFX_PANEL64:-0}" = 1 ]; }; then # the panel's MIDI: the board's own controller file gets the pads as notes
+# Not JP14 or JP08: their panel also names the firmware of the platter motor, the stand-in does not, and Engine quits to update it.
+if [ "$b" != JP14 ] && [ "$b" != JP08 ] && { [ "$kind" != az04 ] || [ "${SFX_PANEL64:-0}" = 1 ]; }; then # the panel's MIDI: the board's own controller file gets the pads as notes
     preload=$preload:/mnt/ex/ctlseq.so
     panel=$(python3 -I "$HERE/panel_identity.py" "$R" "$b")
 fi
@@ -243,7 +251,7 @@ for _ in $(seq 100); do ! curl -sf -o /dev/null http://127.0.0.1:8080/v1/enginex
 ln -s enginex-suite "$R/mnt/ex/rb-bridge"
 [ -z "${SFX_BEFORE:-}" ] || chroot "$R" /bin/sh -c "$SFX_BEFORE" > "$O/before.log" 2>&1 || { echo "FAIL $b SFX_BEFORE" >> "$O/results.txt"; exit 1; }
 chroot "$R" /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME=/tmp/home XDG_CACHE_HOME=/data/enginex/cache/engine \
-    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" CTLSEQ_IDENTITY="$panel" "${mixer[@]}" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_CLOCK_PPM="${SFX_PPM:-0}" SBX_PCM=/tmp/pcm.raw SBX_MIC=/tmp/mic.raw SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
+    LD_LIBRARY_PATH=/usr/lib:/usr/qt/lib LD_PRELOAD="$preload" CTLSEQ_IDENTITY="$panel" "${mixer[@]}" SBX_CARD="$card" SBX_OUT="$outs" SBX_IN="$ins" SBX_CLOCK_HZ="$clock" SBX_CLOCK_PPM="${SFX_PPM:-0}" SBX_PCM=/tmp/pcm.raw SBX_MIC=/tmp/mic.raw SBX_MIC2=/tmp/mic2.raw SBX_NO_CAPTURE="${SFX_NO_CAPTURE:-0}" SBX_NAMES="${SFX_CARD_NAMES:-0}" SBX_NO_DRAW="${SFX_NO_DRAW:-0}" SBX_HEADLESS_VSYNC=1 \
     QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 QT_LOGGING_RULES="${SFX_LOG:-}" \
     QML_IMPORT_PATH=:/airAssignments::/ControlSurfaceModules QML_DISABLE_DISK_CACHE=1 MALLOC_ARENA_MAX=1 ENGINEX_BOOTVID=0 /usr/Engine/Engine -d0 -noSplashScreen -extraDriveDir=/media/STICK ${SFX_ARGS:-} > "$O/engine.log" 2>&1 &
 engine=$!

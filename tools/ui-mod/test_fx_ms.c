@@ -118,7 +118,7 @@ static void test_clicks_and_golden(void) {
         assert(maximum < 0.08f && state.blend == 0.0f);
 #if defined(__aarch64__) && !defined(PRINT_GOLDEN)
         /* Native -O1 baseline; repeated under both sanitizer builds. */
-        const uint64_t expected[] = {UINT64_C(0xec2b2409104335dd), UINT64_C(0x0596e7ce26519651), 0, UINT64_C(0x2a1b7a897011823f)};
+        const uint64_t expected[] = {UINT64_C(0xac8bba5bfe3eb479), UINT64_C(0x274a32f3061cdab9), 0, UINT64_C(0x8d8b4225b71ecae7)};
         assert(hash == expected[mode - 1]);
 #endif
         printf("mode=%d OFF/10/4000/500/OFF max-step=%.6f (<0.08) golden=%016llx PASS\n", mode, maximum, (unsigned long long)hash);

@@ -2,6 +2,7 @@ package dbhealer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -177,5 +178,47 @@ func TestS4MissingLiveDBRecoversFromVerifiedSnapshot(t *testing.T) {
 	}
 	if n, p, e := queryCounts(t, path); n != 30 || p != 4 || e != 30 {
 		t.Fatalf("restored missing m.db counts=(%d,%d,%d), want (30,4,30)", n, p, e)
+	}
+}
+
+// The last step of a new backup writes the folder itself. When that fails, the new list is in place already, and the backup it names must
+// stay: after a deletion that was confirmed with it no older one counts any more.
+func TestTheBackupThatTheNewListNamesStays(t *testing.T) {
+	mount, live := seedVerifiedS4Library(t, 30, 4)
+	before, _, err := loadSnapshotManifest(mount)
+	if err != nil || before.Current == nil {
+		t.Fatal(err)
+	}
+	editS4DB(t, live, "DELETE FROM PlaylistEntity", "DELETE FROM Playlist", "DELETE FROM Track WHERE id>5")
+	for i := 6; i <= 30; i++ { // the DJ has deleted the songs themselves, too
+		if err := os.Remove(filepath.Join(mount, "Music", fmt.Sprintf("track-%02d.mp3", i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync, failed := syncDirFn, false
+	defer func() { syncDirFn = sync }()
+	syncDirFn = func(dir string) error {
+		if m, ok, err := loadSnapshotManifest(mount); !failed && dir == snapshotDir(mount) && err == nil && ok && m.Current != nil && m.Current.Generation > before.Current.Generation {
+			failed = true
+			return errors.New("the drive did not answer")
+		}
+		return sync(dir)
+	}
+	_, _ = HealMountDataOnly(mount, 0)
+	now, _, err := loadSnapshotManifest(mount)
+	if err != nil || !failed || now.Current == nil || now.MinAutoRestoreGen != now.Current.Generation {
+		t.Fatalf("not the state this is about: failed %v, %+v, %v", failed, now, err)
+	}
+	if _, err := os.Stat(snapshotGenFilePath(mount, *now.Current)); err != nil {
+		t.Errorf("the new list names a backup that is gone: %v", err)
+	}
+	if err := os.Truncate(live, 0); err != nil { // the library is lost before the next insert
+		t.Fatal(err)
+	}
+	if r, err := HealMountDataOnly(mount, 0); err != nil || !r.RestoredFromBackup {
+		t.Fatalf("not restored: %+v, %v", r, err)
+	}
+	if n, p, e := queryCounts(t, live); n != 5 || p != 0 || e != 0 {
+		t.Errorf("%d songs, %d playlists with %d entries are back, want 5, 0 and 0", n, p, e)
 	}
 }

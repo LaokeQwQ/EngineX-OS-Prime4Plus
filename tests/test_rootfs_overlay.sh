@@ -957,6 +957,112 @@ ok 'brcmfmac workaround on BCM4339 and whenever no chip is identified, stock onl
 
 GUARD=$ROOT/rootfs-overlay/etc/enginex/engine-ui-guard
 export ENGINEX_TIMESYNCD_DROPIN=$TMP/guard-timesyncd.conf
+
+# ---- S3: keep the exact boot records and SQLite reserve checks with fewer forks ----
+(
+    a=$TMP/s3-attempt
+    mkdir -p "$a/bin" "$a/ui"
+    export S3_FORKS=$a/forks
+    printf '123.45 67.89\n' > "$a/uptime"
+    printf 'stale\n' > "$a/ui/boot-token"
+    for tool in cat cut mkdir mv rm; do
+        printf '#!/bin/sh\nprintf "%%s\\n" "%s" >> "$S3_FORKS"\nexec "%s" "$@"\n' \
+            "$tool" "$(command -v "$tool")" > "$a/bin/$tool"
+        chmod +x "$a/bin/$tool"
+    done
+    sed -n '/^record() {/,/^}/p; /^clear_marker() {/,/^}/p; /^uptime_seconds() {.*}$/p; /^uptime_seconds() {$/,/^}/p; /^begin_attempt() {/,/^}/p' "$GUARD" > "$a/helpers"
+    run_attempt() {
+        PATH="$a/bin:$PATH" UI="$1" run_ui="$a/run" ENGINEX_BOOT_UPTIME="$a/uptime" \
+            ENGINEX_QUIT_REASON_FILE="$a/absent-quit" sh -ec '. "$1"; begin_attempt' sh "$a/helpers"
+    }
+    for mode in warm cold; do
+        : > "$S3_FORKS"
+        ui=$a/ui
+        [[ $mode == warm ]] || ui=$a/new-ui
+        run_attempt "$ui" || fail 'begin_attempt failed'
+        [[ $(<"$ui/boot-started") == 123 && $(<"$ui/boot-stage") == engine-start ]] || fail 'boot state changed'
+        grep -Eq '^[0-9a-f-]{36}-[0-9]+-123$' "$ui/boot-token" || fail 'boot attempt token changed'
+        want=0
+        [[ $mode == warm ]] || want=1
+        actual=$(grep -cx mkdir "$S3_FORKS" || :)
+        [[ $actual == "$want" && $(grep -cx mv "$S3_FORKS" || :) == 3 ]] || fail "$mode begin_attempt: expected $want mkdir and 3 mv, saw $(tr '\n' ' ' < "$S3_FORKS")"
+        if grep -Eq '^(cat|cut|rm)$' "$S3_FORKS"; then fail "$mode begin_attempt forked cat, cut or rm for an absent file"; fi
+    done
+) || fail 'S3 begin_attempt regression'
+ok 'S3 begin_attempt writes the same three atomic records with no warm mkdir, cat, cut, or absent-file rm'
+(
+    a=$TMP/s3-reserve
+    db=$a/Database2
+    mkdir -p "$a/bin" "$db"
+    export S3_FORKS=$a/forks
+    printf 'v1\n' > "$db/.enginex-mp3-grid-stamp"
+    python3 - "$db" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for name in ('m.db', *(f'other{i}.db' for i in range(8))):
+    header = bytearray(4096)
+    header[:21] = b'SQLite format 3\x00\x10\x00\x01\x01\x00'
+    if name == 'other6.db':
+        header[16:20] = b'\x80\xff\x0a\x01'
+    (root / name).write_bytes(header)
+PY
+    for tool in dd od; do
+        printf '#!/bin/sh\nprintf "%%s\\n" "%s" >> "$S3_FORKS"\nexec "%s" "$@"\n' \
+            "$tool" "$(command -v "$tool")" > "$a/bin/$tool"
+        chmod +x "$a/bin/$tool"
+    done
+    # Some build hosts have no hexdump. Model its two formats, and count every call.
+    cat > "$a/bin/hexdump" <<'PY'
+#!/usr/bin/env python3
+import os, pathlib, sys
+with open(os.environ['S3_FORKS'], 'a') as log:
+    log.write('hexdump\n')
+if sys.argv[1:5] == ['-s', '20', '-n', '1']:
+    sys.stdout.write(pathlib.Path(sys.argv[-1]).read_bytes()[20:21].hex())
+elif sys.argv[1:] == ['-ve', '21/1 "%02x" "\\n"']:
+    data = sys.stdin.buffer.read()
+    for i in range(0, len(data), 21):
+        print(data[i:i+21].hex())
+else:
+    sys.exit(2)
+PY
+    chmod +x "$a/bin/hexdump"
+    sed -n '/^db_reserve_zero() {/,/^}/p; /^db_all_reserve_zero() {/,/^}/p; /^mp3_guard_fp() {/,/^}/p' "$GUARD" > "$a/helpers"
+    fp() { PATH="$a/bin:$PATH" LC_ALL=C.UTF-8 "$1" -ec '. "$1"; mp3_guard_fp "$2" fixture-mdb' sh "$a/helpers" "$db"; }
+    stats=$(stat -c '%i:%s:%Y:%n' "$db"/*.db | LC_ALL=C sort | sha256sum)
+    stamp=$(stat -c '%i:%s:%Y' "$db/.enginex-mp3-grid-stamp")
+    expected="$db|fixture-mdb|$stamp|${stats%% *}"
+    for shell in dash bash; do
+        cp "$db/other7.db" "$a/other7-original"
+        : > "$S3_FORKS"
+        actual=$(fp "$shell") || fail "$shell: all nine reserve bytes are zero"
+        [[ $actual == "$expected" ]] || fail "$shell: MP3 fingerprint changed"
+        want=0
+        [[ $shell != dash ]] || want=1
+        n=$(grep -cx hexdump "$S3_FORKS" || :)
+        [[ $n == "$want" ]] || fail "$shell: expected $want hexdump calls, saw $n"
+        if grep -Eq '^(dd|od)$' "$S3_FORKS"; then fail "$shell: per-file reserve check was not batched"; fi
+        for value in 16 10 255 short; do
+            python3 - "$db/other7.db" "$a/other7-original" "$value" <<'PY'
+import pathlib, sys
+out, original = map(pathlib.Path, sys.argv[1:3])
+b = bytearray(original.read_bytes())
+if sys.argv[3] == 'short':
+    b = b[:20]
+else:
+    b[20] = int(sys.argv[3])
+out.write_bytes(b)
+PY
+            if fp "$shell" >/dev/null; then fail "$shell: accepted a bad header ($value)"; fi
+        done
+        cp "$a/other7-original" "$db/other7.db"
+        # Restoring the fixture can change stat's mtime; compare the new, exact fingerprint next time.
+        stats=$(stat -c '%i:%s:%Y:%n' "$db"/*.db | LC_ALL=C sort | sha256sum)
+        expected="$db|fixture-mdb|$stamp|${stats%% *}"
+    done
+) || fail 'S3 reserve-byte regression'
+ok 'S3 checks nine reserve bytes with one hexdump on dash or only builtins on bash, rejecting non-zero and short headers'
+
 export ENGINEX_UI_DIR=$TMP/ui-guard ENGINEX_STREAMING_ACCOUNTS=$TMP/StreamingAccounts.json
 export ENGINEX_ENGINE_DATA_DIR=$TMP/engine-data ENGINEX_GUARD_PRE_MARK=$TMP/guard-pre-mark
 # #56: every start leaves Engine a TIDAL account entry (valid JSON, other accounts
@@ -1763,7 +1869,8 @@ bdb = importlib.util.module_from_spec(bspec); bspec.loader.exec_module(bdb)
 ba = bdb.BOOT_ACTIVATE.replace("@MIGRATE_IF_DEFAULT@", bdb.MIGRATE_IF_DEFAULT).replace("@TIMESYNCD_DROPIN@", want)
 assert "/run/systemd/timesyncd.conf.d/10-enginex-ntp.conf" in ba
 assert want in ba
-assert "systemctl restart --no-block systemd-timesyncd.service" in ba
+assert 'noblock="$noblock systemd-timesyncd.service"' in ba
+assert 'systemctl restart --no-block $noblock' in ba
 assert "/run/systemd/timesyncd.conf.d/10-enginex-ntp.conf" in bdb.UNINSTALL
 PY
 SEED_CONF=$ROOT/rootfs-overlay/usr/lib/systemd/system/systemd-timesyncd.service.d/10-enginex-seed.conf
@@ -2926,6 +3033,68 @@ ok 'enginex-suite-exec keys a symlinked archive on its target, falls back silent
     has 'unblock bluetooth' "$pm/rfkill.log"
 )
 ok 'Performance modes (Minimal/Ultra governors, Gen-1 Turbo <80 C cap + crash fallback, Ultra Bluetooth/SoundSwitch/TIDAL gating) verified'
+
+# The second-generation models run at the official full clock on mains, in every mode; the first generation keeps the clock that
+# follows the load. Fails before: the six 32-bit ones (SC LIVE 4 and 2, PRIME 4+, PRIME GO+, Mixstream Pro+ and Pro Go) came down to
+# 1.2 GHz in Standard and Club since 5.3.0.5-r2; the kernel of the two 64-bit ones has no such governor and stayed where it was.
+(
+    fc=$TMP/full-clock
+    cpu=$fc/sys/devices/system/cpu/cpu3/cpufreq
+    od=$fc/sys/devices/system/cpu/cpufreq/ondemand
+    unit() { # <board> <mode> <millidegrees> [battery status]: a fresh unit as its kernel starts it, then the script once
+        rm -rf "$fc"; mkdir -p "$fc/ui" "$od" "$fc/sys/class/thermal/thermal_zone0" "$fc/sys/class/power_supply/ac" "$fc/proc"
+        local c
+        for c in 0 1 2 3; do
+            mkdir -p "$fc/sys/devices/system/cpu/cpu$c/cpufreq"
+            printf 'performance\n' > "$fc/sys/devices/system/cpu/cpu$c/cpufreq/scaling_governor"
+            printf '126000\n' > "$fc/sys/devices/system/cpu/cpu$c/cpufreq/scaling_min_freq"
+            printf '1608000\n' | tee "$fc/sys/devices/system/cpu/cpu$c/cpufreq/scaling_max_freq" > "$fc/sys/devices/system/cpu/cpu$c/cpufreq/cpuinfo_max_freq"
+        done
+        printf '95\n' > "$od/up_threshold"
+        printf 'inmusic,%s\0inmusic,az05\0rockchip,rk3288\0' "$1" > "$fc/compat"
+        printf 'performance_mode=%s\n' "$2" > "$fc/ui/settings.conf"
+        printf 'Mains\n' > "$fc/sys/class/power_supply/ac/type"
+        printf '%s\n' "$([ -n "${4:-}" ] && echo 0 || echo 1)" > "$fc/sys/class/power_supply/ac/online"
+        if [ -n "${4:-}" ]; then
+            mkdir -p "$fc/sys/class/power_supply/bat"
+            printf 'Battery\n' > "$fc/sys/class/power_supply/bat/type"
+            printf '%s\n' "$4" > "$fc/sys/class/power_supply/bat/status"
+        fi
+        at "$3"
+    }
+    at() { # <millidegrees>
+        printf '%s\n' "$1" > "$fc/sys/class/thermal/thermal_zone0/temp"
+        ENGINEX_UI_DIR=$fc/ui ENGINEX_SYS_ROOT=$fc/sys ENGINEX_PROC_ROOT=$fc/proc ENGINEX_DT_COMPAT_FILE=$fc/compat \
+            ENGINEX_POWER_STATE_FILE=$fc/state sh "$PERF" --if-changed > /dev/null 2>&1
+    }
+    says() { printf '%s %s %s' "$(cat "$cpu/scaling_governor")" "$(cat "$cpu/scaling_min_freq")" "$(cat "$od/up_threshold")"; }
+    for board in jp21 jp20 jc11s jp11s nh08s nh10 jp24 rmz2; do
+        for mode in standard club minimal ultra; do
+            unit "$board" "$mode" 65000
+            [[ $(says) == 'performance 126000 95' ]] || fail "$board in $mode must keep the official clock: $(says)"
+        done
+        unit "$board" standard 81000
+        [[ $(says) == 'ondemand 1200000 50' ]] || fail "$board above 80 C must follow the load: $(says)"
+        at 74000
+        [[ $(cat "$cpu/scaling_governor") == performance ]] || fail "$board must be back at the official clock when it is cool: $(says)"
+    done
+    for board in jp11s nh10; do # the two with a battery
+        unit "$board" standard 60000 Discharging
+        [[ $(says) == 'ondemand 816000 80' ]] || fail "$board on its battery must save it: $(says)"
+        printf 'Charging\n' > "$fc/sys/class/power_supply/bat/status"; printf '1\n' > "$fc/sys/class/power_supply/ac/online"
+        at 60000
+        [[ $(cat "$cpu/scaling_governor") == performance ]] || fail "$board back on mains must have the official clock: $(says)"
+    done
+    for board in jp07 jp08 jp11 jp13 jp14 jc11 jc16 nh08; do
+        for mode in standard club; do
+            unit "$board" "$mode" 65000
+            [[ $(says) == 'ondemand 1200000 50' ]] || fail "$board in $mode keeps the clock that follows the load: $(says)"
+        done
+        unit "$board" ultra 65000
+        [[ $(cat "$cpu/scaling_governor") == performance ]] || fail "$board in ultra: $(says)"
+    done
+)
+ok 'the second-generation models run at the official full clock on mains in every mode; the first generation, a battery and heat are as before'
 
 python3 -m unittest discover -s "$ROOT/sim/qengine" -p test_smoke.py >/dev/null
 [[ ! -s $HOST_COMMAND_LOG ]] || fail "unexpected host command: $(cat "$HOST_COMMAND_LOG")"

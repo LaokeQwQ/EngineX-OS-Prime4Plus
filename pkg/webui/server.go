@@ -22,7 +22,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -31,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/bridge"
 	"github.com/Cd1s/EngineX-OS/pkg/history"
 	"github.com/Cd1s/EngineX-OS/pkg/pinyin"
@@ -179,7 +179,7 @@ type Server struct {
 	rbLinkPeers          map[string]rbLinkPeerEntry // normalized Engine Link peer UUID -> IP/host:port
 	rbLinkPeerNeg        map[string]time.Time       // peer UUID -> negative-cache expiry (verified unsupported owner)
 	rbLinkPeerClient     *http.Client
-	rbLinkAnswerBudget   time.Duration                  // test override; 0 uses rbLinkAnswerBudgetDefault (750 ms)
+	rbLinkAnswerBudget   time.Duration                  // test override; 0 uses rbLinkAnswerBudgetDefault, or rbLinkRowBudgetDefault for a row
 	rbLinkPeerCandidates func(context.Context) []string // test override for 2-deck TCP peer discovery
 	rbLinkARPCandidates  func(context.Context) []string // test override for 2-deck ARP peer discovery
 	rbLinkProcReadFile   func(string) ([]byte, error)   // test override for /proc file reads
@@ -192,12 +192,14 @@ type Server struct {
 	rbLinkFileSem        chan struct{}                  // as rbLinkLANSem, for RekordboxPeerFileRoute
 	rbLinkPeerHTTPCount  atomic.Int64                   // outbound LAN HTTP probes/fetches made by Link relay
 	rbLinkFilledCount    atomic.Int64                   // new remote filled.jsonl entries recorded on stick owner
+	rbList               rbListState                    // the list pictures of linked decks' rekordbox sticks
 
 	mu              sync.Mutex
 	sessions        map[string]*Session
 	pending         map[string]pending
 	mux             *http.ServeMux
 	tidal           *tidalGateway
+	along           *alongSongs // songs that a deck plays while they come in (play_along.go)
 	uiMu            sync.Mutex
 	copyMu          sync.Mutex
 	copyIncoming    *copyPeerRequest
@@ -208,6 +210,7 @@ type Server struct {
 	stemsMu         sync.Mutex // streaming-stems.json
 	stemsRoot       string     // under stemsMu: the NAS root whose NAS Stems entries are served (#335)
 	stemsImportMu   sync.Mutex // one streamed row at a time is named, recorded and swept
+	stemsEar        stemsEar   // #470: comparisons of a copy with Stems and its stream, one at a time
 	stemsMgr        stemsManagerState
 	mediaPrompt     mediaPromptBroker
 	dvs             dvsSupervisor
@@ -388,10 +391,11 @@ type Server struct {
 	libraryAnalysis      *libraryAnalysisManager
 	liveStems            *liveStemsService
 	trackGainQMu         sync.Mutex
-	trackGainQ           *trackGainQueue    // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
-	loudDrive            loudnessDriveState // Track Gain readings on the library drive (track_gain_drive.go, #504)
-	lostCovers           lostCoverState     // covers the official software lost (lost_covers.go, #584)
-	instantStemsOn       atomic.Bool        // the saved Instant Stems switch, for the settings view (no lock)
+	trackGainQ           *trackGainQueue      // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
+	loudDrive            loudnessDriveState   // Track Gain readings on the library drive (track_gain_drive.go, #504)
+	refind               trackGainRefindState // readings of a library that was written anew (track_gain_refind.go)
+	lostCovers           lostCoverState       // covers the official software lost (lost_covers.go, #584)
+	instantStemsOn       atomic.Bool          // the saved Instant Stems switch, for the settings view (no lock)
 }
 
 func New(cfg Config, jobs *Jobs) *Server {
@@ -515,11 +519,11 @@ func New(cfg Config, jobs *Jobs) *Server {
 		}
 		s.uiMu.Lock()
 		defer s.uiMu.Unlock()
-		return s.loadUI().FanMode
+		return s.loadRuntimeTuning().FanMode
 	})
 	s.fan.getSchedTier = func() string {
 		s.uiMu.Lock()
-		v := s.loadUI()
+		v := s.loadRuntimeTuning()
 		s.uiMu.Unlock()
 		tier, _, _ := s.sched.snapshot(v.PerfProfile, v.AutoSched, s.inSafeMode())
 		return tier
@@ -709,6 +713,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("POST /v1/enginex/traktor", s.handleTraktorSettings)
 	s.mux.HandleFunc("POST /api/traktor/import", s.handleTraktorImport)
 	s.mux.HandleFunc("POST /v1/enginex/traktor/import", s.handleTraktorImport)
+	s.mux.HandleFunc("GET /api/traktor/folders", s.handleTraktorFolders)
 	s.mux.HandleFunc("POST /v1/enginex/media/prompt", s.handleMediaPrompt)
 	s.mux.HandleFunc("GET /v1/enginex/media/prompt/wait", s.handleMediaPromptWait)
 	s.mux.HandleFunc("POST /v1/enginex/media/prompt/reply", s.handleMediaPromptReply)
@@ -722,6 +727,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET "+RekordboxPeerFileRoute, s.handlePeerRekordboxFile)
 	s.mux.HandleFunc("POST "+RekordboxPeerFileRoute, s.handlePeerRekordboxFile)
 	s.mux.HandleFunc("POST "+RekordboxPeerFilledRoute, s.handlePeerRekordboxFilled)
+	s.mux.HandleFunc("POST "+RekordboxPeerListWavesRoute, s.handlePeerRekordboxListWaves)
 	s.soundCloudAuth = &providers.SoundCloudAuth{TokenURL: cfg.SoundCloudTokenURL, Path: filepath.Join(cfg.StateDir, "soundcloud-token.json"), HTTP: cfg.HTTP}
 	if cfg.BPM != nil {
 		cfg.BPM.SoundCloudAuth = s.soundCloudAuth
@@ -759,11 +765,14 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.stemsMu.Lock()
 	s.scrubStems() // a released file's credentials go before any request
 	s.stemsMu.Unlock()
+	s.along = &alongSongs{s: s}
+	s.along.sweep()
 	s.tidal = newTidalGateway(s)
 	// ServeHTTP dispatches /v1/ to the loopback gateway, not the console mux.
 	s.tidal.mux.HandleFunc("GET /v1/enginex/thermal", s.handleThermalGet)
 	s.tidal.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
 	s.tidal.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
+	s.tidal.mux.HandleFunc("POST /v1/enginex/stem-roll", stemRollControls.post)
 	s.RegisterIMERoutes()
 	s.RegisterThemeRoutes()
 	s.RegisterNetworkRoutes()
@@ -1065,6 +1074,7 @@ func (s *Server) Close() {
 		close(s.closed)
 		s.shadow.stopCopyWorkers()
 	})
+	s.stemsEar.close() // #470
 	s.perfTuneWG.Wait()
 	if s.sched != nil {
 		s.sched.Close()
@@ -1102,6 +1112,7 @@ func (s *Server) Close() {
 	}
 	s.spotifyMDNSMu.Unlock()
 	s.askClose() // Line In's and Share Decks' listener (#329)
+	s.along.close()
 	s.stopDVSProcess()
 	s.closeDeckShareBeacon()
 	s.closeStageLinQ()
@@ -1283,7 +1294,7 @@ func overHTTPS(r *http.Request) bool {
 }
 
 // legacyAccessCode matches codes from older releases: providers.RandomID (43 base64url) or 32 hex.
-var legacyAccessCode = regexp.MustCompile(`^([A-Za-z0-9_-]{43}|[0-9a-f]{32})$`)
+var legacyAccessCode = lazyre.New(`^([A-Za-z0-9_-]{43}|[0-9a-f]{32})$`)
 
 // accessCodeAlphabet leaves out 0/O and 1/I, which read alike on the deck screen.
 const accessCodeAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
@@ -1621,7 +1632,7 @@ button{width:100%;min-height:54px;margin:12px 0 0;border:0;border-radius:16px 16
 
 // consoleFont is the @font-face line of the console page, so that the sign-in page shows the same letters without a
 // second copy of them.
-var consoleFont = func() string {
+var consoleFont = sync.OnceValue(func() string {
 	b, _ := assets.ReadFile("index.html")
 	_, rest, found := strings.Cut(string(b), "@font-face{")
 	line, _, _ := strings.Cut(rest, "\n")
@@ -1629,7 +1640,7 @@ var consoleFont = func() string {
 		return ""
 	}
 	return "@font-face{" + line
-}()
+})
 
 func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -1682,7 +1693,7 @@ func (s *Server) minuteSince(last *time.Time) bool {
 
 // signInPage is the sign-in page; with a PIN it asks for that first.
 func (s *Server) signInPage() string {
-	page := strings.Replace(consoleLoginPage, "/*fontFace*/", consoleFont, 1)
+	page := strings.Replace(consoleLoginPage, "/*fontFace*/", consoleFont(), 1)
 	if set, rests := s.pin.state(s.cfg.StateDir); rests {
 		page = strings.Replace(page, `data-light="night"`, `data-light="night" data-pin="rests"`, 1)
 	} else if set {

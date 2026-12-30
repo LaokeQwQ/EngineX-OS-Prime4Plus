@@ -22,6 +22,22 @@ type volumeHold struct {
 }
 
 type volumeHoldKey struct{}
+type mountCheckKey struct{}
+
+// WithMountCheck carries a caller's insertion check across a scan and any
+// wait for the volume lock. The lock alone identifies a filesystem, which
+// might have been unmounted and mounted again in the meantime.
+func WithMountCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, mountCheckKey{}, check)
+}
+
+// CheckMount is also used by writers that take LockVolume directly.
+func CheckMount(ctx context.Context) error {
+	if check, ok := ctx.Value(mountCheckKey{}).(func() error); ok {
+		return check()
+	}
+	return nil
+}
 
 func heldIn(ctx context.Context, id string) bool {
 	h, _ := ctx.Value(volumeHoldKey{}).(*volumeHold)
@@ -45,10 +61,17 @@ func HoldVolume(ctx context.Context, mount string, wait time.Duration) (held con
 		return ctx, nil, err
 	}
 	if heldIn(ctx, id) {
+		if err := CheckMount(ctx); err != nil {
+			return ctx, nil, err
+		}
 		return ctx, func() {}, nil
 	}
 	unlock, err := lockVolumeID(mount, id, wait)
 	if err != nil {
+		return ctx, nil, err
+	}
+	if err := CheckMount(ctx); err != nil {
+		unlock()
 		return ctx, nil, err
 	}
 	h := &volumeHold{id: id}

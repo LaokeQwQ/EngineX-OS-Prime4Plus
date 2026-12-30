@@ -89,6 +89,7 @@ struct dvs_rt_ring {
     uint32_t sounds;       /* only the first so many channels carry sound; 0 = all */
     uint32_t mics;         /* this pair, counted from 1, is two microphone inputs: a record there is quiet, and may come without a preamp. 0 = none */
     uint32_t curve;        /* bit i = deck i+1's record comes without one (dvs_curve.h). Published off-RT. */
+    uint32_t dull;         /* four bits for each deck: how much treble the coil of its cartridge loses there, 0 to 15 (dvs_curve_dull). Off-RT. */
     uint32_t pair[4];      /* deck i+1 reads this physical pair, counted from 1; 0 = pair i+1. Published off-RT. */
     int32_t carrier[4];    /* deck i+1's record: carrier Hz, negative when it turns backwards; 0 = not known. Off-RT. */
     int32_t rest[4];       /* the same without a look at the clock: carrier is 0 as well when the record has not turned for two seconds. Off-RT. */
@@ -417,11 +418,12 @@ static inline int dvs_rt_capture_tap_and_mute(struct dvs_rt_ring *ring,
         if (rate) __atomic_store_n(&ring->sample_rate, rate, __ATOMIC_RELAXED);
         uint32_t turn[4];
         const unsigned mics = __atomic_load_n(&ring->mics, __ATOMIC_RELAXED);
-        const uint32_t curve = __atomic_load_n(&ring->curve, __ATOMIC_ACQUIRE);
+        const uint32_t curve = __atomic_load_n(&ring->curve, __ATOMIC_ACQUIRE), dull = __atomic_load_n(&ring->dull, __ATOMIC_RELAXED);
         for (unsigned d = 0u; d < 4u; d++) {
             /* Not put on in this block, for the deck is off, on another input, or its record has a preamp: the next time it begins anew, without the sound of now. */
             if (!(curve & active & (UINT32_C(1) << d)) || !mics || ch_l[d] != (mics - 1u) * 2u) ring->curves[d].rate = 0u;
             else if (rate && ring->curves[d].rate != rate) dvs_curve_set(&ring->curves[d], rate);
+            if (ring->curves[d].rate && ring->curves[d].dull != (dull >> 4u * d & 15u)) dvs_curve_dull(&ring->curves[d], dull >> 4u * d & 15u);
             turn[d] = __atomic_load_n(&ring->queue[d].w, __ATOMIC_RELAXED);
             int carrier = (int)__atomic_load_n(&ring->carrier[d], __ATOMIC_RELAXED);
             /* 0: the record rests, or is not known yet. The tracker runs on, so its start is whole when the deck comes back. */
@@ -712,7 +714,8 @@ struct dvs_ipc_reply {
     int32_t  carrier[4];      /* Hz at 33 1/3 rpm, negative when the record turns the other way; 0 = not recognised */
     uint8_t  pair[4];         /* the pair this was heard on (dvs_ipc_hdr.pair): an answer about another pair is stale */
     uint8_t  curve;           /* bit i: deck i+1's record comes without a preamp (dvs_curve.h) */
-    uint8_t  pad[3];
+    uint8_t  pad;
+    uint16_t dull;            /* four bits for each deck: and the coil of its cartridge loses so much treble there (dvs_curve_dull) */
 };
 
 #endif /* ENGINEX_DVS_RT_H */

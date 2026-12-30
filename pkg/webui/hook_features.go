@@ -37,6 +37,7 @@ var hookFeatures = []hookFeature{
 	{Name: "gateway", Group: "streaming", Needs: []string{"sso"}, About: "Engine's TIDAL addresses point at stream-sync (NetEase/Spotify/Deezer/SoundCloud/Beatport/Apple Music shown as TIDAL)"},
 	{Name: "deemixd", Group: "streaming", Reboot: true, Service: true, About: "EngineX service: Deezer download queue for the console's Deezer jobs and Deezer tracks loaded through the gateway"},
 	{Name: "apple-music", Group: "streaming", About: "unlocks Engine's built-in Apple Music source"},
+	{Name: "play-along", Group: "streaming", Needs: []string{"gateway"}, About: "a song of the DJ's own server, NetEase or SoundCloud goes on the deck while it still comes in, instead of after its last byte (MP3, FLAC, WAV, AIFF that say how long they are); off = always the whole song first"},
 	{Name: "stems", Group: "engine", About: "Stems unlocked, Stems list, EngineX stems-processor (local/LAN/relay)"},
 	{Name: "stems-encode", Group: "engine", About: "#197: a LAN renderer that also encodes the stems hands Engine its packets, so the deck does not encode them (Engine still writes the file)"},
 	{Name: "bluetooth", Group: "engine", About: "config: hasBluetooth / send Bluetooth to assignment"},
@@ -49,6 +50,7 @@ var hookFeatures = []hookFeature{
 	{Name: "four-deck", Group: "engine", About: "#49: 4-deck layout on players, MASTER rule for shadow decks (Gen-1 5.3.0)"},
 	{Name: "instant-double", Group: "engine", About: "#336 S17: treat missing or zero remote TrackLength as unknown on multi-unit Instant Double so local/Link tracks do not false-trigger Streaming quality mismatch"},
 	{Name: "limiter-menu", Group: "engine", About: "shows the hidden stock Master Limiter menu"},
+	{Name: "silent-cue", Group: "engine", About: "Silent Cue as the second use of the Censor button (Profile > Playback > Censor Button Behavior) on every model with that button: the deck is mute until a hot cue. Engine builds that part of a deck for SYSTEM ONE only"},
 	{Name: "on-air", Group: "engine", About: "#585: On Air Mode (PRIME 4, 4+, 4 G2, SC5000/M, SC6000/M): the platter takes the deck's colour at a fifth of the channel fader's way, not at two fifths; a closed fader and a crossfader on the other side stay grey"},
 	{Name: "lc6000-usb-hub", Group: "engine", About: "#436, #356: enables Denon LC6000 Deck 3/4 on PRIME 4 G2 (JP24) and allows up to two LC6000 controllers through any USB port or powered hub on SC LIVE 4 / PRIME 4 / PRIME 4+ / PRIME 4 G2 (JP21, JP21X, JP22, JC11, JC11S, JP24)"},
 	{Name: "filesystems", Group: "drives", About: "unknown file systems and HFS+ allowed, config disableHfsPlus=0"},
@@ -56,6 +58,7 @@ var hookFeatures = []hookFeature{
 	{Name: "mount-hook", Group: "drives", Reboot: true, Gen2: true, About: "edisksd preload: converts rekordbox exports and repairs Engine libraries on sticks"},
 	{Name: "internal-heal", Group: "drives", About: "engine-guardian before each Engine start: the internal library's m.db without reserved page bytes (Engine 5.3.0 cannot attach other libraries otherwise)"},
 	{Name: "drive-protect", Group: "drives", About: "Engine's own copy of a loaded local track: keeps a /data headroom (min(256 MiB, a quarter of /data)) and skips its per-2-MiB fdatasync; after Eject anyway a deck that plays from a complete copy of its track (up to 150 MiB) keeps playing; Link tracks untouched; off = factory firmware behavior"},
+	{Name: "field-guard", Group: "drives", About: "a song whose beat grid or overview waveform in the library names more than the field holds (written by other software, or a bad card) is not handed to Engine as it is: the grid it still holds is used, else the song is analysed anew; the official software writes past its memory or stops"},
 	{Name: "dsp-guards", Group: "audio", About: "21 DSP guards and the master chain: Fader Echo, Pioneer FX, Auto-Gain, Soft Clipper, Live Stream tap"},
 	{Name: "phono-out", Group: "audio", Needs: []string{"dsp-guards"}, About: "Selectable Line output levels (0.316/1.228 V) and inverse-RIAA PHONO output for Gen-1 standalone players (SC5000/SC6000)"},
 	{Name: "reverb-tail", Group: "audio", About: "#207/#369: stock Reverb (Classic) decays up to ~28 s above 82 % while ON, plus optional adjustable FX-OFF tail (5-8 s / 8-12 s / Follow Knob), all-in-ones only"},
@@ -69,15 +72,19 @@ var hookFeatures = []hookFeature{
 	{Name: "mod-sound", Group: "audio", Needs: []string{"dsp-guards"}, About: "#534: a Mod that asks for it and that the DJ has allowed (Mods page) plays sound into the headphones, and nowhere else; follows the headphone knob; not on standalone players, which have no headphones"},
 	{Name: "flush-zero", Group: "audio", About: "#506: numbers too small to hear (below 1e-38) count as zero in every calculation, so silence costs no more than music; Engine tests for it at its start and, as the official software, only writes that it is missing"},
 	{Name: "lean-mix", Group: "audio", About: "#506: the same sound to the last bit with less work, 32-bit models: Engine's conversions for the place in the song, 2,800 a block and deck, by the processor in place of a library; the mixer's sends added four values at a time and cleared only where they were written; the effects' parameters asked for changes with one look instead of a library call and four memory barriers"},
+	{Name: "hold-echo-off", Group: "audio", About: "Hold Echo returns to dry when switched off instead of continuing until another Beat FX is chosen"},
+	{Name: "filter-endstop", Group: "audio", About: "Engine's own filter knob restores output gain at center so jumping out after standing at an end-stop does not click"},
 	{Name: "alsa-timestamp", Group: "audio", About: "ALSA time stamps GETTIMEOFDAY -> MONOTONIC_RAW"},
 	{Name: "thread-tuning", Group: "audio", About: "Engine background threads and OfflineAnalyzer at lower priority, off CPU 1/2"},
 	{Name: "sqlite-tuning", Group: "data", About: "busy_timeout, synchronous=NORMAL, temp_store=MEMORY, cache_size for every Engine database; the job that saves a tempo waits while the song itself is being saved"},
+	{Name: "unicode-search", Group: "data", About: "Library search matches case variants in accented Latin, Greek, Cyrillic, Armenian and full-width Latin. Off: stock search"},
 	{Name: "pinyin-search", Group: "data", About: "SQLite LIKE Chinese Pinyin search (initials, full pinyin, mixed, polyphone, fuzzy) so Engine's native keyboard finds Chinese tracks"},
 	{Name: "telemetry-block", Group: "data", About: "PostHog/events databases in RAM, crash reports to /tmp, no Crashpad"},
 	{Name: "vendor-update-block", Group: "data", About: "autoupdate.airmusictech.com is not resolved (no inMusic firmware offers)"},
 	{Name: "stagelinq-wlan", Group: "data", About: "SC LIVE 2 / SC LIVE 4: StageLinQ beacons and connections over WLAN (Engine allows only wired interfaces; the deck has no wired port)"},
 	{Name: "stagelinq-timeout", Group: "data", About: "SC LIVE 2 / SC LIVE 4: a StageLinQ app is dropped after the chosen StageLinQ Timeout (10, 15, 20 or 30 s) instead of 5 s, so short WLAN stalls on the deck no longer disconnect it; 5 s, the default, leaves Engine stock"},
-	{Name: "link-tcp", Group: "data", About: "#360: bound Engine Link TCP sockets with SO_KEEPALIVE (15s/5s x 4) and TCP_USER_TIMEOUT (30s) so dropped peers fail fast, and start the Link clock stream in a safe order so Engine does not crash when the other unit's network drops"},
+	{Name: "link-tcp", Group: "data", About: "#360: Engine notices within 35 s that a unit it only listens to is gone (SO_KEEPALIVE 15s/5s x 4; no TCP_USER_TIMEOUT, which cut single connections at short hiccups, #606), and starts the Link clock stream in a safe order, so that Engine does not crash when the other unit's network drops"},
+	{Name: "link-ready", Group: "data", About: "#583: SC5000 / SC6000 announce themselves to the network only when their software can answer (about twenty seconds later than the official one), so that an X1800 / X1850 that is already on gets the tempo after a player was restarted; off = as stock, where the mixer's effects lose the tempo until the mixer is restarted too"},
 	{Name: "ui-packs", Group: "ui", About: "EngineX interface (QML packs): all EngineX menus, About, Remote Load; off = stock interface"},
 	{Name: "shadow-paused-follow", Group: "ui", About: "a shadow deck stays paused and its waveform line follows the source deck; off = the shadow deck plays muted as before"},
 	{Name: "rb-bridge", Group: "services", Reboot: true, Service: true, About: "EngineX service: Pro DJ Link (players' announcements and status for CDJ shadow decks, library sharing); CDJ export is the console's, rekordbox Zero-Scan mount-hook's"},
@@ -182,6 +189,7 @@ type hookRunState struct {
 	// live: features the hook patched on demand and did patch in this Engine (live=track-gain). Track Gain on Load is not
 	// patched while its setting is Off when Engine starts.
 	live []string
+	pid  int
 	ok   bool
 }
 
@@ -191,12 +199,11 @@ func readHookRunState() hookRunState {
 		return hookRunState{}
 	}
 	var st hookRunState
-	pid := 0
 	for _, line := range strings.Split(string(b), "\n") {
 		key, val, _ := strings.Cut(line, "=")
 		switch key {
 		case "pid":
-			pid, _ = strconv.Atoi(val)
+			st.pid, _ = strconv.Atoi(val)
 		case "build":
 			st.build = parseHookFeatureNames(val)
 		case "off":
@@ -209,7 +216,7 @@ func readHookRunState() hookRunState {
 	}
 	st.build = hookFeaturesOffWithNeeds(st.build)
 	st.off = hookFeaturesOffWithNeeds(st.off)
-	st.ok = pid > 0 && engineAlive(pid)
+	st.ok = st.pid > 0 && engineAlive(st.pid)
 	return st
 }
 

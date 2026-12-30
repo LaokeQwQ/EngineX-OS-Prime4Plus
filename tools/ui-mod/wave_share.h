@@ -161,17 +161,26 @@ static int sc_ws_end(const char *path, const char *job, const struct sc_ws_wave 
 }
 
 // A shadow deck's copy has the same music as the song on the other player: its blocks are the picture here too, and Engine need not read the copy
-// for them. The file comes with the copy (SC_RBW_COPY, pkg/webui/shadow_wave.go). The entries, or NULL: made in another style, of another length,
-// with several blocks to an entry, or not one of these files.
-static const unsigned char *sc_ws_entries(const unsigned char *file, size_t size, int frames, int count, int *rest) {
+// for them. The file comes with the copy (SC_RBW_COPY, pkg/webui/shadow_wave.go). The entries, *step blocks to each, or NULL: made in another
+// style, of another length, with more than two blocks to an entry (a song of an hour; of a quarter of one in the RGB style), or not one of these files.
+static const unsigned char *sc_ws_entries(const unsigned char *file, size_t size, int frames, int count, int *step, int *rest) {
     int32_t head[6];
     if (size < 60 || memcmp(file, "EXWAVE1", 8)) return NULL;
     memcpy(head, file + 8, sizeof head);
-    if (head[0] != frames || head[1] != count || head[2] != 1 || head[3] != count || count < 1 || head[4] < 0 || head[4] > PATH_MAX ||
-        head[5] < 0 || head[5] > count || size != 60 + (size_t)head[4] + 6 * (size_t)count)
+    if (head[0] != frames || head[1] != count || head[2] < 1 || head[2] > 2 || count < 1 || head[3] != (count - 1) / head[2] + 1 ||
+        head[4] < 0 || head[4] > PATH_MAX || head[5] < 0 || head[5] > count || size != 60 + (size_t)head[4] + 6 * (size_t)head[3])
         return NULL;
+    *step = head[2];
     *rest = head[5];
     return file + 60 + head[4];
+}
+
+// How loud each band's highest block is, as the source's Engine had it for these blocks: the file's three floats. 0: not usable.
+static int sc_ws_peaks(const unsigned char *file, float peaks[3]) {
+    memcpy(peaks, file + 48, 3 * sizeof *peaks);
+    for (int c = 0; c < 3; c++)
+        if (!(peaks[c] >= 0.f && peaks[c] <= 1.5f)) return 0;
+    return peaks[0] + peaks[1] + peaks[2] > 0.f;
 }
 
 static void sc_ws_block(const unsigned char e[6], uint16_t block[6]) {

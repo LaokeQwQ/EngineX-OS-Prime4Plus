@@ -829,7 +829,7 @@ static void test_config_lines(void) {
     for (unsigned i = 9; i <= 23; i++) assert(code[i] == nop);
     assert(code[24] == nop && code[25] == nop);    // no Bluetooth output site on this build
     for (unsigned i = 26; i <= 29; i++) assert(code[i] == nop); // Touch FX remains stock when sweep-fx is off
-    assert(code[30] == 0xe59f2004 && code[32] == 0xe59ff004); // displaced loads and return remain
+    assert(code[32] == 0xe59f2004 && code[34] == 0xe59ff004); // displaced loads and return remain
     write_file(board, "JC11S");
     // Feature trampoline unlocks Stems and OutputEQ independently via hook-disable.conf.
     use_conf(NULL);
@@ -848,6 +848,23 @@ static void test_config_lines(void) {
     prepare_stems_feature(0x10000u, page);
     assert(stems_feature_jump[0] == 0u && stems_feature_jump[1] == 0u);
     use_conf(NULL);
+    // Silent Cue: Engine's own mark on the models with a Censor button, each with its own program, and nowhere else
+    static const struct { const char *code, *profile; int on; } cue[] = {
+        {"JC11", "5.4.0", 1}, {"JC16", "5.4.0", 1}, {"JP07", "5.4.0", 1}, {"JP08", "5.4.0", 1}, {"JP13", "5.4.0", 1}, {"JP14", "5.4.0", 1},
+        {"JC11S", "5.4.0-sclive4", 1}, {"JP20", "5.4.0-sclive4", 1}, {"JP21", "5.4.0-sclive4", 1},
+        {"JP11", "5.4.0", 0}, {"NH08", "5.4.0", 0}, {"JP11S", "5.4.0-sclive4", 0}, {"NH08S", "5.4.0-sclive4", 0}, {"NH10", "5.4.0-sclive4", 0}, // no such button
+        {"JP21", "5.4.0", 0}, {"JP07", "5.4.0-sclive4", 0}, {"JP07X", "5.4.0", 0}, {"jp07", "5.4.0", 0}, {"", "5.4.0", 0}};
+    for (size_t i = 0; i < sizeof cue / sizeof *cue; i++) {
+        for (unsigned b = 0; b < sizeof engine_builds / sizeof *engine_builds; b++)
+            if (!strcmp(engine_builds[b].name, cue[i].profile)) build = &engine_builds[b];
+        write_file(board, cue[i].code);
+        code = config_code(page);
+        assert(code[30] == (cue[i].on ? 0xe3a02001u : nop) && code[31] == (cue[i].on ? 0xe5c022b2u : nop)); // mov r2,#1; strb r2,[r0,#0x2b2]
+        use_conf("silent-cue");
+        code = config_code(page);
+        assert(code[30] == nop && code[31] == nop);
+        use_conf(NULL);
+    }
     build = saved;
     write_file(board, "JP21");
     puts("getConfig & Feature trampoline (Stems + OutputEQ) keep Engine's values for switched-off features: PASS");
@@ -1078,6 +1095,63 @@ static int fake_like_exec(void *db, const char *sql, int (*cb)(void *, int, char
     return 0;
 }
 
+/* The Unicode library search registers a new like(3) after the connection
+ * opens. Exercise that actual callback with only SQLite's value/result API
+ * mocked. No second SQLite dependency is needed for this armhf fixture. */
+static const unsigned char *like3_text(sqlite3_value *v) { return (const unsigned char *)v; }
+static int like3_bytes(sqlite3_value *v) { return v ? (int)strlen((const char *)v) : 0; }
+static sqlite3 *like3_db(sqlite3_context *ctx) { return (sqlite3 *)ctx; }
+static int like3_limit(sqlite3 *db, int id, int val) {
+    assert(db && id == 8 && val == -1);
+    return 32;
+}
+static void like3_int(sqlite3_context *ctx, int value) {
+    int *result = (int *)ctx;
+    assert(*result == -1);
+    *result = value;
+}
+static void like3_error(sqlite3_context *ctx, const char *msg, int len) {
+    assert(msg && *msg && len == -1);
+    like3_int(ctx, -2);
+}
+static int library_like3(const char *pattern, const char *text, const char *escape) {
+    sqlite3_value *args[] = {(sqlite3_value *)pattern, (sqlite3_value *)text, (sqlite3_value *)escape};
+    int result = -1; /* no result set: SQLite NULL */
+    sc_like3_func((sqlite3_context *)&result, 3, args);
+    return result;
+}
+static void test_unicode_and_pinyin(void) {
+    const struct sc_sqlite_like_api saved = unicode_like_api;
+    unicode_like_api = (struct sc_sqlite_like_api){
+        .result_error = like3_error, .result_int = like3_int, .value_bytes = like3_bytes,
+        .value_text = like3_text, .context_db_handle = like3_db, .limit = like3_limit,
+    };
+    const char *none = "\xee\x80\x80"; /* SC_UNICODE_LIKE_NOESC_SQL */
+    use_conf(NULL);
+    assert(library_like3("%yng%", "越南鼓 - 劲爆舞曲", none) == 1);
+    assert(library_like3("%zhoujielun%", "周杰伦 - 青花瓷", "\\") == 1);
+    assert(library_like3("%ÉTÉ%", "été", none) == 1);
+    assert(library_like3("a_b", "a中b", none) == 1);
+    assert(library_like3("a!_b", "a_b", "!") == 1);
+    assert(library_like3("a!_b", "axb", "!") == 0);
+    assert(library_like3("%yng%", "plain ASCII", none) == 0);
+    assert(library_like3("%yng%", "abc\0越南鼓", none) == 0);
+    assert(library_like3("%yng%", NULL, none) == -1);
+    assert(library_like3(NULL, "越南鼓", none) == -1);
+    assert(library_like3("%yng%", "越南鼓", NULL) == -1);
+    assert(library_like3("%yng%", "越南鼓", "!!") == -2);
+    assert(library_like3("%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%yng%", "越南鼓", none) == -2);
+    use_conf("pinyin-search");
+    assert(library_like3("%yng%", "越南鼓", none) == 0);
+    assert(library_like3("%ÉTÉ%", "été", none) == 1);
+    use_conf(NULL);
+    __atomic_store_n(&pinyin_like_ready, 0, __ATOMIC_RELEASE);
+    assert(library_like3("%yng%", "越南鼓", none) == 0);
+    assert(library_like3("%ÉTÉ%", "été", none) == 1);
+    unicode_like_api = saved;
+    puts("Unicode library search retains Pinyin only when enabled and verified: PASS");
+}
+
 static void test_pinyin_search_switch(void) {
     assert(!strcmp(hf_names[HF_PINYIN_SEARCH], "pinyin-search"));
     const struct engine_build *b = test_sclive_build();
@@ -1157,7 +1231,7 @@ static void test_pinyin_search_switch(void) {
     tune_database(0, ":memory:", &fake_db);
     assert(fake_like_reg_count == 0);
 
-    use_conf(NULL);
+    test_unicode_and_pinyin();
     __atomic_store_n(&pinyin_like_ready, saved_ready, __ATOMIC_RELEASE);
     sqlite_create_function_v2_fn = saved_create;
     sqlite_exec_original = saved_exec;

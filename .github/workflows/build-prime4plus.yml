@@ -117,6 +117,9 @@ jobs:
             tools/az01-packer/test_release_manifest.py \
             tools/az01-packer/test_docs_audit.py \
             tools/az01-packer/test_settings_copy_ui.py \
+            tools/az01-packer/test_prime4plus_scheduler.py \
+            tools/az01-packer/test_prime4plus_performance_pads.py \
+            tools/az01-packer/test_custom_pads.py \
             tools/az01-packer/test_ui_mod_bh2.py
 
   arm-dsp:
@@ -144,12 +147,12 @@ jobs:
           sudo sysctl -q -w vm.mmap_rnd_bits=28
       # Keep the unmodified five-mode reference independent from our DSP.
       # This is an ancestor of this fork, not an unpinned network download.
-      - name: Pin upstream audio reference (1dd78f60)
+      - name: Pin upstream audio reference (211e2174)
         if: matrix.suite == 'effects'
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: 1dd78f60b52833e4d3a537d13c942bdf067b364d
+          ref: 211e21743d4e79209c5d5137b80ed7ec2141b8f2
           path: reference
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -171,6 +174,14 @@ jobs:
           arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -DENGINEX_HOOK_DISABLE='"zoom30"' \
             -o "$TMPB/test_hook_features" tools/ui-mod/test_hook_features.c -ldl -lpthread
           qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/test_hook_features"
+      - name: PRIME 4+ Vocal/Drum Roll transport and per-part audio (armhf)
+        if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_roll_control.c -pthread -o "$RUNNER_TEMP/test_stem_roll_control"
+          qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_roll_control"
+          arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_stem_fx_hook.c -ldl -lpthread -lm -o "$RUNNER_TEMP/test_stem_fx_hook"
+          qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_fx_hook"
       - name: SQLite tuning and memory pressure (ASan/UBSan)
         if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
         run: |
@@ -212,7 +223,7 @@ jobs:
         run: |
           set -eu
           TMPB=$RUNNER_TEMP
-          gcc -O2 -Wall -Wextra tools/edisksd-hook/test_edisksd_hook.c -o "$TMPB/test_edisksd_hook" -ldl
+          gcc -O2 -Wall -Wextra -ffunction-sections -Wl,--gc-sections tools/edisksd-hook/test_edisksd_hook.c -o "$TMPB/test_edisksd_hook" -ldl -pthread
           "$TMPB/test_edisksd_hook"
       - name: ARMv7 real-time callback, NEON and positive control
         if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
@@ -339,8 +350,8 @@ jobs:
       - name: Browse races, allocations and latency (ARM64 host, not device timings)
         run: |
           set -eu
-          go test -race -run '^TestBrowse' -count=3 ./pkg/webui
-          go test -run '^$' -bench '^BenchmarkBrowse(Disk|Warm)' -benchmem -count=3 ./pkg/webui
+          go test -race -run '^Test(Browse|StemRoll|RuntimeTuning|ReclaimSkips|FanOnly|AutoScheduler|SchedulerProc)' -count=3 ./pkg/webui
+          go test -run '^$' -bench '^Benchmark(Browse(Disk|Warm)|RuntimeTuning)' -benchmem -count=3 ./pkg/webui
 
   build-prime4plus:
     name: Build PRIME 4+ Firmware & Installers
@@ -378,7 +389,7 @@ jobs:
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="$GITHUB_REF_NAME"
           fi
-          if [[ "$TAG" != "v$VERSION" && ! "$TAG" =~ ^v${VERSION//./\\.}-r[1-9][0-9]*$ ]]; then
+          if [[ "$TAG" != "v$VERSION" && ! "$TAG" =~ ^v${VERSION//./\\.}-r[1-9][0-9]?$ ]]; then
             echo 'Release tag must match version.txt, optionally followed by -rN' >&2
             exit 1
           fi
@@ -626,6 +637,13 @@ jobs:
           test -s out/prime4plus/SHA256SUMS.txt.sig
           test "$(cat out/prime4plus/RELEASE-TAG.txt)" = "$TAG"
           (cd out/prime4plus && sha256sum -c SHA256SUMS.txt)
-          gh release create "$TAG" out/prime4plus/* --verify-tag \
+          # Publish exactly the seven verified payloads plus the manifest and its signature.
+          cd out/prime4plus
+          mapfile -t assets < <(awk '{print $2}' SHA256SUMS.txt)
+          test "${#assets[@]}" -eq 7
+          for file in "${assets[@]}"; do
+            [[ "$file" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && -s "$file" && ! -L "$file" ]]
+          done
+          gh release create "$TAG" "${assets[@]}" SHA256SUMS.txt SHA256SUMS.txt.sig --verify-tag \
             --title "EngineX OS $TAG — Denon DJ PRIME 4+" \
             --generate-notes

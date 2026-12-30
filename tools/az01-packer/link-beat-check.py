@@ -10,6 +10,8 @@ LINK_SONGS=128,90,150: the tempos. LINK_ONLY=first: only the first beats after a
 LINK_SETTINGS=four_deck_waveform=1,four_deck_role=13: more lines for settings.conf, here a player with the four-deck layout (SBX_BOARD=JP13).
 LINK_ONLY=loads: our deck plays on while the CDJ opens the lists of a music server in its network (a small WebDAV server, 2 MB a second, one list of LINK_MANY=3000 songs) on the
 card of our player and loads songs that are not on the unit: the beats and the sound go on, the song comes at once, waveform and grid a little after it. SBX_BG=1 with it is closer to a unit.
+LINK_ONLY=sync: the CDJ is MASTER at 128, our decks play songs of LINK_SONGS=124,120 with SYNC on: how far their sound is from the CDJ's beats, also when its tempo changes, when
+the other deck takes the lead and after SYNC is off.
 With --cdj it is that player (it is started by the check).
 """
 import json
@@ -430,6 +432,12 @@ def run(ask):
     first = 1
     if os.environ.get("LINK_ONLY") == "loads":
         loads(ask, play, span, tell, heard); return finish(ask, player, moves, heard, told)
+    if os.environ.get("LINK_ONLY") == "plays":
+        for i in range(12):
+            play(1, False); time.sleep(0.8 + i * 0.013); play(1); span("PLAY %d" % (i + 1), 4, 1.5)
+        return finish(ask, player, moves, heard, told)
+    if os.environ.get("LINK_ONLY") == "sync":
+        follows(ask, play, tell, moves, songs, heard); time.sleep(0.5); return finish(ask, player, moves, heard, told)
     play(first); time.sleep(4); ask.js('press("/Engine/Deck%d/Track/QuickCue1")' % first); time.sleep(2)
     cue = lambda: ask.js('press("/Engine/Deck%d/Track/QuickCue1")' % first)
     begin("a hot cue", cue); begin("a hot cue again", cue)
@@ -487,6 +495,62 @@ def run(ask):
     finish(ask, player, moves, heard, told)
 
 
+def follows(ask, play, tell, moves, songs, heard):
+    """SYNC on our decks beside a CDJ that is MASTER."""
+    how = lambda d: ask.js('JSON.stringify({sync: opt("/Engine/Deck%d/SyncMode").string, master: opt("/Engine/Deck%d/DeckIsMaster").state, speed: opt("/Engine/Deck%d/Speed").value, range: opt("/Engine/Deck%d/SpeedRange").string,'
+                           ' bpm: opt("/Engine/Deck%d/CurrentBPM").unnormalized, does: opt("/Client/Preferences/Profile/Application/SyncMode").string})' % ((d,) * 5))
+    sync = lambda d, on=True: ask.js('press("/Engine/Deck%d/%s")' % (d, "Sync" if on else "UnSync"))
+
+    def span(what, seconds, kind, settle=0.0):
+        time.sleep(settle); a = time.time_ns(); time.sleep(seconds); moves.append((what, a, time.time_ns(), kind)); ask.say("      %s: deck 1 %s; deck 2 %s" % (what, how(1), how(2)))
+    tell(play=128.0, master=True); time.sleep(2)
+    play(1); span("no SYNC", 6, "apart", 2)
+    sync(1); span("SYNC is pressed", 4, "lands")
+    span("SYNC on", 20, "together", 2)
+    tell(play=130.0); span("the CDJ goes to 130", 4, "lands"); span("beside 130", 10, "together", 1)
+    ask.seek(1, 31.3); span("our deck is moved", 4, "lands"); span("after it was moved", 8, "together", 1)
+    play(1, False); time.sleep(1.5); play(1); span("PLAY with SYNC on", 4, "lands"); span("after PLAY", 8, "together", 1)
+    mixed = os.environ.get("SBX_BOARD") not in ("JP07", "JP13", "SC5000", "SC6000")  # a player has a socket of its own for each deck, and only Deck 1's is listened to
+    if len(songs) > 1:
+        play(2); time.sleep(1); sync(2); span("our second deck too", 10, "together", 3)
+        ask.check(abs(ask.state(2)["bpm"] - 130) < 0.7, "the second deck has the CDJ's tempo: %s" % ask.state(2)["bpm"])
+        play(1, False); span("the second one alone", 10, "together" if mixed else "told", 4)
+        ask.check(abs(ask.state(2)["bpm"] - 130) < 0.7, "and keeps it when it is alone: %s" % ask.state(2)["bpm"])
+        play(2, False); sync(2, False); play(1); time.sleep(4)
+
+    def ours():  # what our players say of MASTER now; in the four-deck layout there are two
+        now = time.time_ns(); said = {h["number"]: h["master"] for h in heard if h.get("kind") == "status" and now - h["at"] < 0.6e9}
+        return any(said.values()) if said else None
+
+    def even(what, seconds, want):  # the tempo stands still, and where it is
+        end, seen = time.time() + seconds, []
+        while time.time() < end:
+            seen.append(ask.state(1)["bpm"]); time.sleep(0.2)
+        ask.check(max(seen) - min(seen) < 0.02 and abs(seen[-1] - want) < 0.7, "%s: from %.2f to %.2f BPM" % (what, min(seen), max(seen)))
+    ask.check(ours() is False, "the CDJ is MASTER, and we do not say that we are")
+    was = ask.state(1)["bpm"]
+    tell(off=True, play=0.0); time.sleep(2); even("the CDJ is switched off, our deck goes on", 10, was)
+    tell(off=False, master=False); time.sleep(3)
+    ask.check(ours() is True, "MASTER is ours when the CDJ is there again without it")
+    even("and the tempo is as it was", 3, was)
+    tell(play=126.0); time.sleep(2); tell(ask=next((h["number"] for h in reversed(heard) if h.get("kind") == "status" and h["master"]), 0)); time.sleep(2)
+    ask.check(ours() is False, "MASTER pressed on the CDJ: it has it")
+    span("it is MASTER again, at 126", 10, "together", 3)
+    ask.js('press("/Engine/Deck1/RequestMaster")'); time.sleep(3)
+    ask.check(ours() is True, "MASTER pressed on our deck, SYNC is on: it is ours"); was = ask.state(1)["bpm"]
+    tell(play=122.0); even("the CDJ goes to 122 and our deck leads", 5, was)
+    tell(ask=next((h["number"] for h in reversed(heard) if h.get("kind") == "status" and h["master"]), 0)); span("the CDJ has MASTER again, at 122", 8, "together", 5)
+    if len(songs) > 1:  # with Lock Playing Deck on: the deck that follows stays free to be moved, and its double lies on the beat as well
+        lock = 'tr("/Client/Preferences/Profile/Application/LockPlayingDeck")'
+        old = ask.js(lock + ".string"); ask.js(lock + '.string = "On"'); ask.seek(1, 40.2); span("our deck is moved, Lock Playing Deck is on", 6, "lands"); span("and is on the beat", 5, "together", 1)
+        ask.js('press("/Engine/Deck2/InstantDouble/Sync")'); time.sleep(5)
+        name = lambda d: ask.js('opt("/Engine/Deck%d/Track/TrackName").string' % d)
+        ask.check(name(1) == name(2) and abs(ask.state(1)["bpm"] - ask.state(2)["bpm"]) < 0.7, "Instant Double: %s at %.2f, %s at %.2f" % (name(1), ask.state(1)["bpm"], name(2), ask.state(2)["bpm"]))
+        span("both play", 6, "together", 1); play(2, False); ask.js(lock + ".string = %s" % json.dumps(old))
+    sync(1, False); time.sleep(1); was = ask.state(1)["bpm"]
+    tell(play=128.0); even("SYNC off: our deck keeps its tempo", 5, was)
+
+
 def loads(ask, play, span, tell, heard):
     """A CDJ takes songs from a music server while our deck plays."""
     folder, many = ask.work + "/server", int(os.environ.get("LINK_MANY", "3000")); os.makedirs(folder, exist_ok=True)
@@ -532,6 +596,14 @@ def report(ask, moves, clicks, heard):
         c = clicks[(clicks[:, 0] > a - 1e9) & (clicks[:, 0] < b + 2e9)]
         own = c[(c[:, 0] > a) & (c[:, 0] < b)]
         beats = [h for h in heard if h.get("kind") == "beat" and a + 3e7 < h["at"] < b - 3e7]
+        if first and first[0] in ("apart", "lands", "together", "told"):
+            lead = np.array([h["own"] for h in heard if "own" in h and a - 2e9 < h["own"] < b + 2e9])
+            off = np.array([(t - lead[int(np.argmin(abs(lead - t)))]) / 1e6 for t in own[:, 0]]) if len(lead) else np.array([])
+            line = "%-28s %3d clicks beside %3d beats of the CDJ" % (what, len(own), len(lead))
+            if len(off):
+                line += "; ours come %+.1f ms after its beat in the middle (from %+.1f to %+.1f): %s" % (np.median(off), off.min(), off.max(), " ".join("%+.0f" % v for v in off[:24]))
+            ask.check(first[0] != "together" or len(off) > 3 and abs(np.median(off)) < 8 and np.percentile(abs(off), 95) < 15, line)
+            continue
         if first == ["even"]:
             got = [h["at"] for h in heard if h.get("kind") == "beat" and a < h["at"] < b]
             near = [int(np.argmin(abs(c[:, 0] - t))) for t in got]

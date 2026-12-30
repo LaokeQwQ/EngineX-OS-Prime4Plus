@@ -63,6 +63,7 @@ const (
 
 func init() {
 	logEngineStops = watchEngineStops
+	engineRanSince = engineRunningFor
 	logMonotonicNow = func() int64 {
 		var ts unix.Timespec
 		if unix.ClockGettime(unix.CLOCK_MONOTONIC, &ts) != nil {
@@ -315,6 +316,17 @@ func findEngine(programs []string) (pid int, start uint64, ok bool) {
 		return 0, 0, false
 	}
 	return found[best].pid, found[best].st.start, true
+}
+
+// engineRunningFor says whether the Engine that runs in this moment has run for d or longer. By the clock since boot, so
+// a step of the wall clock changes nothing.
+func engineRunningFor(d time.Duration) bool {
+	_, start, ok := findEngine(enginePrograms)
+	var now unix.Timespec
+	if !ok || unix.ClockGettime(unix.CLOCK_BOOTTIME, &now) != nil {
+		return false
+	}
+	return time.Duration(now.Nano())-time.Duration(start)*(time.Second/procTicks) >= d
 }
 
 // EngineRuns says whether the DJ software runs in this moment.

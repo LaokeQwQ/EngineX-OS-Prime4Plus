@@ -11,10 +11,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // A Mod may add tiles of its own to the Control Center (#534). A tile is one of its qmlFiles, in the
@@ -48,15 +49,15 @@ const (
 )
 
 var (
-	tileNameRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{0,63}\.qml$`)
+	tileNameRE = lazyre.New(`^[A-Za-z][A-Za-z0-9_-]{0,63}\.qml$`)
 	// For what blankQML returns: every white space there is a plain space.
-	tileImportRE = regexp.MustCompile(`\bimport *["']`)
-	tilePragmaRE = regexp.MustCompile(`\bpragma +Singleton\b`)
-	tileWindowRE = regexp.MustCompile(`\b(?:Application)?Window *\{`)
-	tileWordRE   = regexp.MustCompile(`(?:[\w$]|[^\x00-\x7f])+`)
+	tileImportRE = lazyre.New(`\bimport *["']`)
+	tilePragmaRE = lazyre.New(`\bpragma +Singleton\b`)
+	tileWindowRE = lazyre.New(`\b(?:Application)?Window *\{`)
+	tileWordRE   = lazyre.New(`(?:[\w$]|[^\x00-\x7f])+`)
 	// The type a file beside the tile would be: Knob.qml and Knob.ui.qml are Knob.
-	qmlFileRE  = regexp.MustCompile(`(?i)(?:\.ui)?\.qml$`)
-	typeNameRE = regexp.MustCompile(`^(?:[A-Z]|[^\x00-\x7f])[^/]*$`)
+	qmlFileRE  = lazyre.New(`(?i)(?:\.ui)?\.qml$`)
+	typeNameRE = lazyre.New(`^(?:[A-Z]|[^\x00-\x7f])[^/]*$`)
 )
 
 // The rules for tiles, from the words of the entry to what is in the file, are written once more in docs/site/mods.js for the packer

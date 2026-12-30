@@ -28,7 +28,7 @@ func main() {
 	case "rb-bridge":
 		if err = cli.RBBridge(args, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintln(os.Stderr, "rb-bridge:", err)
-			os.Exit(1)
+			os.Exit(cli.RBBridgeExit(err))
 		}
 	case "stream-sync":
 		if err = cli.StreamSync(args); err != nil && !errors.Is(err, flag.ErrHelp) {

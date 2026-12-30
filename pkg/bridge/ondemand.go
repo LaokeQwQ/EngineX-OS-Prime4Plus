@@ -198,6 +198,9 @@ type OnDemandBuilder struct {
 	inflight   map[string]*onDemandCall
 	metaMu     sync.Mutex
 	snapFlight map[pinnedMountKey]*metaCall[*cachedOnDemandSnapshot]
+
+	// The list pictures a linked player is given (listwave.go).
+	listWaveState
 }
 
 // NewOnDemandBuilder returns an OnDemandBuilder with bounded per-volume snapshot and flight caches.
@@ -1244,6 +1247,8 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 			merged.Merge(part)
 		}
 	}
+	// The .DAT is where the grid is: read, and no grid anywhere, is a song rekordbox has none for.
+	gridless := adat != nil && len(merged.Beats) == 0
 
 	// Read audio header from the confined file handle (no TOCTOU re-open by path).
 	tAud := time.Now()
@@ -1382,7 +1387,15 @@ func (b *OnDemandBuilder) buildOnce(ctx context.Context, req OnDemandRequest) (*
 		if len(perf.Beats) > 0 {
 			what = "no waveform"
 		}
-		return nil, giveUp(missing, what+" in rekordbox's files for "+tr.Key)
+		why := giveUp(missing, what+" in rekordbox's files for "+tr.Key)
+		// Its cues and loops all the same (cue_fill.go), when every file was read and the insert gave the row none.
+		if gridless && len(merged.Cues) > 0 && len(missing) == 0 && len(tr.FastCues) == 0 && len(tr.FastLoops) == 0 {
+			if err := verifyMountPinned(pinnedKey); err != nil {
+				return nil, err
+			}
+			return nil, cuesOnly(tr, perf, nil, why)
+		}
+		return nil, why
 	}
 	var rgb []byte
 	if compressedRGB, rerr := enginedb.EncodeRGBOverview(rt, merged, perf.Overview); rerr == nil {

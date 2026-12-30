@@ -67,6 +67,15 @@ class Clock:
         struct.pack_into(PAGE, self.page, 0, seq + 1, num, den, was if rec is None else int(rec), real, shown, date)
         struct.pack_into("<I", self.page, 0, seq + 2)
 
+    def wall(self, clock):
+        """What the unit's own clock says from now on (HH:MM:SS, UTC), so that two takes of one film agree. The running time is not touched."""
+        h, m, s = map(int, clock.split(":"))
+        seq, num, den, rec, real, shown, _ = self.read()
+        day = time.time_ns() // (86400 * 10 ** 9) * 86400 * 10 ** 9
+        struct.pack_into("<I", self.page, 0, seq + 1)
+        struct.pack_into(PAGE, self.page, 0, seq + 1, num, den, rec, real, shown, day + (h * 3600 + m * 60 + s) * 10 ** 9 - self.shown())
+        struct.pack_into("<I", self.page, 0, seq + 2)
+
     def sleep(self, seconds):
         end = self.shown() + int(seconds * 1e9)
         while self.shown() < end:
@@ -197,6 +206,9 @@ class Film:
         for name, js in what.items():
             if not self.js("(stubbed.%s = %s, !!stubbed.%s)" % (name, js, name)):
                 raise RuntimeError("nothing to mark as " + name)
+
+    def wall(self, clock):
+        self.clock.wall(clock)
 
     # ---- what a user does ----
     def ready(self):
@@ -469,7 +481,9 @@ def main():
             names = open(a.out + "/again").read().split()
             os.unlink(a.out + "/again")
             try:
+                import clip_dvs_hands
                 import clip_scenes
+                importlib.reload(clip_dvs_hands)
                 importlib.reload(clip_scenes)
                 for name in names:
                     f.say("scene", name)

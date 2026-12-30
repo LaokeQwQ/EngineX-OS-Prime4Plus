@@ -121,7 +121,7 @@ int main(void) {
 
         settings("lang=en\nauto_mix=1\n");
         struct stat st;
-        assert(am_ready && !stat(SC_AM_PATH, &st) && st.st_size == 192 && vtable[4] == (uintptr_t)hook_ls_single);
+        assert(am_ready && !stat(SC_AM_PATH, &st) && st.st_size == 256 && vtable[4] == (uintptr_t)hook_ls_single);
         for (int i = 0; i < 20; i++) { block(); for (unsigned d = 0; d < 4; d++) assert(same(d)); }
 
         for (unsigned d = 0; d < 2; d++) { /* one with Key Lock, one without */

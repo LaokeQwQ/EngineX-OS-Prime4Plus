@@ -298,7 +298,8 @@ import resource, subprocess, sys, time
 root, b = sys.argv[1:3]
 units = ["engine.service", "stream-sync.service", "enginex-stream-sync.service", "engine-guardian.service",
          "enginex-deemixd.service", "enginex-power-profile.service", "enginex-perf-tune.service", "enginex-debloat.service",
-         "enginex-data-grow.service", "enginex-sd-highspeed.service", "enginex-rkb.service", "enginex-sc6000-touch.service"]
+         "enginex-data-grow.service", "enginex-sd-highspeed.service", "enginex-rkb.service", "enginex-sc6000-touch.service",
+         "enginex-start-film.service"]
 args = ["chroot", root, "journalctl", "--no-pager", "--quiet", "--all", "--reverse", "--boot", "--output=json",
         "--output-fields=MESSAGE,_SYSTEMD_UNIT,UNIT,_PID,_TRANSPORT,PRIORITY,SYSLOG_IDENTIFIER", "--lines=30000"] + ["--unit=" + u for u in units]
 t0, r0 = time.time(), resource.getrusage(resource.RUSAGE_CHILDREN)

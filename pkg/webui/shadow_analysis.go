@@ -72,10 +72,85 @@ func peerAdvertisesFormat(header, want string) bool {
 	return false
 }
 
+// shadowTrackData is a source's trackData as a copy here gets it: without waveform peaks that nobody measured. rekordbox import writes such
+// guesses into the source's own row (enginedb.BandPeaks), and the source's service puts them into a row that has none before it sends it
+// (TrackDataPeaks). An Engine that calculates a waveform with them draws each band at another height than the player whose song it is; with
+// zeros it learns the real peaks from the same audio. So a copy gets measured peaks or none, whatever version the source runs.
+func shadowTrackData(track []byte) []byte {
+	if !enginedb.GuessedPeaks(track) {
+		return track
+	}
+	out := bytes.Clone(track)
+	clear(out[20:44])
+	return out
+}
+
+// expfWithoutGuessedPeaks and nativeWithoutGuessedPeaks are another player's analysis without peaks its service guessed (shadowTrackData).
+// What cannot be read is left as it is, for the checks behind.
+func expfWithoutGuessedPeaks(b []byte) []byte {
+	bpm, parts, ok := parsePerfParts(b)
+	if !ok {
+		return b
+	}
+	track := shadowTrackData(parts[0])
+	if bytes.Equal(track, parts[0]) {
+		return b
+	}
+	return encodeEXPF(bpm, [3][]byte{track, parts[1], parts[2]})
+}
+
+func nativeWithoutGuessedPeaks(b []byte) []byte {
+	if !bytes.HasPrefix(b, []byte(shadowAnalysisMagic)) {
+		return b
+	}
+	rest := b[len(shadowAnalysisMagic):]
+	var parts [5][]byte // trackData, overview, beats, cues, loops
+	for i := range parts {
+		if len(rest) < 4 {
+			return b
+		}
+		n := binary.LittleEndian.Uint32(rest)
+		if uint64(n) > uint64(len(rest)-4) {
+			return b
+		}
+		parts[i], rest = rest[4:4+n], rest[4+n:]
+	}
+	raw, err := enginedb.QUncompress(parts[0], 4096)
+	if err != nil {
+		return b
+	}
+	track := shadowTrackData(raw)
+	if bytes.Equal(track, raw) {
+		return b
+	}
+	if parts[0], err = enginedb.QCompress(track); err != nil {
+		return b
+	}
+	out := bytes.NewBufferString(shadowAnalysisMagic)
+	for _, part := range parts {
+		binary.Write(out, binary.LittleEndian, uint32(len(part)))
+		out.Write(part)
+	}
+	out.Write(rest)
+	return out.Bytes()
+}
+
+func encodeEXPF(bpm float64, parts [3][]byte) []byte {
+	var b bytes.Buffer
+	b.WriteString("EXPF")
+	binary.Write(&b, binary.LittleEndian, uint32(1))
+	binary.Write(&b, binary.LittleEndian, bpm)
+	for _, part := range parts {
+		binary.Write(&b, binary.LittleEndian, uint32(len(part)))
+		b.Write(part)
+	}
+	return b.Bytes()
+}
+
 func encodeShadowAnalysis(p enginedb.Performance) ([]byte, error) {
 	// Ensure native shadow blobs carry non-zero overview band maxima and 5.3.0
 	// trackData peaks (matching EXPF perfFromBlobs), without altering already
-	// complete blobs.
+	// complete blobs. A receiver takes guessed peaks out again (shadowTrackData).
 	var rawOv []byte
 	if len(p.Overview) > 4 {
 		if raw, err := enginedb.QUncompress(p.Overview, shadowAnalysisMax); err == nil {
@@ -667,7 +742,7 @@ func fetchShadowAnalysisPair(ctx context.Context, perfURL string) (shadowAnalysi
 		if expf == nil {
 			return shadowAnalysisPair{}, errAnalysisUnavailable
 		}
-		pair := shadowAnalysisPair{expf: expf, gen: expfGen, gridGen: expfGridGen, noFill: "not a player"}
+		pair := shadowAnalysisPair{expf: expfWithoutGuessedPeaks(expf), gen: expfGen, gridGen: expfGridGen, noFill: "not a player"}
 		if !shadowIsPlayerBoard() {
 			return pair, nil
 		}
@@ -691,7 +766,7 @@ func fetchShadowAnalysisPair(ctx context.Context, perfURL string) (shadowAnalysi
 				continue
 			}
 		}
-		pair.native = native
+		pair.native = nativeWithoutGuessedPeaks(native)
 		pair.noFill = noFill
 		if natGen != "" {
 			pair.gen = natGen
@@ -710,6 +785,7 @@ func removeShadowSidecars(local string) {
 	_ = os.Remove(local + ".analysis")
 	_ = os.Remove(local + shadowWaveExt)
 	_ = os.Remove(local + shadowWavePart)
+	_ = os.Remove(local + shadowWaveMore + shadowWaveExt)
 }
 
 // installShadowSidecars writes validated .perf, optional .perf.rgb, and .analysis

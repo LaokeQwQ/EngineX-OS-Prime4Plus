@@ -214,6 +214,18 @@ func (c *cdjStreams) stampOf() string {
 			fmt.Fprintf(h, "%s %d %d\n", p, st.Size(), st.ModTime().UnixNano())
 		}
 	}
+	// The folder's time moves in the steps of the kernel's clock, 4 to 10 ms: a song that goes in the step in which the last one
+	// came would stay in the list, so they are counted as well.
+	if f, err := os.Open(dir); err == nil {
+		names, _ := f.Readdirnames(-1)
+		f.Close()
+		slices.Sort(names)
+		for _, name := range names {
+			if !strings.HasPrefix(name, ".part-") {
+				fmt.Fprintln(h, name)
+			}
+		}
+	}
 	return fmt.Sprintf("%x", h.Sum64())
 }
 

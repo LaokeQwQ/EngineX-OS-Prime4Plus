@@ -23,7 +23,7 @@
  * cover (SysEx 0F). Every message they get is kept whole in CTLSEQ_DISPLAY_LOG (default /tmp/wheel-display.bin): one byte which display, eight bytes
  * CLOCK_MONOTONIC in us, four bytes length (host order), the message. wheel_display.py reads it.
  * HTTP (GET, one request per connection): /display?refuse=<n>&lose=<n> (the n-th piece from now is refused, or never confirmed) /note?ch=&note=&vel=  /cc?ch=&cc=&val=  /press?ch=&note=&ms=  /way[?set=] (how the mixer works now)  /cue[?set=] (its CUE states, bit 0 = CH1)
- * /mark?l=<label>  /count (number of output events so far).
+ * /mark?l=<label>  /count (number of output events so far)  /plan (CTLSEQ_PLAN).
  *   arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o controller-seq-fixture.so \
  *       controller-seq-fixture.c -ldl -lpthread */
 #define _GNU_SOURCE
@@ -714,7 +714,7 @@ static void *server(void *unused) {
         if (c < 0) continue;
         char req[1024] = {0};
         ssize_t n = read(c, req, sizeof req - 1);
-        char body[64] = "ok";
+        char body[768] = "ok";
         if (n > 0) {
             char *sp = strchr(req, ' '), *path = sp ? sp + 1 : req, *end = strchr(path, ' ');
             if (end) *end = 0;
@@ -745,11 +745,13 @@ static void *server(void *unused) {
                 snprintf(body, sizeof body, "%d", enginex_sbx_mixer_way());
             } else if (!strncmp(path, "/display", 8)) {
                 pthread_mutex_lock(&mu); display_refuse = qint(path, "refuse", 0); display_lose = qint(path, "lose", 0); pthread_mutex_unlock(&mu);
+            } else if (!strncmp(path, "/plan", 5)) { // what this start of the unit is for (fx-led-sandbox.sh, FXLED_STARTS)
+                snprintf(body, sizeof body, "%s", env("CTLSEQ_PLAN", ""));
             } else if (!strncmp(path, "/count", 6)) {
                 pthread_mutex_lock(&mu); snprintf(body, sizeof body, "%llu", (unsigned long long)out_count); pthread_mutex_unlock(&mu);
             }
         }
-        char resp[256];
+        char resp[1024];
         int len = snprintf(resp, sizeof resp, "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nAccess-Control-Allow-Origin: *\r\n"
                                               "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(body), body);
         if (write(c, resp, (size_t)len) < 0) {}

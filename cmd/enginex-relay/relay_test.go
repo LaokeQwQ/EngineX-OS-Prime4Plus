@@ -280,7 +280,8 @@ func TestReviewFixes(t *testing.T) {
 	// Anonymous session creation is rate limited per client.
 	code := 0
 	for i := 0; i < 40; i++ {
-		code = do(h, "GET", "/api/relay/session?t=floodtoken"+strings.Repeat("0", 6)+string(rune('a'+i%26))+string(rune('a'+i/26)), "", nil).Code
+		token := "floodtoken" + strings.Repeat("0", 6) + string(rune('a'+i%26)) + string(rune('a'+i/26))
+		code = do(h, "POST", "/api/relay/session", `{"token":"`+token+`","provider":"deezer"}`, nil).Code
 	}
 	if code != 429 {
 		t.Fatalf("expected 429 after flood, got %d", code)
@@ -1070,5 +1071,149 @@ func TestAppleMusicAutodetectPrivateAndTailnetOnly(t *testing.T) {
 				t.Fatalf("mode %s failed: %v\n%s", mode, err, out)
 			}
 		})
+	}
+}
+
+// Typed without its last slash, the address showed the page, and its sign-in went to /login beside /enginex.
+func TestRelayPageWithoutItsLastSlash(t *testing.T) {
+	h := newTestServer(t).routes()
+	for ask, want := range map[string]string{"/enginex": "/enginex/", "/enginex?lang=en": "/enginex/?lang=en"} {
+		w := do(h, "GET", ask, "", nil)
+		if w.Code != http.StatusFound || w.Header().Get("Location") != want {
+			t.Errorf("%s: status %d to %q, want %q", ask, w.Code, w.Header().Get("Location"), want)
+		}
+	}
+	for _, p := range []string{"/", "/enginex/"} {
+		if w := do(h, "GET", p, "", nil); w.Code != 200 {
+			t.Errorf("%s: status %d", p, w.Code)
+		}
+	}
+}
+
+func TestRelayPagesKeepSubpathPrefix(t *testing.T) {
+	s := newTestServer(t)
+	h := s.routes()
+	tok := "subpathtoken12345678"
+
+	bp := do(h, "GET", "/enginex/m/beatport?t="+tok, "", nil)
+	if bp.Code != 200 {
+		t.Fatalf("beatport GET: %d", bp.Code)
+	}
+	bpBody := bp.Body.String()
+	if strings.Contains(bpBody, `action="/`) || !strings.Contains(bpBody, `action="beatport?t=`+tok) {
+		t.Errorf("beatport form action drops /enginex prefix:\n%s", bpBody)
+	}
+	if strings.Contains(bpBody, `href="/`) {
+		t.Errorf("beatport page contains root-relative href dropping /enginex:\n%s", bpBody)
+	}
+
+	dz := do(h, "GET", "/enginex/m/deezer?t="+tok, "", nil)
+	if dz.Code != 200 {
+		t.Fatalf("deezer GET: %d", dz.Code)
+	}
+	dzBody := dz.Body.String()
+	if strings.Contains(dzBody, `base='/m/deezer'`) || !strings.Contains(dzBody, `base='deezer'`) {
+		t.Errorf("deezer browser base drops /enginex prefix:\n%s", dzBody)
+	}
+	if strings.Contains(dzBody, `href="/`) {
+		t.Errorf("deezer page contains root-relative href dropping /enginex:\n%s", dzBody)
+	}
+
+	for _, p := range []string{"/enginex/", "/enginex/m/spotify?manual=1&t=" + tok, "/enginex/m/soundcloud?manual=1&t=" + tok} {
+		w := do(h, "GET", p, "", nil)
+		if w.Code != 200 || strings.Contains(w.Body.String(), `href="/`) || strings.Contains(w.Body.String(), `action="/`) {
+			t.Errorf("%s: status=%d or root-relative link/action in body", p, w.Code)
+		}
+	}
+	badLogin := do(h, "POST", "/enginex/login?lang=en", "password=wrong", map[string]string{"Content-Type": "application/x-www-form-urlencoded"})
+	if badLogin.Code != 401 || strings.Contains(badLogin.Body.String(), `href="/`) || !strings.Contains(badLogin.Body.String(), `href="./?lang=zh-CN"`) {
+		t.Errorf("failed /enginex/login dropped prefix or pointed at POST-only /login: %d\n%s", badLogin.Code, badLogin.Body.String())
+	}
+}
+
+func TestUnknownSessionPollsDoNotConsumeNewSessionQuota(t *testing.T) {
+	s := newTestServer(t)
+	h := s.routes()
+	for i := 0; i < 45; i++ {
+		w := do(h, "GET", "/api/relay/session?t=goneqrsession0000"+strconv.Itoa(100+i), "", nil)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"expired"`) {
+			t.Fatalf("poll %d: got %d %s, want 200 expired", i, w.Code, w.Body.String())
+		}
+	}
+	if w := do(h, "POST", "/api/relay/session", `{"token":"freshdecksession0001","provider":"deezer"}`, nil); w.Code != 200 {
+		t.Fatalf("stale polls exhausted new-session quota for deck create: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/m/deezer?t=freshphonesession001", "", nil); w.Code != 200 {
+		t.Fatalf("stale polls exhausted new-session quota for phone QR open: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDeckConsoleURLKeepsOnlyHTTPAndHTTPSWithHost(t *testing.T) {
+	ds := newDeckStore("")
+	for _, tc := range []struct {
+		name, raw, want string
+	}{
+		{"http", "http://192.168.1.50:8080", "http://192.168.1.50:8080"},
+		{"https", "https://deck.local/console", "https://deck.local/console"},
+		{"javascript", "javascript:alert(1)", ""},
+		{"data", "data:text/html,hi", ""},
+		{"ftp", "ftp://192.168.1.50", ""},
+		{"no-host-http", "http://", ""},
+		{"no-host-https", "https:///path", ""},
+		{"relative", "/relative", ""},
+		{"port-only", "http://:8080", ""},
+		{"scheme-relative", "//deck.local", ""},
+		{"explicit-invalid-does-not-fallback-to-lanip", "javascript:alert(1)", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := deckInfo{ID: tc.name, Model: "SC5000", ConsoleURL: tc.raw}
+			if tc.name == "explicit-invalid-does-not-fallback-to-lanip" {
+				in.LANIP = "192.168.50.52"
+			}
+			got := ds.upsert(in)
+			if got.ConsoleURL != tc.want || got.view(time.Now()).ConsoleURL != tc.want {
+				t.Fatalf("raw=%q got=%q view=%q want=%q", tc.raw, got.ConsoleURL, got.view(time.Now()).ConsoleURL, tc.want)
+			}
+		})
+	}
+	got := ds.upsert(deckInfo{ID: "derived", LANIP: "192.168.50.51"})
+	if got.ConsoleURL != "http://192.168.50.51:8080" {
+		t.Fatalf("derived console URL=%q", got.ConsoleURL)
+	}
+
+	s := newTestServer(t)
+	for _, tc := range []struct {
+		name, raw, want string
+	}{
+		{"valid-http", "https://deck.local:8443", "https://deck.local:8443"},
+		{"invalid-scheme", "javascript:void(0)", ""},
+	} {
+		body, _ := json.Marshal(map[string]string{"id": tc.name, "consoleUrl": tc.raw})
+		r := httptest.NewRequest("POST", "/api/relay/deck", strings.NewReader(string(body)))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.handleDeckPost(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("POST deck handler %s: %d %s", tc.name, w.Code, w.Body.String())
+		}
+		var got struct {
+			Deck deckView `json:"deck"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Deck.ConsoleURL != tc.want {
+			t.Fatalf("POST deck handler %s got %q want %q", tc.name, got.Deck.ConsoleURL, tc.want)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), "decks.json")
+	b, _ := json.Marshal([]deckInfo{{ID: "persisted", ConsoleURL: "javascript:alert(1)"}})
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := newDeckStore(path).listView(time.Now())
+	if len(loaded) != 1 || loaded[0].ConsoleURL != "" {
+		t.Fatalf("persisted invalid console URL was exposed: %+v", loaded)
 	}
 }

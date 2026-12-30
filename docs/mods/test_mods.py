@@ -38,8 +38,8 @@ ONE_UNIT = {"automix-go": ("JP11", "amdb")}
 class ModTests(unittest.TestCase):
     def test_registry_and_archive_members(self):
         registry = json.loads((BASE / "registry.json").read_text())
-        self.assertEqual(registry["updatedAt"], "2026-12-26")
-        self.assertEqual(len(registry["mods"]), 20)
+        self.assertEqual(registry["updatedAt"], "2026-12-30")
+        self.assertEqual(len(registry["mods"]), 21)
         open_decks = next(m for m in registry["mods"] if m["id"] == "open-decks")
         self.assertEqual((open_decks["version"], open_decks["models"], open_decks["helperArch"], open_decks["license"], open_decks["official"]), ("1.1.0", "All 16 Models", ["armv7", "arm64"], "MIT", False))
         for mod in registry["mods"]:
@@ -134,8 +134,10 @@ class ModTests(unittest.TestCase):
     # A unit carries the list of community Mods it was built with (pkg/webui/community_mods.go) and fetches the file that list
     # names from the website. A file that a published version names is joined by a newer one, never taken away: the unit's
     # "Install" would end in "not found" until its owner updates.
-    KEPT = {"xdj-az-ui-theme-3.0.0.tar.gz": "daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f",  # v5.4.0.4 to v5.4.0.5
-            "automix-go-3.0.2.tar.gz": "9195436a1198f52973a5c3da0781a914f833961dd6371d6596358014b1899b0f"}  # v5.4.0.5 r4 to r10 (#517)
+    KEPT = {"xdj-az-ui-theme-3.0.0.tar.gz": "daeb3d70ac73252640cddc634d69dbe22e9f27e0d6803a37d54641ded5f7c53f"}  # v5.4.0.4 to v5.4.0.5
+    # The one exception: its author has replaced these two and does not offer them any more. A unit whose own list names one of them
+    # (v5.4.0.5 r4 to r10, v5.4.0.6) says that the download is not available, and its Mods page leads to the website with the current one.
+    WITHDRAWN = {"automix-go-3.0.2.tar.gz", "automix-go-3.3.2.tar.gz"}
 
     def test_a_file_that_published_units_fetch_stays_online(self):
         for name, sha in self.KEPT.items():
@@ -143,10 +145,13 @@ class ModTests(unittest.TestCase):
         listed = {Path(m["downloadUrl"]).name for m in json.loads((BASE / "registry.json").read_text(encoding="utf-8"))["mods"]}
         there = {p.name for p in (BASE / "packages").glob("*.tar.gz")}
         self.assertEqual(there, listed | set(self.KEPT), "a file no list names, or a kept one that is listed again")
-        for tag in ("v5.4.0.4", "v5.4.0.4-r5", "v5.4.0.5", "v5.4.0.5-r4", "v5.4.0.5-r10"):  # where the tags are at hand
+        for name in self.WITHDRAWN:
+            self.assertNotIn(name, there)
+            self.assertTrue([n for n in listed if n.startswith(name.rsplit("-", 1)[0] + "-")], f"nothing replaces {name}")
+        for tag in ("v5.4.0.4", "v5.4.0.4-r5", "v5.4.0.5", "v5.4.0.5-r4", "v5.4.0.5-r10", "v5.4.0.6"):  # where the tags are at hand
             old = subprocess.run(["git", "show", f"{tag}:docs/mods/registry.json"], cwd=BASE, capture_output=True, text=True, encoding="utf-8")
             for mod in json.loads(old.stdout)["mods"] if old.returncode == 0 else ():
-                if not mod.get("official"):
+                if not mod.get("official") and Path(mod["downloadUrl"]).name not in self.WITHDRAWN:
                     path = BASE / "packages" / Path(mod["downloadUrl"]).name
                     self.assertTrue(path.is_file(), f"units with {tag} fetch {path.name} from the website")
                     self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), mod["sha256"], f"{tag}: {path.name}")
@@ -217,6 +222,7 @@ class ModTests(unittest.TestCase):
                     "open-decks-helper" if mod["id"] == "open-decks"
                     else "dual-os-helper" if mod["id"] == "dual-os-switch"
                     else "splash-server" if mod["id"] == "splash-manager"
+                    else "track-tags" if mod["id"] == "track-tags"
                     else "enginex-mod-helper"
                 )
                 for arch_key, (ei_class, machine) in (("armv7", (1, 40)), ("arm64", (2, 183))):

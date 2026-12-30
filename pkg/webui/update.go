@@ -16,12 +16,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/internal/migration"
 	"github.com/Cd1s/EngineX-OS/internal/release"
 	"github.com/Cd1s/EngineX-OS/internal/releasesig"
@@ -69,7 +69,7 @@ func isDeckDataDir(dir string) bool {
 	return dir == realDeckCustomDir || dir == realLegacyCustomDir
 }
 
-var githubRepoRE = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+var githubRepoRE = lazyre.New(`^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
 
 type updateStatus struct {
 	Repo            string `json:"repo"`
@@ -466,7 +466,7 @@ func (s *Server) installedRelease() string {
 	return releasesig.InstalledRelease(s.installedVersion(), tags)
 }
 
-var reReleaseSuffix = regexp.MustCompile(`^r[1-9]\d?$`)
+var reReleaseSuffix = lazyre.New(`^r[1-9]\d?$`)
 
 // installedReRelease is the "r3" of an installed v5.4.0.5-r3, "" for the version's first release.
 func (s *Server) installedReRelease(version string) string {
@@ -571,7 +571,7 @@ func (s *Server) fetchJSONCandidates(ctx context.Context, hc *http.Client, rawUR
 	return lastStatus, sawInvalidBody, sawTransportErr, false
 }
 
-var releaseHrefRE = regexp.MustCompile(`href="([^"]+)"`)
+var releaseHrefRE = lazyre.New(`href="([^"]+)"`)
 
 func extractReleaseTagFromPath(urlPath string) string {
 	const marker = "/releases/tag/"

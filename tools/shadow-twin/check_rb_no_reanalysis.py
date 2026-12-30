@@ -183,7 +183,7 @@ class Bench:
     def insert(self, volume: str, image: Path, how: str = "locked") -> str:
         """The drive goes in as edisksd puts it in: the model's own libmount with the mount hook of this tree, which runs rb-bridge
         itself. how: "locked" (an SD card with its lock on), "setting" ("Always read-only" in EngineX) or "writable"."""
-        tmp, hook = twin.WORK / SIDE / "tmp", twin.WORK / "bin/edisksd-hook.so"
+        tmp, hook, root = twin.WORK / SIDE / "tmp", twin.WORK / "bin/edisksd-hook.so", twin.WORK / SIDE / "root"
         if not hook.is_file():
             twin.sh(f'cd "{self.build[0]}" && {"CROSS= " if twin.ARM64 else ""}OUT="{hook}" sh tools/edisksd-hook/build.sh')
         if not self.hooked:
@@ -191,10 +191,15 @@ class Bench:
             self.in_ns("rm", "-rf", str(twin.WORK / SIDE / "root/run/enginex-hfs-views"))  # an earlier run's views: a deck's /run is empty at boot
             shutil.copy2(hook, tmp / hook.name)
             shutil.copy2(twin.WORK / "bin/enginex-suite", tmp / "rb-bridge-hook")
-            self.in_ns("mount", "--bind", str(tmp / "rb-bridge-hook"), str(twin.WORK / SIDE / "root/usr/local/bin/rb-bridge"))
+            for name in ("rb-bridge", "engine-guardian"):  # the guardian looks at a library before the hook moves it onto a drive
+                at = str(root / "usr/local/bin" / name)
+                if name == "rb-bridge" or not self.in_ns("test", "-e", at, check=False).returncode:
+                    self.in_ns("mount", "--bind", str(tmp / "rb-bridge-hook"), at)
+                else:  # a second-generation model without it in its system: the hook takes the one of the data bundle
+                    self.in_ns("mkdir", "-p", str(root / "data/enginex/bundle/bin"))
+                    self.in_ns("ln", "-sf", "/tmp/rb-bridge-hook", str(root / "data/enginex/bundle/bin" / name))
         loop = subprocess.run(["losetup", *(["-r"] if how == "locked" else []), "-f", "--show", str(image)], check=True, capture_output=True, text=True).stdout.strip()
         node = Path(loop).name if how != "setting" else "sdz1"  # the setting is for drives by their name
-        root = twin.WORK / SIDE / "root"
         conf = twin.WORK / SIDE / "data/enginex/ui/settings.conf"
         kept = [ln for ln in conf.read_text().splitlines() if not ln.startswith("read_only_media=")]
         conf.write_text("\n".join([*kept, "read_only_media=always" if how == "setting" else "read_only_media=normal"]) + "\n")
@@ -460,7 +465,10 @@ class Cells:
             self.b.load("first", s, expect="instant" if s.anlz else "analysed")
         for s in specs:
             self.b.load("second", s)
-        self.b.load("other-deck", specs[0], deck=3)  # deck 2 of this player is a shadow lane
+        # A player's other local layer is deck 3. Deck 2 mirrors its peer.
+        # Keep the deck 3 check on four-deck consoles as well.
+        four_decks = twin.BOARD in ("JC11", "JC11S", "JP21", "JP24", "RMZ2")
+        self.b.load("other-deck", specs[0], deck=3 if twin.PLAYER or four_decks else 2)
 
     def core_again(self):
         specs = self.specs["RBCORE"]

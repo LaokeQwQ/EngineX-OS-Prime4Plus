@@ -146,7 +146,7 @@ ROWS = "find(o => o.objectName === 'EmbeddedTracklistRowDelegate' && shown(o))"
 BEAT = 22704  # stem-fx-parts.go
 HZ = {"vocal": 1400.0, "melody": 523.0, "bass": 100.0, "drums": 5000.0}
 PARTS = list(HZ)  # in the order of pads 1-4
-FIRST, NEXT = 0.80, 0.58  # stem_fx.h: the first repeat, and each following one of the one before
+FIRST, NEXT = 0.80, 0.50  # stem_fx.h: the first repeat, and each following one of the one before
 rate = 48000
 
 
@@ -314,7 +314,7 @@ def heard_echo(x, hz, beat, turn=0.0):
 
     def gain(o):
         m = np.floor((t - o) / per)
-        return np.where(t < o, 1.0, np.where(m < 12, FIRST * NEXT ** np.maximum(m, 0), 0.0))
+        return np.where(t < o, 1.0, np.where(m < 10, FIRST * NEXT ** np.maximum(m, 0), 0.0))
     def misses(o):
         s = on & ((t < o - turn * per) | (t >= o))
         return float(np.sqrt(np.mean((env[s] - gain(o)[s] * was[s]) ** 2))) / was.max()
@@ -449,7 +449,7 @@ def case_settings():
 
 @case
 def case_echo():
-    """Every part: gone at the press, its echo on the beat and quieter each time, over after 12 beats, the other parts as loud as before."""
+    """Every part: gone at the press, its echo on the beat and quieter each time, over after ten beats, the other parts as loud as before."""
     check(setting(1), "the setting reaches the screen and the controller")
     ready()
     js("shot('on')")
@@ -947,8 +947,8 @@ def case_knobfx():
                   "%s of the part, misfit %.3f, out %.1f beats after the turn began" % (" ".join("%.3f" % g for g in got), misfit, o - 3))
             if part in ("vocal", "drums"):
                 check(abs(beside) <= 10, text + ": the repeats are on the beat", "%d ms beside it" % beside)
-            tail = x[int((o + 12.4) * BEAT):int((o + 13.4) * BEAT)]
-            check(loud(tail, hz) < 0.003 * loud(x[:2 * BEAT], hz) + 1e-6, text + ": silent after 12 beats", db(loud(tail, hz)))
+            tail = x[int((o + 10.4) * BEAT):int((o + 13.4) * BEAT)]
+            check(loud(tail, hz) < 0.003 * loud(x[:2 * BEAT], hz) + 1e-6, text + ": silent after ten beats", db(loud(tail, hz)))
         for other in ("melody", "bass"):
             if other not in mine:
                 e, b = level(x[int((o - 1) * BEAT):int((o + 8) * BEAT)], HZ[other], 0.05), level(seams, HZ[other], 0.05)
@@ -1229,8 +1229,8 @@ def echoes(how, parts):
         if part in ("vocal", "drums"):
             check(abs(beside) <= 10, name + ": the repeats are on the beat", "%d ms beside it" % beside)
         o = int(o * BEAT)
-        tail = x[o + int(12.4 * BEAT):o + int(13.4 * BEAT)]
-        check(loud(tail, hz) < 0.003 * loud(x[:2 * BEAT], hz) + 1e-6, name + ": silent after 12 beats", db(loud(tail, hz)))
+        tail = x[o + int(10.4 * BEAT):o + int(13.4 * BEAT)]
+        check(loud(tail, hz) < 0.003 * loud(x[:2 * BEAT], hz) + 1e-6, name + ": silent after ten beats", db(loud(tail, hz)))
         for other in PARTS:
             if other != part:
                 was, during = loud(x[:2 * BEAT], HZ[other]), loud(x[o + BEAT:o + 7 * BEAT], HZ[other])
@@ -1317,8 +1317,8 @@ def case_arrow():
                     ok = misfit < far and all(abs(g / c - 1) < off for g, c in zip(got, curve(hz))) and (part not in ("vocal", "drums") or abs(beside) <= 10)
                     text = "%s of the part, misfit %.3f, %d ms beside the beat" % (" ".join("%.3f" % g for g in got), misfit, beside)
                     say("INFO", "%s: the echo of %s" % (name, part), text) if own else check(ok, "%s: the echo of %s, as a pad's" % (name, part), text)
-                    tail = share(x[int((o + 12.4) * BEAT):int((o + 13.4) * BEAT)], x[:2 * BEAT], part)
-                    say("INFO", "%s: %s after 12 beats" % (name, part), "%.4f" % tail) if own else check(tail < 0.003, "%s: %s is silent after 12 beats" % (name, part), "%.4f" % tail)
+                    tail = share(x[int((o + 10.4) * BEAT):int((o + 13.4) * BEAT)], x[:2 * BEAT], part)
+                    say("INFO", "%s: %s after ten beats" % (name, part), "%.4f" % tail) if own else check(tail < 0.003, "%s: %s is silent after ten beats" % (name, part), "%.4f" % tail)
     # pressed again while it rings, without Shift and with it; the pad of one part; the other arrow, two beats later and at once; a part that was out before
     left, right = [True, False, False, False], [False, True, True, True]
     for name, first, beats, second, want in (
@@ -1492,7 +1492,7 @@ def ends_case(name, code, most, back=False):
         check(loud(rest, 1400) < 0.003 * loud(x[:BEAT], 1400), name + ": nothing goes on ringing", "%.4f of the part after Play" % (loud(rest, 1400) / loud(x[:BEAT], 1400)))
     else:
         last = max(b for b, v in q if v > 0.004)
-        check(last - out < most, name + ": nothing goes on ringing", "the last of it %.2f beats after the part went out (12 if it is left alone)" % (last - out))
+        check(last - out < most, name + ": nothing goes on ringing", "the last of it %.2f beats after the part went out (10 if it is left alone)" % (last - out))
     check(loud(x[-2 * BEAT:], 523) > 0.003, name + ": the music plays on", db(loud(x[-2 * BEAT:], 523)))
 
 
@@ -1573,7 +1573,7 @@ def case_tempo():
 
 @case
 def case_loop():
-    """In a four beat loop, with and without key lock: the echo stays on the beat of what is heard over the loop's seams, and is over after 12 beats."""
+    """In a four beat loop, with and without key lock: the echo stays on the beat of what is heard over the loop's seams, and is over after ten beats."""
     fx_on()
     for lock in (True, False):
         key_lock(lock)
@@ -1588,7 +1588,7 @@ def case_loop():
         x = pcm(start, frames() - start)[:, 0]
         keep("loop-%s" % ("lock" if lock else "no"), start, len(x))
         o, misfit, got, beside = heard_echo(x, 1400.0, BEAT)
-        end = x[int((o + 12.4) * BEAT):int((o + 13.4) * BEAT)]
+        end = x[int((o + 10.4) * BEAT):int((o + 13.4) * BEAT)]
         check(misfit < 0.10 and abs(beside) <= 10 and all(abs(g / c - 1) < 0.15 for g, c in zip(got[:4], curve(1400.0))) and loud(end, 1400) < 0.003 * loud(end, 523), "in a loop, key lock %s: one repeat a beat, on the beat" % ("on" if lock else "off"),
               "%s of the part, misfit %.3f, %d ms beside the beat, then %s" % (" ".join("%.3f" % g for g in got), misfit, beside, db(loud(end, 1400))))
         js("act('Track/AutoLoopEnable')")

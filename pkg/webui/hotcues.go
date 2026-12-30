@@ -64,6 +64,7 @@ type hotCuesResponse struct {
 }
 
 type hotCuePostReq struct {
+	Mount       mountParam      `json:"mount"`
 	Drive       string          `json:"drive"`
 	TrackIDRaw  json.RawMessage `json:"trackId"`
 	TrackURI    string          `json:"trackUri,omitempty"`
@@ -176,8 +177,8 @@ func readHotCuesFromDB(dbPath string, trackID int64) ([]HotCueSlot, bool) {
 			color = fmt.Sprintf("#%02X%02X%02X", r, g, b)
 		}
 		posMS := 0.0
-		if pos >= 0 {
-			posMS = pos * 1000 / rate
+		if ms := pos * 1000 / rate; pos >= 0 && !math.IsInf(ms, 0) { // a damaged row: an infinite place cannot be written as JSON
+			posMS = ms
 		}
 		slots[i] = HotCueSlot{
 			Index:      i,
@@ -375,6 +376,11 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	driveDir, drive, rowID, err := s.resolveTrackDrive(r.Context(), req.Drive, trackID, req.TrackURI, req.NetworkPath)
+	ctx, changed := s.guardMount(r.Context(), driveDir, req.Mount.value)
+	if changed != nil {
+		refuseChangedDrive(w)
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
@@ -396,7 +402,7 @@ func (s *Server) handleHotCuesPost(w http.ResponseWriter, r *http.Request) {
 
 	// The cue file and the library are written under the volume's lock. Busy: nothing is
 	// written and the caller is told so (#336 Go review R13).
-	ctx, release, err := enginedb.HoldForEdit(r.Context(), driveDir)
+	ctx, release, err := enginedb.HoldForEdit(ctx, driveDir)
 	if err != nil {
 		fail(w, http.StatusConflict, err)
 		return

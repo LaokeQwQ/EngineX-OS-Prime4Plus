@@ -26,7 +26,7 @@ import (
 // onto the page of this version (internal/qmlpage). Two Mods that change the same page work together in the same way.
 
 // carryRules goes up when the same Mod and the same pages may come out differently: the overlay of the version before is made anew.
-const carryRules = "1"
+const carryRules = "2"
 
 // Carried says what became of a Mod's screens in this version.
 type Carried struct {

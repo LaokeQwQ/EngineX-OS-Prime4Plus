@@ -214,7 +214,7 @@ func TestHookFeatureOffTakesItsDependentsAlong(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	b, _ := os.ReadFile(conf)
-	if got := parseHookFeatureNames(string(b)); !slices.Equal(got, []string{"sso", "gateway"}) {
+	if got := parseHookFeatureNames(string(b)); !slices.Equal(got, []string{"sso", "gateway", "play-along"}) {
 		t.Fatalf("file switches off %v:\n%s", got, b)
 	}
 	var v hookFeaturesView

@@ -650,7 +650,7 @@ func TestReviewR4SettleReusesCachedUnsettledQueue6000Tracks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := mdb.Exec(`CREATE TABLE Track(id INTEGER PRIMARY KEY, path TEXT, lastEditTime INTEGER, genre TEXT, comment TEXT, label TEXT); CREATE TABLE PerformanceData(trackId INTEGER PRIMARY KEY, beatData BLOB, trackData BLOB, quickCues BLOB, loops BLOB, activeOnLoadLoops INTEGER);`); err != nil {
+	if _, err := mdb.Exec(`CREATE TABLE Track(id INTEGER PRIMARY KEY, path TEXT, lastEditTime INTEGER, genre TEXT, comment TEXT, label TEXT, rating INTEGER); CREATE TABLE PerformanceData(trackId INTEGER PRIMARY KEY, beatData BLOB, trackData BLOB, quickCues BLOB, loops BLOB, activeOnLoadLoops INTEGER);`); err != nil {
 		_ = mdb.Close()
 		t.Fatal(err)
 	}

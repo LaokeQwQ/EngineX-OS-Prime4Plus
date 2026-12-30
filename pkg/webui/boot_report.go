@@ -14,12 +14,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"golang.org/x/sys/unix"
 )
 
@@ -29,7 +29,7 @@ var bootReportModels = []string{"SC5000", "SC5000M", "PRIMEGO", "SC6000", "SC600
 
 const bootReportHeader = "EngineX boot report (sanitized)\n"
 
-var bootReportName = regexp.MustCompile(`^EngineX-boot-report-[0-9]{8}T[0-9]{6}\.[0-9]{9}Z(?:-[1-9][0-9]?)?\.txt$`)
+var bootReportName = lazyre.New(`^EngineX-boot-report-[0-9]{8}T[0-9]{6}\.[0-9]{9}Z(?:-[1-9][0-9]?)?\.txt$`)
 var bootReportMu sync.Mutex
 var bootRenameNoReplace = unix.Renameat2
 
@@ -111,7 +111,7 @@ func bootStockNoteVersion(notes []byte, order binary.ByteOrder) string {
 	return "unknown"
 }
 
-var bootVersionRE = regexp.MustCompile(`^[0-9]{1,3}(?:\.[0-9]{1,4}){1,3}$`)
+var bootVersionRE = lazyre.New(`^[0-9]{1,3}(?:\.[0-9]{1,4}){1,3}$`)
 
 func bootVersion(paths ...string) string {
 	for _, p := range paths {
@@ -167,11 +167,11 @@ func (b *bootCommandBuffer) Write(p []byte) (int, error) {
 	return n, err
 }
 
-var bootPrivateMetadata = regexp.MustCompile(`(?i)serial|volume[ _-]?(?:name|label)|\blabel\b|\b(?:host(?:name)?|serial|uuid|ssid|bssid|mac(?:addr(?:ess)?)?|user(?:name)?|home|path|mountpoint|machine[_ -]?id|client[_ -]?id)\b|/(?:home|root|media|run/media|data)/`)
-var bootUUID = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
-var bootHost = regexp.MustCompile(`(?i)\b[a-z0-9_-]+(?:\.[a-z0-9_-]+)+\b`)
-var bootIPv6 = regexp.MustCompile(`(?i)[0-9a-f]*:[0-9a-f:]*:[0-9a-f:.]*(?:%[a-z0-9_-]+)?`)
-var bootMAC = regexp.MustCompile(`(?i)\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b`)
+var bootPrivateMetadata = lazyre.New(`(?i)serial|volume[ _-]?(?:name|label)|\blabel\b|\b(?:host(?:name)?|serial|uuid|ssid|bssid|mac(?:addr(?:ess)?)?|user(?:name)?|home|path|mountpoint|machine[_ -]?id|client[_ -]?id)\b|/(?:home|root|media|run/media|data)/`)
+var bootUUID = lazyre.New(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+var bootHost = lazyre.New(`(?i)\b[a-z0-9_-]+(?:\.[a-z0-9_-]+)+\b`)
+var bootIPv6 = lazyre.New(`(?i)[0-9a-f]*:[0-9a-f:]*:[0-9a-f:.]*(?:%[a-z0-9_-]+)?`)
+var bootMAC = lazyre.New(`(?i)\b[0-9a-f]{2}(?::[0-9a-f]{2}){5}\b`)
 
 func bootCodeText(s string) string {
 	return strings.ToUpper(strings.Map(func(r rune) rune {
@@ -235,7 +235,7 @@ func bootJournal(raw []byte, codes []string) string {
 	return out.String()
 }
 
-var bootKernelPrefix = regexp.MustCompile("^\\[\\s*[0-9]+(?:\\.[0-9]+)?\\]\\s*")
+var bootKernelPrefix = lazyre.New("^\\[\\s*[0-9]+(?:\\.[0-9]+)?\\]\\s*")
 
 // Keep complete kernel records: truncation can discard a credential label but
 // leave its continuation. Leading partial records are never exported.
@@ -281,7 +281,9 @@ func writeBootReport(uiDir, mediaRoot string, in bootReportInputs) error {
 		lockDir = runDir
 	}
 	lockFD, err := lockBootReports(lockDir)
-	if err != nil && runDir != "" && lockDir != runDir {
+	// Contention means another reporter or reset holds the data lock, not that
+	// storage is unavailable. Do not bypass it with a second lock in /run.
+	if err != nil && !errors.Is(err, unix.EWOULDBLOCK) && runDir != "" && lockDir != runDir {
 		if os.MkdirAll(runDir, 0o755) == nil {
 			if fd, rerr := lockBootReports(runDir); rerr == nil {
 				lockFD, err = fd, nil

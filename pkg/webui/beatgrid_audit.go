@@ -161,6 +161,11 @@ func (s *Server) handleBeatgridAudit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleBeatgridRepair(w http.ResponseWriter, r *http.Request) {
 	target, id, err := s.beatgridTarget(r)
+	ctx, changed := s.guardMount(r.Context(), target, queryMount(r.URL.Query()))
+	if changed != nil {
+		refuseChangedDrive(w)
+		return
+	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
 		return
@@ -182,10 +187,10 @@ func (s *Server) handleBeatgridRepair(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, enginedb.ErrGridChanged)
 		return
 	}
-	_, err = enginedb.RepairBeatgrid(r.Context(), target, enginedb.BeatgridRepair{TrackID: id, Audited: row.BeatData, Anchors: prop.anchors})
+	_, err = enginedb.RepairBeatgrid(ctx, target, enginedb.BeatgridRepair{TrackID: id, Audited: row.BeatData, Anchors: prop.anchors})
 	state := "applied"
 	if errors.Is(err, enginedb.ErrLibraryInUse) {
-		err = enginedb.QueueBeatgridRepair(r.Context(), target, row.BeatData, id, prop.anchors)
+		err = enginedb.QueueBeatgridRepair(ctx, target, row.BeatData, id, prop.anchors)
 		state = "queued until the drive is mounted again"
 	}
 	if err != nil {

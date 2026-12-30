@@ -17,6 +17,7 @@
 #   START_HOOK=<so> START_REPO=<checkout>  this hook, and the boot-activate.sh of this checkout, in place of the bundle's
 #   START_FILES='<source>:<path in the bundle>[:mode] ...'   more files for the bundle
 #   START_DATA='<source>:<path in /data> ...'   files put anywhere in /data
+#   START_ROOT='<source>:<path in the root file system>[:mode] ...'  files put over the image's own (a first-generation unit has everything of ours there)
 #   START_CONF='key=value\n...'  lines for ui/settings.conf; START_TOUCH='<path in /data> ...' files to make first (enginex/ui/safe-mode)
 #   START_SECONDS=90   the longest a boot may take; START_UNTIL='<regex>' ends it (default: the hooked Engine's screens are loaded)
 #   START_AFTER=2      seconds it goes on after that; START_CUT=<s> pulls the plug that long after systemd's start, whatever is reached
@@ -219,6 +220,7 @@ ip link set lo up
 unit_root "$D/data.img"
 mount -t cgroup2 none "$R/sys/fs/cgroup"
 if [ -n "$GEN1" ] && [ -n "${START_REPO:-}" ]; then install -m 0755 "$START_REPO/rootfs-overlay/etc/enginex/engine-ui-guard" "$R/etc/enginex/engine-ui-guard"; fi
+for f in ${START_ROOT:-}; do IFS=: read -r src dst mode <<< "$f"; mkdir -p "$(dirname "$R$dst")"; install -m "${mode:-0644}" "$src" "$R$dst"; done
 mkdir -p "$R/run/systemd"; echo enginex-sandbox > "$R/run/systemd/container"
 python3 -I -c 'import uuid; print(uuid.uuid4())' > "$D/boot-id"
 mount --bind "$D/boot-id" "$R/proc/sys/kernel/random/boot_id"

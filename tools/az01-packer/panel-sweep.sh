@@ -47,6 +47,7 @@ if [ -z "$suite32" ] && [ -n "$(printf '%s\n' "${boards[@]}" | grep -vx -e JP24 
 fi
 everything='beat_jump_pads=1
 eq_mode_badges=1
+playlist_buttons=1
 fine_tempo_mode=1
 fine_tempo_range=4
 fx_off_on_load=1

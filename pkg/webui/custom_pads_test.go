@@ -14,8 +14,16 @@ import (
 
 // #573: the pads of the pad mode "Custom": 16 jobs, 8 for each side of the deck.
 func TestCustomPadsDefaultPersistenceAndValidation(t *testing.T) {
-	if len(uiCustomPadJobs) != 68 || uiCustomPadJobs[0] != "NONE" || uiCustomPadJobs[67] != "STEMFX_DRUMS" {
+	if len(uiCustomPadJobs) != 80 || uiCustomPadJobs[0] != "NONE" || uiCustomPadJobs[67] != "STEMFX_DRUMS" {
 		t.Fatalf("jobs: %v", uiCustomPadJobs)
+	}
+	// Saved deck jobs are numbered. Keep the old 68 and append each part's six lengths in order.
+	wantTail := []string{
+		"VOCAL_ROLL_1/32", "VOCAL_ROLL_1/16", "VOCAL_ROLL_1/8", "VOCAL_ROLL_1/4", "VOCAL_ROLL_1/2", "VOCAL_ROLL_1",
+		"DRUM_ROLL_1/32", "DRUM_ROLL_1/16", "DRUM_ROLL_1/8", "DRUM_ROLL_1/4", "DRUM_ROLL_1/2", "DRUM_ROLL_1",
+	}
+	if !slices.Equal(uiCustomPadJobs[68:], wantTail) {
+		t.Fatalf("stem roll IDs changed: %v", uiCustomPadJobs[68:])
 	}
 	if n := len(slices.Compact(slices.Sorted(slices.Values(uiCustomPadJobs)))); n != len(uiCustomPadJobs) {
 		t.Fatalf("a job is there twice: %d of %d", n, len(uiCustomPadJobs))
@@ -35,6 +43,7 @@ func TestCustomPadsDefaultPersistenceAndValidation(t *testing.T) {
 	}
 	want := slices.Clone(uiCustomPadDefaults)
 	want[0], want[5], want[10], want[15] = "STEMFX_BASS", "ROLL_1/4T", "JUMP_BACK_1/32", "NONE"
+	want[2], want[12] = "VOCAL_ROLL_1/32", "DRUM_ROLL_1"
 	code, v = uiPost(t, srv.URL, "customPads="+url.QueryEscape(strings.Join(want, ","))+"&customPadsSplit=1&padModeSlot2=CUSTOM")
 	if code != 200 || !slices.Equal(v.CustomPads, want) || !v.CustomPadsSplit || v.PadModeSlots[1] != "CUSTOM" {
 		t.Fatalf("set: code=%d %v %v %v", code, v.CustomPads, v.CustomPadsSplit, v.PadModeSlots)
@@ -52,6 +61,8 @@ func TestCustomPadsDefaultPersistenceAndValidation(t *testing.T) {
 	}
 	before := conf()
 	for _, bad := range []string{"", "CUE1", strings.Join(want[:15], ","), strings.Join(want, ",") + ",NONE", strings.Replace(strings.Join(want, ","), "NONE", "CUE9", 1),
+		strings.Replace(strings.Join(want, ","), "NONE", "DRUM_ROLL_1/4T", 1),
+		strings.Replace(strings.Join(want, ","), "NONE", "VOCAL_ROLL_2", 1),
 		strings.Replace(strings.Join(want, ","), "NONE", "ROLL_16", 1), strings.ToLower(strings.Join(want, ","))} {
 		if code, _ := uiPost(t, srv.URL, "customPads="+url.QueryEscape(bad)); code != 400 {
 			t.Fatalf("%q accepted with code=%d", bad, code)
@@ -114,7 +125,7 @@ func TestUIIndexOffersCustomPads(t *testing.T) {
 		t.Fatal(err)
 	}
 	html := string(b)
-	for name, list := range map[string][]string{"PAD_LENGTHS": uiPadLengths, "PAD_ROLLS": uiPadRolls} {
+	for name, list := range map[string][]string{"PAD_LENGTHS": uiPadLengths, "PAD_ROLLS": uiPadRolls, "PAD_STEM_ROLLS": uiPadStemRolls} {
 		if want := name + "=['" + strings.Join(list, "','") + "']"; !strings.Contains(html, want) {
 			t.Errorf("index.html: want %s", want)
 		}
@@ -129,7 +140,7 @@ func TestUIIndexOffersCustomPads(t *testing.T) {
 			t.Errorf("%s has no translations", m[1])
 		}
 	}
-	if len(have) != 32 {
+	if len(have) != 38 {
 		t.Errorf("%d words", len(have))
 	}
 	for _, set := range regexp.MustCompile(`\['cpSet[A-Za-z]+',\[([^\]]+)\]\]`).FindAllStringSubmatch(html, -1) {

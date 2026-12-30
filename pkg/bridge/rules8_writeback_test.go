@@ -650,3 +650,41 @@ func TestRules8PartialMountRetriesMigrationWithoutFreezingWriteBack(t *testing.T
 		}
 	}
 }
+
+// Without the note of what was filled nobody knows from where the positions of such a song count, and it is passed over. The unit's library was
+// let go all the same, as if its cues had been written, and with it the cue set there.
+func TestHandOverWaitsForASongThatIsPassedOver(t *testing.T) {
+	tracks := []rules8Track{{file: rules8File{"lavc", 2257, 2257}}}
+	mount := rules8Stick(t, tracks, []rekordbox.Cue{rules8A}, true)
+	rules8Edit(t, mount, tracks[0].id, 1, 1000, 1700001001)
+	root, err := rbstate.StageRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fill := filepath.Join(root, snapshot(t, mount).LibraryUUID, "filled.jsonl")
+	note := mustReadFile(t, fill)
+	if err := os.Remove(fill); err != nil {
+		t.Fatal(err)
+	}
+	written := func() bool {
+		for _, c := range readSingleANLZCues(t, mount, issue381ANLZRel(1, "EXT")) {
+			if c.HotCue == 2 {
+				return true
+			}
+		}
+		return false
+	}
+	opts := MountOptions{OnDemand: true}
+	if done, err := HandOver(context.Background(), mount, opts); err != nil || done || written() {
+		t.Fatalf("handed over without the note: done %v, cue written %v, %v", done, written(), err)
+	}
+	if err := os.MkdirAll(filepath.Dir(fill), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fill, note, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := HandOver(context.Background(), mount, opts); err != nil || !done || !written() {
+		t.Fatalf("with the note: done %v, cue written %v, %v", done, written(), err)
+	}
+}

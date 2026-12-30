@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
 
@@ -58,8 +58,8 @@ var (
 	// tailscaleServed: the forwards were applied since the daemon last left "Running".
 	tailscaleServed     atomic.Bool
 	tailscaleServeError atomic.Value // string, shared with status polls during a POST
-	tailscaleHost       = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
-	tailscaleKey        = regexp.MustCompile(`^[A-Za-z0-9_-]{8,256}$`)
+	tailscaleHost       = lazyre.New(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+	tailscaleKey        = lazyre.New(`^[A-Za-z0-9_-]{8,256}$`)
 )
 
 type TailscaleForward struct {

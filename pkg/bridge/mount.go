@@ -25,6 +25,7 @@ import (
 
 // MountOptions are one window's.
 type MountOptions struct {
+	Unseen     bool      // the mount hook: Engine has not been told of the drive, nobody can have its library open
 	Deadline   time.Time // the hook's kill; zero for a run by hand, which has no limit
 	Publish    bool      // the job's remount asked for the window: nobody waits, staged data may use all of it
 	Full       bool      // a run by hand: never stat-only, no budget
@@ -347,6 +348,12 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	_, hadLibrary := os.Lstat(filepath.Join(mount, "Engine Library"))
 	dir, err := compat.SafeOutputDir(mount, databaseSubdir)
 	if err != nil {
+		if outOfRoom(err) { // not even a folder fits
+			if errors.Is(hadLibrary, os.ErrNotExist) {
+				_ = os.Remove(filepath.Join(mount, "Engine Library"))
+			}
+			err = fmt.Errorf("%w: %w", ErrNoRoom, err)
+		}
 		return res, err
 	}
 	if errors.Is(hadLibrary, os.ErrNotExist) {
@@ -360,6 +367,19 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 			}
 		}()
 	}
+	var found libraryBefore // the m.db this window found
+	if lib, e := os.Lstat(filepath.Join(dir, "m.db")); e == nil && lib.Size() > 0 {
+		found.st = lib
+	}
+	first, swapped := found.st == nil, false
+	defer func() {
+		// Full while its first library was made (noroom.go). A library that was there, or came whole from the job, stays.
+		if err != nil && first && !swapped && outOfRoom(err) {
+			dropFirstLibrary(dir, &found)
+			err = fmt.Errorf("%w: %w", ErrNoRoom, err)
+		}
+	}()
+	rollBack(ctx, dir, o.Unseen) // before the first look: one that only reads cannot
 	allowed, err := allowBridgeImport(ctx, mount, dir, true)
 	if errors.Is(err, context.DeadlineExceeded) && deadlineReached() {
 		return stopAtDeadline() // the worker checks consent under the same volume lock
@@ -369,7 +389,8 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 	}
 	layout := ReadLayout(o.Settings)
 	stamp := rbstate.Stamp(layout, files, "")
-	swapped, swapDeadline := swapNext(ctx, mount, dir, st, o.OnDemand, stamp)
+	var swapDeadline bool
+	swapped, swapDeadline = swapNext(ctx, mount, dir, st, o.OnDemand, stamp)
 	if swapped && !o.OnDemand {
 		// The job drops the records the next library kept in the stage for the deck's loads, and
 		// goes on with what is pending.
@@ -614,7 +635,9 @@ func ConvertAtMount(ctx context.Context, mount string, o MountOptions) (res Moun
 
 	w := &window{ctx: ctx, mount: mount, dir: dir, view: view, st: st, o: o, res: &res, load: load,
 		partial: len(failed) > 0 || deviceFirst}
-	if err = w.run(); err != nil {
+	err = w.run()
+	first = first || w.first
+	if err != nil {
 		if errors.Is(err, errWindowDeadline) || deadlineReached() {
 			if w.snap != nil {
 				res.Pending = w.snap.Pending

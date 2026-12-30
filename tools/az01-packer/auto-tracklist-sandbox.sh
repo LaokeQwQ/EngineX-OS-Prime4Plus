@@ -18,7 +18,7 @@ R=$W/root
 if [ "${ATL_INNER:-}" != 1 ]; then
     [ "$(uname -m)" = aarch64 ] || { echo 'native ARM build host (aarch64) required' >&2; exit 1; }
     [ ! -e "$W" ] || { echo "refusing existing sandbox $W" >&2; exit 1; }
-    IMG=$(ls "$LAB"/release-5.4.0*/PRIME4-*-JC11-Update.img | tail -1)
+    IMG=$(ls "$LAB"/release-5.4.0*/PRIME4-*-JC11*-Update.img | tail -1)
     mkdir -p "$W"
     # The three slow steps do not depend on each other.
     python3 "$HERE/az01_packer.py" unpack "$IMG" --output "$W/JC11" > "$W/unpack.json" 2>&1 & unpack=$!

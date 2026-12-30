@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -27,6 +26,7 @@ import (
 	"time"
 
 	"github.com/Cd1s/EngineX-OS/internal/deezer"
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/internal/stems"
 	"github.com/Cd1s/EngineX-OS/pkg/resourceguard"
 )
@@ -333,7 +333,7 @@ func (d *daemon) routes() http.Handler {
 	return mux
 }
 
-var trackPath = regexp.MustCompile(`^/(?:[a-z]{2}/)?track/([1-9][0-9]{0,19})/?$`)
+var trackPath = lazyre.New(`^/(?:[a-z]{2}/)?track/([1-9][0-9]{0,19})/?$`)
 
 func parseRequest(req queueRequest) (string, deezer.DownloadOptions, error) {
 	u, err := url.Parse(req.URL)
@@ -783,7 +783,7 @@ func writeAtomic(path string, b []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
-var partialName = regexp.MustCompile(`^\.deemix-[1-9][0-9]{0,19}-[A-Za-z0-9]+\.part$`)
+var partialName = lazyre.New(`^\.deemix-[1-9][0-9]{0,19}-[A-Za-z0-9]+\.part$`)
 
 func cleanupPartials(dir string) error {
 	entries, err := os.ReadDir(dir)

@@ -7,11 +7,11 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"github.com/Cd1s/EngineX-OS/pkg/deemixclient"
 	"github.com/Cd1s/EngineX-OS/pkg/providers"
 )
@@ -27,7 +27,7 @@ const officialProvider = "official"
 // officialMatchToleranceMS is how far a match's length may be from the row's: the deck swaps the match in for the track it shows.
 const officialMatchToleranceMS = 2000
 
-var officialURI = regexp.MustCompile(`^(?i:streaming)://([A-Za-z0-9 ]{1,32})/(?i:Track)/([A-Za-z0-9._]{1,128})$`)
+var officialURI = lazyre.New(`^(?i:streaming)://([A-Za-z0-9 ]{1,32})/(?i:Track)/([A-Za-z0-9._]{1,128})$`)
 
 // officialTrackID is the ID of the track Engine names by uri ("streaming://AppleMusic/Track/1440818588").
 func officialTrackID(uri string) (string, bool) {

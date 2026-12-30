@@ -81,19 +81,21 @@ func (s *Server) startBackfill(q *trackGainQueue) bool {
 		return false
 	}
 	ctx, cancel := context.WithCancel(q.ctx)
-	q.bf = trackGainBackfill{state: "scanning", started: time.Now(), cancelScan: cancel}
+	q.bfSeq++
+	run := q.bfSeq
+	q.bf = trackGainBackfill{run: run, state: "scanning", started: time.Now(), cancelScan: cancel}
 	q.wg.Add(1)
 	q.mu.Unlock()
 	go func() {
 		defer q.wg.Done()
 		defer cancel()
 		scan := func(t *resourceguard.Throttle) error {
-			s.trackGainScan(ctx, t, q)
+			s.trackGainScan(ctx, t, q, run)
 			return nil
 		}
 		if q.guard != nil {
 			if err := q.guard().Run(ctx, scan); err != nil {
-				q.scanFinished(err)
+				q.scanFinished(run, err)
 			}
 		} else {
 			_ = scan(nil)
@@ -102,10 +104,10 @@ func (s *Server) startBackfill(q *trackGainQueue) bool {
 	return true
 }
 
-func (q *trackGainQueue) scanFinished(err error) {
+func (q *trackGainQueue) scanFinished(run uint64, err error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.bf.state != "scanning" {
+	if q.bf.run != run || q.bf.state != "scanning" {
 		return
 	}
 	if err != nil {
@@ -150,31 +152,37 @@ type scanRow struct {
 	path string
 }
 
-// trackGainScan walks the mounted libraries and queues the tracks that have no valid reading.
-func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q *trackGainQueue) {
-	var err error
-	defer func() { q.scanFinished(err) }()
-	scanErr := func(format string, a ...any) {
-		q.mu.Lock()
-		if len(q.bf.scanErrs) < trackGainMaxErrors {
-			q.bf.scanErrs = append(q.bf.scanErrs, fmt.Sprintf(format, a...))
-		}
-		q.mu.Unlock()
-	}
+// scanPause gives a walk over a library its waiting, the same as a job's: no stat() on a stick while a deck needs it. It is
+// called before each step and says whether to go on.
+func (q *trackGainQueue) scanPause(ctx context.Context, t *resourceguard.Throttle) func() bool {
 	var last time.Time
-	pause := func() bool { // the same waiting as a job's: no stat() on a stick while a deck needs it
+	return func() bool {
 		if t != nil && t.Tick() != nil {
 			return false
 		}
 		if q.busy != nil && time.Since(last) >= q.holdPoll {
-			// Not preempted by a load's job: the scan only reads the library and stats files.
-			if ok, _ := q.waitIdle("", true, false); !ok {
+			// Not preempted by a load's job: the walk only reads the library and stats files.
+			if ok, _ := q.waitIdle(nil, "", false); !ok {
 				return false
 			}
 			last = time.Now()
 		}
 		return ctx.Err() == nil
 	}
+}
+
+// trackGainScan walks the mounted libraries and queues the tracks that have no valid reading.
+func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q *trackGainQueue, run uint64) {
+	var err error
+	defer func() { q.scanFinished(run, err) }()
+	scanErr := func(format string, a ...any) {
+		q.mu.Lock()
+		if q.bf.run == run && len(q.bf.scanErrs) < trackGainMaxErrors {
+			q.bf.scanErrs = append(q.bf.scanErrs, fmt.Sprintf(format, a...))
+		}
+		q.mu.Unlock()
+	}
+	pause := q.scanPause(ctx, t)
 	// Every Track id of each library, for dropping the readings of tracks that left it once the scan is through.
 	libs := streamedRowLibraries(s.shadow.dataRoot, s.shadow.mediaRoot)
 	present := trackGainPresent(libs)
@@ -203,8 +211,10 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 		first[mdb] = lib
 		uuid := lib.uuid
 		q.mu.Lock()
-		q.bf.libs++
-		q.bf.rows += len(rows)
+		if q.bf.run == run {
+			q.bf.libs++
+			q.bf.rows += len(rows)
+		}
 		q.mu.Unlock()
 		// A drive library first hands over the readings its drive copy has (made on another deck, or before a reset).
 		s.loudnessDriveSync(ctx, mdb, loudnessDriveImport)
@@ -214,6 +224,7 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 			continue
 		}
 		libDir := filepath.Dir(filepath.Dir(mdb))
+		songs, have, other := 0, 0, 0 // for the log: other: a reading of the same number, but for a file of another size or time
 		for _, r := range rows {
 			if !pause() {
 				err = ctx.Err()
@@ -227,21 +238,38 @@ func (s *Server) trackGainScan(ctx context.Context, t *resourceguard.Throttle, q
 			if e != nil {
 				continue
 			}
+			songs++
 			q.mu.Lock()
-			q.bf.local++
+			if q.bf.run == run {
+				q.bf.local++
+			}
 			q.mu.Unlock()
-			if en, ok := idx[r.id]; ok && en.ValidFor(fi) {
+			en, ok := idx[r.id]
+			if ok && trackGainValidFor(en, fi, file) {
+				have++
 				q.mu.Lock()
-				q.bf.have++
+				if q.bf.run == run {
+					q.bf.have++
+				}
 				q.mu.Unlock()
 				continue
 			}
-			if q.enqueue(&trackGainJob{key: trackGainKey{uuid, r.id}, file: file, bulk: true, backfill: true}) {
+			if ok {
+				other++
+			}
+			if ctx.Err() != nil {
+				err = ctx.Err()
+				return
+			}
+			if q.enqueue(&trackGainJob{key: trackGainKey{uuid, r.id}, file: file, bulk: true, backfill: true, mdb: mdb}) {
 				q.mu.Lock()
-				q.bf.total++
+				if q.bf.run == run {
+					q.bf.total++
+				}
 				q.mu.Unlock()
 			}
 		}
+		log.Printf("track-gain: library %s (%s): %d songs, %d have a reading, %d more a reading of another version of the file", uuid, filepath.Base(loudnessDriveRoot(mdb)), songs, have, other)
 	}
 	if incomplete {
 		return
@@ -288,11 +316,10 @@ func readTrackGainLib(ctx context.Context, mdb string) (trackGainLib, []scanRow,
 	if err != nil || !before.Mode().IsRegular() {
 		return trackGainLib{}, nil, errNoLibrary
 	}
-	uuid, rows, ids, err := trackGainLibraryRows(ctx, mdb)
+	uuid, rows, ids, seq, err := trackGainLibraryRows(ctx, mdb)
 	if err != nil {
 		return trackGainLib{}, nil, err
 	}
-	seq := trackGainTrackSeq(ctx, mdb)
 	after, err := os.Stat(mdb)
 	if err != nil || !os.SameFile(before, after) {
 		return trackGainLib{}, nil, errLibraryUnreadable // replaced while it was read
@@ -301,21 +328,6 @@ func readTrackGainLib(ctx context.Context, mdb string) (trackGainLib, []scanRow,
 		readTrackGainLibHook(mdb)
 	}
 	return trackGainLib{uuid: uuid, ids: ids, seq: seq, file: after}, rows, nil
-}
-
-// trackGainTrackSeq is the highest Track id the library ever gave out (Engine's Track id is AUTOINCREMENT and never
-// reused), or 0 when the library has no such record (then the highest id read stands in for it).
-func trackGainTrackSeq(ctx context.Context, mdb string) int64 {
-	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1000)")
-	if err != nil {
-		return 0
-	}
-	defer db.Close()
-	var seq sql.NullInt64
-	if db.QueryRowContext(ctx, "SELECT seq FROM sqlite_sequence WHERE name = 'Track'").Scan(&seq) != nil || !seq.Valid {
-		return 0
-	}
-	return seq.Int64
 }
 
 // readTrackGainLibHook is called after each library read for a prune (tests).
@@ -430,34 +442,32 @@ func (s *Server) trackGainPruneLibrary(ctx context.Context, uuid string) {
 	s.trackGainPruneVerified(ctx, first, uuid)
 }
 
-// trackGainLibraryRows reads, read only, the library's uuid, its Track rows that have a path, and the ids of all its
-// Track rows (nil when a row could not be read: the list is then not complete). The database is closed again before
-// anything is looked up on the volume.
-func trackGainLibraryRows(ctx context.Context, mdb string) (string, []scanRow, []int64, error) {
+// trackGainLibraryRows reads the library's UUID, Track paths, all Track IDs (nil if incomplete), and its
+// AUTOINCREMENT mark using one read-only connection. The database is closed before other work on the volume.
+func trackGainLibraryRows(ctx context.Context, mdb string) (string, []scanRow, []int64, int64, error) {
 	if st, err := os.Stat(mdb); err != nil || !st.Mode().IsRegular() {
-		return "", nil, nil, errNoLibrary
+		return "", nil, nil, 0, errNoLibrary
 	}
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: mdb}).String()+"?mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(1000)")
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, 0, err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	var uuid sql.NullString
 	if err := db.QueryRowContext(ctx, "SELECT uuid FROM Information LIMIT 1").Scan(&uuid); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", nil, nil, errNoLibrary
+			return "", nil, nil, 0, errNoLibrary
 		}
-		return "", nil, nil, errLibraryUnreadable
+		return "", nil, nil, 0, errLibraryUnreadable
 	}
 	if !uuid.Valid || uuid.String == "" {
-		return "", nil, nil, errNoLibrary
+		return "", nil, nil, 0, errNoLibrary
 	}
 	rs, err := db.QueryContext(ctx, "SELECT id, path FROM Track ORDER BY id")
 	if err != nil {
-		return uuid.String, nil, nil, err
+		return uuid.String, nil, nil, 0, err
 	}
-	defer rs.Close()
 	var rows []scanRow
 	ids := []int64{}
 	for rs.Next() {
@@ -477,8 +487,19 @@ func trackGainLibraryRows(ctx context.Context, mdb string) (string, []scanRow, [
 			rows = append(rows, scanRow{id: id, path: path.String})
 		}
 	}
+	rsErr := rs.Err()
+	_ = rs.Close() // Release the single connection before reading the sequence.
+	if rsErr != nil {
+		return uuid.String, nil, nil, 0, rsErr
+	}
+	// If the library has no AUTOINCREMENT record, its highest observed ID stands in for it.
+	var seq sql.NullInt64
+	var trackSeq int64
+	if db.QueryRowContext(ctx, "SELECT seq FROM sqlite_sequence WHERE name = 'Track'").Scan(&seq) == nil && seq.Valid {
+		trackSeq = seq.Int64
+	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].id < rows[j].id })
-	return uuid.String, rows, ids, rs.Err()
+	return uuid.String, rows, ids, trackSeq, nil
 }
 
 func (s *Server) trackGainBackfillPost(w http.ResponseWriter, r *http.Request) {

@@ -107,7 +107,8 @@ LOG IN	登录	登入	INICIAR SESIÓN
 LOG OUT	退出登录	登出	CERRAR SESIÓN
 Label	厂牌	廠牌	Sello
 Metadata edit was not saved	元数据修改未保存	中繼資料修改未儲存	No se guardó la edición de metadatos
-Queued until the drive is inserted	已排队，插入磁盘后写入	已排隊，插入磁碟後寫入	En cola hasta insertar la unidad
+Saved to the drive at Eject	弹出磁盘时写入	退出磁碟時寫入	Se guarda en la unidad al expulsarla
+Saved at the next start	下次启动时写入	下次啟動時寫入	Se guarda en el próximo inicio
 Large	大	大	Grande
 Legal	法律信息	法律資訊	Legal
 Lighting	灯光	燈光	Iluminación
@@ -370,6 +371,8 @@ Stems FX Pads	分轨效果打击垫	分軌效果打擊墊	Pads de Stems FX
 In Stems mode, pads 5-8 take out one part and leave its echo	分轨模式下，打击垫 5-8 去掉一个分轨并留下它的回声	分軌模式下，打擊墊 5-8 拿掉一個分軌並留下它的回聲	En el modo Stems, los pads 5-8 quitan una parte y dejan su eco
 In Stems mode, Shift + pad takes out one part and leaves its echo	分轨模式下，Shift + 打击垫去掉一个分轨并留下它的回声	分軌模式下，Shift + 打擊墊拿掉一個分軌並留下它的回聲	En el modo Stems, Shift + pad quita una parte y deja su eco
 Show EQ/Stems Mode Badges	显示 EQ/分轨模式标识	顯示 EQ/分軌模式標識	Mostrar indicadores de modo EQ/Stems
+Playlist Buttons (A B C)	歌单按钮（A B C）	歌單按鈕（A B C）	Botones de listas (A B C)
+Playlist Bank at the top of the library: tap opens, hold saves, SHIFT + tap clears	曲库顶部的 Playlist Bank：点按打开，长按保存，SHIFT + 点按清除	曲庫頂端的 Playlist Bank：點按開啟，長按儲存，SHIFT + 點按清除	Playlist Bank arriba en la biblioteca: toque abre, mantener guarda, SHIFT + toque borra
 Color FX Style	先锋风格效果 (Color FX)	先鋒風格效果 (Color FX)	Estilo Color FX
 Color FX Engine	Color FX 引擎	Color FX 引擎	Motor Color FX
 New	新引擎	新引擎	Nuevo
@@ -414,6 +417,8 @@ Loading	正在加载	正在載入	Cargando
 Waiting for source analysis	等待源碟机分析波形	等待來源碟機分析波形	Esperando el análisis de la fuente
 No source analysis yet; stopped waiting.	源碟机暂无分析数据，已停止等待。	來源碟機暫無分析資料，已停止等待。	Sin análisis de la fuente aún; se dejó de esperar.
 Failed to open file within appropriate time.	未能在规定时间内打开文件。	未能在規定時間內開啟檔案。	No se pudo abrir el archivo a tiempo.
+The rest of this song did not come in. Load it again.	这首歌的其余部分没有接收完，请重新载入。	這首歌的其餘部分沒有接收完，請重新載入。	El resto de esta canción no ha llegado. Cárgala otra vez.
+The network is slower than this song	网络比这首歌慢	網路比這首歌慢	La red va más lenta que esta canción
 Could not load via network.	无法通过网络加载。	無法透過網路載入。	No se pudo cargar por la red.
 Retrying…	正在重试…	正在重試…	Reintentando…
 Streaming: no file to copy from CDJ.	流媒体：CDJ 无文件可拷贝。	串流：CDJ 無檔案可複製。	Streaming: no hay archivo que copiar del CDJ.
@@ -634,8 +639,15 @@ Echo Beats	Echo 拍数	Echo 拍數	Beats del eco
 Auto Mix	自动混音	自動混音	Auto Mix
 Auto Mix in Time	自动混音对拍	自動混音對拍	Auto Mix a tempo
 Auto Mix Length	自动混音长度	自動混音長度	Duración de Auto Mix
+Auto Mix Style	自动混音方式	自動混音方式	Estilo de Auto Mix
+Fade	淡入淡出	淡入淡出	Fundido
+EQ Light	轻量 EQ	輕量 EQ	EQ ligero
+Auto Mix Range	自动混音变速范围	自動混音變速範圍	Rango de Auto Mix
+As the Deck	同碟机	同碟機	Como el deck
+Auto Mix: raise the fader of Deck %1	自动混音：推高碟轨 %1 的推子	自動混音：推高碟軌 %1 的推桿	Auto Mix: sube el fader del Deck %1
+Auto Mix: move the crossfader toward Deck %1	自动混音：将交叉推子移向碟轨 %1	自動混音：將交叉推桿移向碟軌 %1	Auto Mix: mueve el crossfader hacia el Deck %1
 Back to Own BPM	恢复原 BPM	恢復原 BPM	Volver a su BPM
-The next song of the list comes in on a free deck with its fader up. Touch a deck or a fader and it lets go	歌单的下一首在推子推起的空闲碟机上进歌。碰一下碟机或推子，它就松手	歌單的下一首在推桿推起的空閒碟機上進歌。碰一下碟機或推桿，它就放手	La siguiente canción de la lista entra en un deck libre con el fader subido. Toca un deck o un fader y se aparta
+The next song comes in on a free deck with its fader up: the one you have ready there, from where you left it, else the list's next. Touch a deck or a channel fader and it lets go	下一首在推子推起的空闲碟机上进歌：你备好的那首从你停的位置进，否则进歌单下一首。碰一下碟机或通道推子，它就松手	下一首在推桿推起的空閒碟機上進歌：你備好的那首從你停的位置進，否則進歌單下一首。碰一下碟機或聲道推桿，它就放手	La siguiente canción entra en un deck libre con el fader subido: la que tengas preparada, desde donde la dejaste, o la de la lista. Toca un deck o un fader de canal y se aparta
 Automix DJ (a Mod) is on. Switch it off to use Auto Mix	模组 Automix DJ 已开启。关闭它才能使用自动混音	模組 Automix DJ 已開啟。關閉它才能使用自動混音	El Mod Automix DJ está activado. Desactívalo para usar Auto Mix
 2 Bars	2 小节	2 小節	2 compases
 4 Bars	4 小节	4 小節	4 compases
@@ -827,6 +839,7 @@ Warning	警告	警告	Aviso
 Welcome to Engine DJ	欢迎使用 Engine DJ	歡迎使用 Engine DJ	Te damos la bienvenida a Engine DJ
 Would you like to stop the current download to load this new track?	要停止当前下载并加载这首新曲目吗？	要停止目前下載並載入這首新曲目嗎？	¿Quieres detener la descarga actual para cargar esta pista nueva?
 Your recording was saved to the destination	录音已保存到目标位置	錄音已儲存到目標位置	Tu grabación se ha guardado en el destino
+Recording was not saved.	录音未保存。	錄音未儲存。	No se guardó la grabación.
 and use the code below to activate this device.	并输入下面的代码激活这台设备。	並輸入下方的代碼啟用這台裝置。	e introduce el código de abajo para activar este dispositivo.
 High-speed SD card	高速 SD 卡模式	高速 SD 卡模式	Tarjeta SD de alta velocidad
 Experimental: faster SD card reading (about 2x). Turn off if the SD card is not recognised.	实验性：加快 SD 卡读取速度（约 2 倍）。若无法识别 SD 卡请关闭。	實驗性：加快 SD 卡讀取速度（約 2 倍）。若無法辨識 SD 卡請關閉。	Experimental: lectura más rápida de tarjetas SD (aprox. 2x). Desactívalo si no se reconoce la tarjeta SD.
@@ -1015,12 +1028,17 @@ Delete Stems?	删除 Stems？	刪除 Stems？	¿Borrar Stems?
 Delete the Stems of this track? They are not analyzed again.	删除此曲目的 Stems？删除后不会重新分析。	刪除此曲目的 Stems？刪除後不會重新分析。	¿Borrar los Stems de esta pista? No se analizarán de nuevo.
 The Stems were deleted.	Stems 已删除。	Stems 已刪除。	Se borraron los Stems.
 Deleting the Stems did not finish. Check the track in the Stems list.	删除 Stems 未完成。请在 Stems 分轨列表中检查该曲目。	刪除 Stems 未完成。請在 Stems 分軌列表中檢查該曲目。	No terminó el borrado de los Stems. Revisa la pista en la lista de Stems.
+Engine did not remove the old Stems. Nothing was changed.	Engine 没有删除旧的 Stems，一切保持原样。	Engine 沒有刪除舊的 Stems，一切保持原樣。	Engine no borró los Stems anteriores. No se cambió nada.
 This track is loaded on a deck. Eject it from every deck before deleting its Stems.	此曲目已载入碟轨。请先从所有碟轨弹出，再删除其 Stems。	此曲目已載入碟軌。請先從所有碟軌彈出，再刪除其 Stems。	La pista está cargada en un deck. Expúlsala de todos los decks antes de borrar sus Stems.
 Delete Stems is already running. Wait for it to finish.	正在删除 Stems，请等待其完成。	正在刪除 Stems，請等待其完成。	Ya se están borrando los Stems. Espera a que termine.
 Delete Stems is not available.	无法使用删除 Stems。	無法使用刪除 Stems。	Borrar Stems no está disponible.
 HTDemucs	HTDemucs	HTDemucs	HTDemucs
 HPSS	HPSS	HPSS	HPSS
 Deck	本机	本機	Deck
+HTDemucs, standard quality	HTDemucs，标准音质	HTDemucs，標準音質	HTDemucs, calidad estándar
+HTDemucs, high quality	HTDemucs，高音质	HTDemucs，高音質	HTDemucs, alta calidad
+Deck, basic quality (HPSS)	本机，基础音质（HPSS）	本機，基礎音質（HPSS）	Deck, calidad básica (HPSS)
+Engine DJ Desktop	Engine DJ Desktop	Engine DJ Desktop	Engine DJ Desktop
 Desktop	桌面版	桌面版	Desktop
 This track changed or could not be checked. Open it again from the list and try again.	此曲目已变化或无法确认。请从列表重新打开该曲目后再试。	此曲目已變化或無法確認。請從列表重新開啟該曲目後再試。	La pista cambió o no se pudo comprobar. Ábrela de nuevo desde la lista e inténtalo otra vez.
 This track changed after its Stems were removed. Open it again from the list and tap Stems to analyze it.	此曲目的 Stems 删除后曲目发生了变化。请从列表重新打开该曲目，再点按 Stems 进行分析。	此曲目的 Stems 刪除後曲目發生了變化。請從列表重新開啟該曲目，再點按 Stems 進行分析。	La pista cambió después de quitar sus Stems. Ábrela de nuevo desde la lista y toca Stems para analizarla.
@@ -1034,6 +1052,8 @@ Always read-only	始终只读	始終唯讀	Siempre solo lectura
 Always normal	始终正常	始終正常	Siempre normal
 Use %1 read-only?	以只读方式使用 %1？	以唯讀方式使用 %1？	¿Usar %1 en solo lectura?
 APFS drives (read-only, experimental)	APFS 驱动器（只读，实验性）	APFS 磁碟（唯讀，實驗性）	Unidades APFS (solo lectura, experimental)
+Full: library on this unit	已满：曲库存放在本机	已滿：曲庫存放在本機	Llena: biblioteca en este equipo
+No room for the rekordbox library on the drive or this unit	存储设备和本机都没有空间存放 rekordbox 曲库	儲存裝置和本機都沒有空間存放 rekordbox 曲庫	Sin espacio para la biblioteca de rekordbox en la unidad ni en este equipo
 Jog Nudge Curve	转盘微调曲线	轉盤微調曲線	Curva de nudge del jog
 Jog Max Bend	转盘最大弯音	轉盤最大彎音	Bend máximo del jog
 CDJ	CDJ	CDJ	CDJ
@@ -1060,6 +1080,10 @@ Only MIC 1 (left) arrives, MIC 2 (right) is silent, and the switch on the back s
 The switch on the back lets through either AUX or MIC 2, not both, so this unit takes one turntable at a time: on AUX with the switch at AUX, or on MIC 1 and MIC 2 with the switch at MIC 2.	背面的开关只让 AUX 或 MIC 2 其中一路通过，所以这台设备一次只能接一台唱机：开关在 AUX 时用 AUX，开关在 MIC 2 时用 MIC 1 和 MIC 2。	背面的開關只讓 AUX 或 MIC 2 其中一路通過，所以這台設備一次只能接一台唱盤：開關在 AUX 時用 AUX，開關在 MIC 2 時用 MIC 1 和 MIC 2。	El interruptor trasero deja pasar AUX o MIC 2, no ambos, así que esta unidad admite un solo tocadiscos a la vez: en AUX con el interruptor en AUX, o en MIC 1 y MIC 2 con el interruptor en MIC 2.
 Only MIC 2 (right) arrives, MIC 1 (left) is silent: check its cable.	只有 MIC 2（右）有信号，MIC 1（左）没有声音：请检查它的连接线。	只有 MIC 2（右）有訊號，MIC 1（左）沒有聲音：請檢查它的連接線。	Solo llega MIC 2 (derecha), MIC 1 (izquierda) está en silencio: revisa su cable.
 Only MIC 1 (left) arrives, MIC 2 (right) is silent: check its cable.	只有 MIC 1（左）有信号，MIC 2（右）没有声音：请检查它的连接线。	只有 MIC 1（左）有訊號，MIC 2（右）沒有聲音：請檢查它的連接線。	Solo llega MIC 1 (izquierda), MIC 2 (derecha) está en silencio: revisa su cable.
+Deck %1: only the left side of its record arrives, the right side is silent: check the needle, the headshell and the plug.	碟轨 %1：唱片只有左声道有信号，右声道没有声音：请检查唱针、唱头壳和插头。	碟軌 %1：唱片只有左聲道有訊號，右聲道沒有聲音：請檢查唱針、唱頭殼和插頭。	Deck %1: solo llega el lado izquierdo de su disco, el derecho está en silencio: revisa la aguja, el portacápsulas y el conector.
+Deck %1: only the right side of its record arrives, the left side is silent: check the needle, the headshell and the plug.	碟轨 %1：唱片只有右声道有信号，左声道没有声音：请检查唱针、唱头壳和插头。	碟軌 %1：唱片只有右聲道有訊號，左聲道沒有聲音：請檢查唱針、唱頭殼和插頭。	Deck %1: solo llega el lado derecho de su disco, el izquierdo está en silencio: revisa la aguja, el portacápsulas y el conector.
+Deck %1: its control record is not recognised: clean the needle, or set its DVS to Auto.	碟轨 %1：无法识别它的时间码唱片：请清洁唱针，或把它的 DVS 设为自动。	碟軌 %1：無法識別它的時間碼唱片：請清潔唱針，或把它的 DVS 設為自動。	Deck %1: no se reconoce su disco de control: limpia la aguja o pon su DVS en Automático.
+Deck %1: there is sound on its input, but no control record in it. For other music, set its DVS to Off.	碟轨 %1：输入有声音，但不是时间码唱片。要播放其他音乐，请把它的 DVS 设为“关”。	碟軌 %1：輸入有聲音，但不是時間碼唱片。要播放其他音樂，請把它的 DVS 設為「關」。	Deck %1: hay sonido en su entrada, pero ningún disco de control. Para otra música, pon su DVS en Desactivado.
 Track start	曲目起点	曲目起點	Inicio de la pista
 Track start: the track begins this far into a control vinyl. Put the needle down before that and the track waits at its beginning, in silence, until the record gets there: with 10 s and the needle at 3 s, for seven seconds. PLAY starts it at once. A control CD has no such part.	曲目起点：时间码黑胶走到这个秒数时，曲目才开始。唱针落在它前面，曲目就停在开头、没有声音，直到唱片走到那里：选 10 秒、唱针落在第 3 秒，就等 7 秒。按 PLAY 立即开始。时间码 CD 没有这一段。	曲目起點：時間碼黑膠走到這個秒數時，曲目才開始。唱針落在它前面，曲目就停在開頭、沒有聲音，直到唱片走到那裡：選 10 秒、唱針落在第 3 秒，就等 7 秒。按 PLAY 立即開始。時間碼 CD 沒有這一段。	Inicio de la pista: la pista empieza cuando el vinilo de control llega a este segundo. Si bajas la aguja antes, la pista espera en silencio en su comienzo hasta que el disco llegue: con 10 s y la aguja en 3 s, siete segundos. PLAY la inicia enseguida. Un CD de control no tiene esa parte.
 Serato	Serato	Serato	Serato
@@ -1132,3 +1156,8 @@ Key Shift	键位变调	鍵位變調	Cambio de tono
 Key Only	仅变调	僅變調	Solo tono
 Key 0	原调	原調	Tono 0
 CPU Profile	CPU 调度模式	CPU 排程模式	Perfil de CPU
+This drive is read-only, so no Stems can be made for this song.	这个驱动器是只读的，无法为这首歌生成 Stems。	這個磁碟機是唯讀的，無法為這首歌產生 Stems。	Esta unidad es de solo lectura, así que no se pueden crear Stems para esta canción.
+The drive is full, so no Stems can be made for this song.	驱动器已满，无法为这首歌生成 Stems。	磁碟機已滿，無法為這首歌產生 Stems。	La unidad está llena, así que no se pueden crear Stems para esta canción.
+This file could not be added to the library, so no Stems can be made for it.	无法把这个文件加入曲库，因此不能为它生成 Stems。	無法將這個檔案加入曲庫，因此不能為它產生 Stems。	No se pudo añadir este archivo a la biblioteca, así que no se pueden crear Stems para él.
+This song is in the Stems queue already.	这首歌已经在 Stems 队列中。	這首歌已經在 Stems 佇列中。	Esta canción ya está en la cola de Stems.
+Engine could not read this file, so no Stems can be made for it.	Engine 无法读取这个文件，因此不能为它生成 Stems。	Engine 無法讀取這個檔案，因此不能為它產生 Stems。	Engine no pudo leer este archivo, así que no se pueden crear Stems para él.

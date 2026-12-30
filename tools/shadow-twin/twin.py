@@ -18,6 +18,7 @@ import legacy_names as legacy
 import argparse
 import concurrent.futures
 import datetime
+import gzip
 import json
 import os
 import re
@@ -37,18 +38,38 @@ LAB = Path(os.environ.get("SHADOW_TWIN_LAB", legacy.LAB))
 BOARD = os.environ.get("SHADOW_TWIN_BOARD", "JP07")
 BOARDS = {  # image in the lab, 64-bit, audio outputs of its card
     "JP07": ("fw-5.4.0/SC5000-5.4.0-Update.img", False, 4),
+    "JP08": ("fw-5.4.0/SC5000M-5.4.0-Update.img", False, 4),
     "JP13": ("fw-5.4.0/SC6000-5.4.0-Update.img", False, 4),
+    "JP14": ("fw-5.4.0/SC6000M-5.4.0-Update.img", False, 4),
     "JC11": ("fw-5.4.0/PRIME4-5.4.0-Update.img", False, 8),
-    "JP11": ("fw-5.4.0/SC5000-5.4.0-Update.img", False, 8),
+    "JC16": ("fw-5.4.0/PRIME2-5.4.0-Update.img", False, 8),
+    "JP11": ("fw-5.4.0/PRIMEGO-5.4.0-Update.img", False, 8),
+    "NH08": ("fw-5.4.0/MIXSTREAMPRO-5.4.0-Update.img", False, 4),  # its Engine writes four channels
+    "JP20": ("fw-5.4.0/SCLIVE2-5.4.0-Update.img", False, 8),
     "JP21": ("fw-5.4.0/SCLIVE4-5.4.0-Update.img", False, 8),
+    "JC11S": ("fw-5.4.0-gen2/PRIME4PLUS-5.4.0-Update.img", False, 8),
+    "JP11S": ("fw-5.4.0-gen2/PRIMEGOPLUS-5.4.0-Update.img", False, 8),
+    "NH08S": ("fw-5.4.0-gen2/MIXSTREAMPROPLUS-5.4.0-Update.img", False, 4),
+    "NH10": ("fw-5.4.0-gen2/MIXSTREAMPROGO-5.4.0-Update.img", False, 8),
     "JP24": ("fw-5.4.0-gen2/PRIME4G2-5.4.0-Update.img", True, 8),
     "RMZ2": ("fw-5.4.0-gen2/SYSTEMONE-5.4.0-Update.img", True, 8),
 }
 BOARD_IMG, ARM64, SBX_OUT = BOARDS[BOARD]
-GEN2 = BOARD in ("JP21", "JP24", "RMZ2")
-PLAYER = BOARD in ("JP07", "JP13")  # has a role beside another one; the others are ready without
+GEN2 = BOARD in ("JP20", "JP21", "JC11S", "JP11S", "NH08S", "NH10", "JP24", "RMZ2")
+PLAYER = BOARD in ("JP07", "JP08", "JP13", "JP14")  # has a role beside another one; the others are ready without
+# The sound card a model's Engine looks for, where it is not named as the model: with another one no deck loads.
+CARD_NAME = {"JP08": "JP07", "JP13": "JP07", "JP14": "JP07", "JC11": "PRIME 4 Audio", "JC11S": "PRIME 4 Audio", "JP11S": "JP11",
+             "NH08S": "NH08"}.get(BOARD, BOARD)
+# The second word of a second-generation model's device tree, where it has one.
+SECOND_COMPATIBLE = {"JP21": "az05", "NH10": "az05", "JC11S": "az01"}.get(BOARD, "")
+BATTERY = BOARD in ("JP11", "JP11S", "NH10")  # without mains power and a full battery these switch themselves off
 # SHADOW_TWIN_CARD=card0: a 64-bit model draws on that DRM card, slowly, for screenshots. Without it, offscreen.
 SCREEN64 = BOARD in ("JP24", "RMZ2") and bool(os.environ.get("SHADOW_TWIN_CARD"))
+# SHADOW_TWIN_GEN2_DRAW=1: a 32-bit second-generation model draws on the card with its own Mesa, as stem-fx-sandbox.sh has it.
+SCREEN32 = GEN2 and not ARM64 and os.environ.get("SHADOW_TWIN_GEN2_DRAW") == "1"
+# The others of the second generation draw offscreen: on the screen the unit has (SHADOW_TWIN_OFFSCREEN=<width>x<height> for another one). Without it Qt gives them
+# a square of 800 x 800: two rows less in a list, and a finger that is meant for a star lands beside it.
+OFFSCREEN = GEN2 and not (SCREEN64 or SCREEN32)
 CC = "gcc" if ARM64 else "arm-linux-gnueabihf-gcc"
 # SHADOW_TWIN_FW / SHADOW_TWIN_QRC select the Engine under test (image and qrc dir). The hook no longer knows 5.3.0.
 FW_IMG = Path(os.environ.get("SHADOW_TWIN_FW", str(LAB / BOARD_IMG)))
@@ -582,6 +603,10 @@ def start_namespace_holder(side: str, src_dir: Path) -> int:
         (sdir / "tmp/panel-rotation").write_bytes(panel.to_bytes(4, "big"))
         screen_cfg["outputs"] = [{"name": "qt_Headless", "rotation": "/tmp/panel-rotation", "primary": True, "virtualIndex": 0}]
     (sdir / "ScreenConfiguration.json").write_text(json.dumps(screen_cfg, indent=2))
+    if OFFSCREEN:
+        w, h = map(int, os.environ.get("SHADOW_TWIN_OFFSCREEN", "800x1280" if BOARD == "RMZ2" else "1280x800").split("x"))
+        (sdir / "tmp/screen.json").write_text(json.dumps({"screens": [
+            {"name": "panel", "x": 0, "y": 0, "width": w, "height": h, "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}]}))
     irqs = {41: "ttyS0", 42: "dwc3", 43: "fea10000.dma-controller"} if ARM64 else {41: "ttyS0"}
     (sdir / "interrupts").write_text("           CPU0\n" + "".join(f" {n}:        100     GICv2  32 Level     {name}\n" for n, name in irqs.items()))
     # A second-generation rootfs draws offscreen, or with its own Mesa (engine_command): the host's stays out of it.
@@ -633,7 +658,7 @@ for d in class devices bus; do
     mount --bind "/sys/$d" "$R/sys/$d"
     mount -o remount,bind,ro "$R/sys/$d"
 done
-if [ {BOARD} = JP11 ]; then # mains power and a full battery, or a PRIME GO switches itself off
+if [ {int(BATTERY)} = 1 ]; then # mains power and a full battery, or a PRIME GO switches itself off
     mount -t tmpfs tmpfs "$R/sys/class/power_supply"
     mkdir -p "$R/sys/class/power_supply/az01-ac-power" "$R/sys/class/power_supply/sbs-3-000b"
     echo Mains > "$R/sys/class/power_supply/az01-ac-power/type"; echo 1 > "$R/sys/class/power_supply/az01-ac-power/online"
@@ -642,7 +667,7 @@ if [ {BOARD} = JP11 ]; then # mains power and a full battery, or a PRIME GO swit
 fi
 mkdir -p "$R/sys/firmware/devicetree/base"
 printf {BOARD} > "$R/sys/firmware/devicetree/base/inmusic,product-code"
-printf 'inmusic,{BOARD.lower()}\\0rockchip,{"rk3588" if ARM64 and not SCREEN64 else "rk3288"}\\0' > "$R/sys/firmware/devicetree/base/compatible"
+printf 'inmusic,{BOARD.lower()}\\0{f"inmusic,{SECOND_COMPATIBLE}" + chr(92) + "0" if SECOND_COMPATIBLE else ""}rockchip,{"rk3588" if ARM64 and not SCREEN64 else "rk3288"}\\0' > "$R/sys/firmware/devicetree/base/compatible"
 
 mount -t proc proc "$R/proc"
 mount --bind "$SDIR/interrupts" "$R/proc/interrupts"
@@ -740,11 +765,11 @@ def engine_command(sdir: Path, extra_env: str = "", extra_args: str = "") -> str
         "HOME=/tmp/home "
         f"LD_LIBRARY_PATH={libs} "
         f"LD_PRELOAD={preload}/tmp/alsa-null-fixture.so:{hook} "
-        # An SC6000's sound card has the SC5000's name. With another one Engine opens none, and no song ever gets onto a deck.
-        f"SBX_CARD='{ {'JP13': 'JP07', 'JC11': 'PRIME 4 Audio'}.get(BOARD, BOARD)}' SBX_OUT={SBX_OUT} SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
+        # An SC6000's sound card has the SC5000's name (CARD_NAME). With another one Engine opens none, and no song ever gets onto a deck.
+        f"SBX_CARD='{CARD_NAME}' SBX_OUT={SBX_OUT} SBX_IN=2 SBX_CLOCK_HZ=48000 SBX_HEADLESS_VSYNC=1 "
         f"SBX_NO_DRAW={os.environ.get('SHADOW_TWIN_NO_DRAW', '0')} "
         # A second-generation rootfs draws offscreen, as in release-gate-gen2.sh (no screenshots, SCREEN64 aside).
-        + ("QT_QPA_PLATFORM=offscreen " if GEN2 and not SCREEN64 else "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms ") +
+        + ("QT_QPA_PLATFORM=offscreen:configfile=/tmp/screen.json " if OFFSCREEN else "QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms ") +
         "LIBGL_ALWAYS_SOFTWARE=1 "
         + ("" if ARM64 else "GALLIUM_DRIVER=llvmpipe ") +  # the 64-bit rootfs's Mesa draws in software with softpipe only
         "LP_NUM_THREADS=2 "
@@ -817,7 +842,7 @@ def start_services(side: str, src_dir: Path | None = None, ask_ui: bool = True) 
                 dst.unlink(missing_ok=True)
 
     # Install latest enginex-suite (as shadow-twin-sync + stream-sync symlink) and alsa-null-fixture.so
-    for f in ("shadow-twin-sync", "stream-sync", "alsa-null-fixture.so", "alsa-clock.txt"):
+    for f in ("shadow-twin-sync", "stream-sync", "alsa-null-fixture.so", "alsa-clock.txt", "enginex-suite.gz"):
         (sdir / "tmp" / f).unlink(missing_ok=True)
     shutil.copy2(WORK / "bin/enginex-suite", sdir / "tmp/shadow-twin-sync")
     (sdir / "tmp/stream-sync").symlink_to("shadow-twin-sync")
@@ -826,8 +851,13 @@ def start_services(side: str, src_dir: Path | None = None, ask_ui: bool = True) 
     (sdir / "tmp/ui-eval.js").write_text("noop\nvoid 0;\n")
     (sdir / "tmp/engine_runguard.lock").unlink(missing_ok=True)
 
+    # The suite executable is staged directly for the sandbox services.  The guard's
+    # stock launcher still expects its read-only archive, so provide the same bytes
+    # under /tmp instead of emitting a missing-archive error on every start.
+    with gzip.open(sdir / "tmp/enginex-suite.gz", "wb", compresslevel=1) as archive:
+        archive.write((WORK / "bin/enginex-suite").read_bytes())
     # Run engine-ui-guard pre (writes /run/enginex-assignments/role, StreamingAccounts.json, etc.)
-    subprocess.run(ns_chroot_cmd(side, "/etc/enginex/engine-ui-guard pre"), check=True)
+    subprocess.run(ns_chroot_cmd(side, "ENGINEX_SUITE_SHARE=/tmp /etc/enginex/engine-ui-guard pre"), check=True)
 
     # Start stream-sync (--deemixd="" avoids spawning deemixd; --disable-guard avoids SCHED_IDLE starvation under software GL)
     sync_log = open(sdir / "logs/stream-sync.log", "w")

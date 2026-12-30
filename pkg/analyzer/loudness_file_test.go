@@ -493,14 +493,14 @@ func TestSidecarFileStamp(t *testing.T) {
 	// A line from a library analysis has no stamp and is trusted as before.
 	RecordLoudness(uuid, 6, &Result{LoudnessOK: true, LUFS: -9, SamplePeak: 0.5})
 	e, ok := LookupLoudnessEntry(uuid, 5)
-	if !ok || e.LUFS != -5.65 || e.PeakDB != -0.1 || !e.PeakKnown || e.Source != LoudnessBS1770 || e.Stamp != st || !e.ValidFor(fi) {
+	if !ok || e.LUFS != -5.65 || e.PeakDB != -0.1 || !e.PeakKnown || e.Source != LoudnessBS1770 || e.Stamp != st || !e.ValidFor(fi, false) {
 		t.Fatalf("entry 5 = %+v ok=%v", e, ok)
 	}
 	if l, ok := LookupLoudness(uuid, 5); !ok || l.LUFS != -5.65 { // the old reader still reads it
 		t.Errorf("LookupLoudness of a stamped line: %+v %v", l, ok)
 	}
 	e6, _ := LookupLoudnessEntry(uuid, 6)
-	if e6.Stamp != (FileStamp{}) || !e6.ValidFor(fi) {
+	if e6.Stamp != (FileStamp{}) || !e6.ValidFor(fi, false) {
 		t.Errorf("unstamped line = %+v", e6)
 	}
 	// The file changes (same name, new size or new modification time): the stamped reading no longer stands.
@@ -508,7 +508,7 @@ func TestSidecarFileStamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	fi2, _ := os.Stat(path)
-	if e.ValidFor(fi2) {
+	if e.ValidFor(fi2, false) {
 		t.Error("stamped reading still valid after the size changed")
 	}
 	if err := os.WriteFile(path, []byte("0123456789"), 0o644); err != nil {
@@ -518,7 +518,7 @@ func TestSidecarFileStamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	fi3, _ := os.Stat(path)
-	if fi3.Size() != fi.Size() || e.ValidFor(fi3) {
+	if fi3.Size() != fi.Size() || e.ValidFor(fi3, false) {
 		t.Error("stamped reading still valid after the modification time changed")
 	}
 	idx, err := LoadLoudnessIndex(uuid)

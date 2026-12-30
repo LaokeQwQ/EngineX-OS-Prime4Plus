@@ -4,7 +4,8 @@ what is needed, the real model, and the finished files. No test of the suites: i
   real_run.py stick DRIVE           a library with three songs of 15 seconds
   real_run.py check DRIVE SONGS     so many of them have Stems, and all parts together are the song
   real_run.py ask DRIVE COMMAND...  takes one away again, starts COMMAND at a keyboard and presses Enter at its question
-  real_run.py twice COMMAND...      two windows at once: one installs, the other one waits for it
+  real_run.py looks COMMAND...      asks what there is to do on a computer that has nothing yet: told at once, and nothing is fetched for it
+  real_run.py twice COMMAND...      two windows at once shall make the Stems: one installs, the other one waits for it, and every song is made once
   real_run.py network DRIVE HOST:PORT COMMAND...  starts the helper with COMMAND and sends it two songs at once, as a unit does
   real_run.py somewhere COMMAND...  starts the helper with its tunnel and reaches it over the internet, as a unit somewhere else does
   real_run.py file STEMS NUMBER     this file is the Stems of the stick's song with that number
@@ -134,18 +135,32 @@ def ask(root, *command):
     print('ASK OK')
 
 
+def looks(*command):
+    r = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600)
+    said = r.stdout.decode('utf-8', 'replace')
+    print(said[-3000:])
+    assert r.returncode == 0 and 'without Stems' in said, r.returncode
+    home = Path(os.environ.get('ENGINEX_STEMS_HOME') or Path.home() / '.enginex-stems')
+    fetched = [str(p) for name in ('numpy', 'torch', 'av') for p in home.glob('venv/**/site-packages/' + name)]
+    assert not fetched, fetched
+    print('LOOKS OK')
+
+
 def twice(*command):
     with tempfile.TemporaryDirectory() as d:
         logs = [open(os.path.join(d, str(i)), 'w+b') for i in range(2)]
-        for p in [subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT) for f in logs]:
-            assert p.wait(1800) == 0, p.returncode
+        ends = [p.wait(1800) for p in [subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT) for f in logs]]
         said = []
         for f in logs:
             f.seek(0)
             said.append(f.read().decode('utf-8', 'replace'))
             f.close()
             print('--- one window:\n' + said[-1][-4000:])
-    assert sorted('another window' in t for t in said) == [False, True] and all('without Stems' in t for t in said)
+    assert sorted('another window is getting everything ready' in t for t in said) == [False, True], 'nobody waited, or both did'
+    made = [i for i, t in enumerate(said) if '3 songs made' in t]
+    assert len(made) == 1 and ends[made[0]] == 0, ends
+    other = said[1 - made[0]]  # it finds the drive taken, or everything made
+    assert 'being made already, by another window' in other or 'Nothing to do' in other, other[-500:]
     print('TWICE OK')
 
 
@@ -173,6 +188,18 @@ def network(root, address, *command):
             print('--- the helper:\n' + log.read().decode('utf-8', 'replace')[-4000:])
             log.close()
     print('NETWORK OK')
+
+
+def known(host):
+    """Does Cloudflare's own public name server know this name? When it cannot be asked: yes, so that a fault of ours is never taken for one of theirs."""
+    import json
+    import urllib.request
+    try:
+        ask = urllib.request.Request('https://1.1.1.1/dns-query?type=A&name=' + host, headers={'accept': 'application/dns-json'})
+        return json.load(urllib.request.urlopen(ask, timeout=10))['Status'] != 3
+    except (OSError, ValueError, KeyError) as why:
+        print('the name server could not be asked:', why)
+        return True
 
 
 def somewhere(*command):
@@ -222,6 +249,7 @@ def somewhere(*command):
                     assert more, got
                     got += more
                 return got.decode('utf-8', 'replace')
+            answer = None
             for n in range(6):  # the name is new, and not every server of Cloudflare has it at once
                 try:
                     answer = ask(password)
@@ -229,6 +257,10 @@ def somewhere(*command):
                 except OSError as why:
                     print('try %d: %s' % (n + 1, why))
                     time.sleep(10)
+            if answer is None and not known(host):  # 29 December 2026: for hours the names it gave were never known, not at its own servers either
+                print('SKIPPED: Cloudflare gave an address that it does not know itself')
+                return
+            assert answer is not None, 'the address is known, and nobody could be reached there'
             assert 'HTTP/1.1 200' in answer and '"backend":"htdemucs"' in answer, answer
             for wrong in ('', password[1:], password + '0'):
                 assert ' 401 ' in ask(wrong), wrong
@@ -245,4 +277,4 @@ def somewhere(*command):
 
 
 if __name__ == '__main__':
-    {'stick': stick, 'check': check, 'ask': ask, 'twice': twice, 'file': measure, 'network': network, 'somewhere': somewhere}[sys.argv[1]](*sys.argv[2:])
+    {'stick': stick, 'check': check, 'ask': ask, 'looks': looks, 'twice': twice, 'file': measure, 'network': network, 'somewhere': somewhere}[sys.argv[1]](*sys.argv[2:])

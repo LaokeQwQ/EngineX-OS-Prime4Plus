@@ -13,10 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 // Engine reads this stock Qt logging configuration at startup.
@@ -64,23 +65,23 @@ var (
 	// Drop the whole journal message, including multiline/escaped payloads, when
 	// it carries a credential key-value/header or Bearer token. Non-secret prose
 	// ("early", "token refresh failed", "session expired") is preserved.
-	sensitiveLog = regexp.MustCompile(`(?i)(?:(?:[a-z0-9_-]*(?:token|password|passwd|passphrase|pwd|cookie|authorization|credential|signature|jwt|secret|api[ _-]?key|access[ _-]?code|psk|email)[a-z0-9_-]*|\b(?:[a-z0-9]+[_-])*(?:deezer)?arl(?:[_-][a-z0-9]+)*|\b(?:[a-z0-9]+[_-])*(?:music_u|session|sid)(?:[_-]?id)?)\b\\?["']?\s*[:=]\s*\S|\bbearer\s+\S+)`)
+	sensitiveLog = lazyre.New(`(?i)(?:(?:[a-z0-9_-]*(?:token|password|passwd|passphrase|pwd|cookie|authorization|credential|signature|jwt|secret|api[ _-]?key|access[ _-]?code|psk|email)[a-z0-9_-]*|\b(?:[a-z0-9]+[_-])*(?:deezer)?arl(?:[_-][a-z0-9]+)*|\b(?:[a-z0-9]+[_-])*(?:music_u|session|sid)(?:[_-]?id)?)\b\\?["']?\s*[:=]\s*\S|\bbearer\s+\S+)`)
 	// OAuth device grants and our relay header can carry secrets without a
 	// "token" key. Match specific field names, not generic code= or state=:
 	// those appear in ordinary error and Engine state diagnostics.
-	authFieldLog = regexp.MustCompile(`(?i)\b(?:(?:device|user|auth(?:orization)?|pairing|x-enginex-deck)[ _-]?code|code[ _-]?verifier|(?:console[ _-]?)?pin)\b\\?["']?\s*[:=]\s*\S`)
+	authFieldLog = lazyre.New(`(?i)\b(?:(?:device|user|auth(?:orization)?|pairing|x-enginex-deck)[ _-]?code|code[ _-]?verifier|(?:console[ _-]?)?pin)\b\\?["']?\s*[:=]\s*\S`)
 	// Some libraries print an opaque credential without its field/header.
 	// Classify by vendor prefix; do not depend on a particular token length.
-	providerTokenLog = regexp.MustCompile(`(?i)\b(?:xox[abprs]-|xapp-|gh[pousr]_|github_pat_)[a-z0-9]`)
-	basicLog         = regexp.MustCompile(`(?i:\bbasic)\s+([A-Za-z0-9+/]+={0,2})`)
-	emailLog         = regexp.MustCompile(`(?i)\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b`)
-	encodedLog       = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
-	logQuery         = regexp.MustCompile(`([?&][a-zA-Z0-9_.%~-]+=)[^&\s<>"']*`)
+	providerTokenLog = lazyre.New(`(?i)\b(?:xox[abprs]-|xapp-|gh[pousr]_|github_pat_)[a-z0-9]`)
+	basicLog         = lazyre.New(`(?i:\bbasic)\s+([A-Za-z0-9+/]+={0,2})`)
+	emailLog         = lazyre.New(`(?i)\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b`)
+	encodedLog       = lazyre.New(`%[0-9a-fA-F]{2}`)
+	logQuery         = lazyre.New(`([?&][a-zA-Z0-9_.%~-]+=)[^&\s<>"']*`)
 	// Relative request targets can carry an opaque query (no key=value) or
 	// just a fragment. Only retain field names for conventional query forms.
-	logRelativeSuffix = regexp.MustCompile(`/[^\s<>"'?#]*[?#][^\s<>"']*`)
-	logFormQuery      = regexp.MustCompile(`^(?:[a-zA-Z0-9_.%~-]+=[^&]*&)*[a-zA-Z0-9_.%~-]+=[^&]*$`)
-	logURL            = regexp.MustCompile(`(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s<>"']+`)
+	logRelativeSuffix = lazyre.New(`/[^\s<>"'?#]*[?#][^\s<>"']*`)
+	logFormQuery      = lazyre.New(`^(?:[a-zA-Z0-9_.%~-]+=[^&]*&)*[a-zA-Z0-9_.%~-]+=[^&]*$`)
+	logURL            = lazyre.New(`(?i)(?:[a-z][a-z0-9+.-]*:)?//[^\s<>"']+`)
 )
 
 // Unlike "Bearer", "Basic" occurs in non-secret diagnostic prose. A bare
@@ -258,7 +259,7 @@ func (s *Server) downloadLogs(w http.ResponseWriter, r *http.Request) {
 	defer s.logsMu.Unlock()
 	ctx, cancel := context.WithTimeout(r.Context(), logDownloadTimeout)
 	defer cancel()
-	header := []byte(formatAudioXrunsHeader(readAudioXruns()))
+	header := []byte(formatAudioXrunsHeader(readAudioXruns()) + dvsLogHeader())
 	storageLimit := logStorageLimit
 	if rem := logDownloadLimit - len(header); storageLimit > rem {
 		storageLimit = rem

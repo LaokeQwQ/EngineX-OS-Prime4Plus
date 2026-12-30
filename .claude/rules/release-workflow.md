@@ -6,9 +6,9 @@
 
 - **同一版本修复重发**（维护者默认做法：版本号固定，例如一直是 5.0.4.1）：不改版本号，跳过第 1 步，第 5 步用 `--clobber` 覆盖同一个 Release，再把 tag 移到新提交。
 - **同一版本、要让已刷该版本的碟机收到的修复重发（`-rN` tag）**：`--clobber` 覆盖同一个 Release 时 tag 不变，已经刷了 `<VERSION>` 的碟机检测不到更新。需要它们收到时：
-  - 版本号、产物文件名和 `version.txt` 都保持 `<VERSION>`，不执行第 1 步；关于页与网页控制台在版本号后面显示 `rN`（取自 `release-tag`，5.4.0.5 r3 起），用户据此分辨装的是哪一次重发；
+  - 版本号和 `version.txt` 保持 `<VERSION>`，不执行第 1 步；产物文件名带上两位数的重发序号（`...-JP07-r02-Update.img`、`EngineX-Installer-<VERSION>-r02-<platform>`，讨论 554，由 `RELEASE_TAG` 自动写入；两位数是因为原厂程序在同一版本的几个文件里取文件名排在最后的那个，`r9` 会排在 `r10` 后面）；Release 建好后立刻运行 `python3 tools/site/release_links.py v<VERSION>-rN`，把官网和三份 README 的 20 条下载链接换到这次发布，提交并推送；关于页与网页控制台在版本号后面显示 `rN`（取自 `release-tag`，5.4.0.5 r3 起），用户据此分辨装的是哪一次重发；
   - 新建 Release，tag 为 `v<VERSION>-rN`（N 从 2 开始，每次重发加 1），标题 `EngineX OS <VERSION> rN`，`--target` 为这次构建的提交，设为 `--latest`，上传 `SHA256SUMS.txt` 列出的全部产物和 `SHA256SUMS.txt`。碟机读 `releases/latest`，按 tag 里的数字逐段比较，段数多者更新，所以 `<VERSION>` 及更早版本的碟机都会收到；
-  - 原来的 `v<VERSION>` Release 保留，tag 不移动：新 Release 建好之后，用 `gh release upload v<VERSION> ... --clobber` 把同名文件换成这次构建的产物，在它的说明开头写明「文件已于 <日期> 换成 <VERSION> rN 的构建，见 `v<VERSION>-rN`」并换上新的 SHA-256 表。它不能再是 Latest：改说明时带 `gh release edit v<VERSION> --latest=false`，最后用 `gh api repos/Cd1s/EngineX-OS/releases/latest -q .tag_name` 确认输出是 `v<VERSION>-rN`；
+  - 原来的 Release 都保留，tag 不移动，文件也不再替换（文件名已经不同；链接都指向各自的 Release，旧链接继续可用）：只在上一个 Release 的说明开头写明「<VERSION> rN 已发布，见 `v<VERSION>-rN`」。它不能再是 Latest：改说明时带 `gh release edit v<VERSION> --latest=false`，最后用 `gh api repos/Cd1s/EngineX-OS/releases/latest -q .tag_name` 确认输出是 `v<VERSION>-rN`；
   - 构建时把 `RELEASE_TAG=v<VERSION>-rN` 写在第 3 步 `remote-build` 单引号里的远端脚本内，紧贴 `build-release.sh`：`RELEASE_TAG=v<VERSION>-rN sh tools/az01-packer/build-release.sh ...`。写在 `remote-build` 命令前面不会传到编译机，产物会不报错地写成默认的 `v<VERSION>`。`build-release.sh` 把它写进镜像的 `/etc/enginex/release-tag` 和二代数据包的 `release-tag`，装上这次构建的碟机用它和 Release 的 tag 比较，不会反复提示同一个重发；不设时默认 `v<VERSION>`；
   - 门禁的旧镜像用同一版本的上一次构建（`release-<VERSION>/`），并加 `GATE_RELEASE_TAG=v<VERSION>-rN`（Gen-2 门禁 `release-gate-gen2.sh` 同样读它）：门禁会验证旧构建收到这个 tag、新镜像不再被提示同一个 tag、以及下一个版本仍会被提示；
   - `-rN` 和热修复的第五段（`<VERSION>.1`）占用同一段数字，同一个 `<VERSION>` 只用其中一种。
@@ -31,8 +31,9 @@
 下载链接格式（文件名带版本号，所以每次升版本都要改；全系 16 款一代与二代机型统一使用 `*-Update.img`）：
 
 ```
-https://github.com/Cd1s/EngineX-OS/releases/latest/download/EngineX-Installer-<VERSION>-<platform>.(zip|tar.gz)
-https://github.com/Cd1s/EngineX-OS/releases/latest/download/<PREFIX>-<VERSION>-EngineX-OS-<Model>-Update.img
+https://github.com/Cd1s/EngineX-OS/releases/download/v<VERSION>/EngineX-Installer-<VERSION>-<platform>.(zip|tar.gz)
+https://github.com/Cd1s/EngineX-OS/releases/download/v<VERSION>/<PREFIX>-<VERSION>-EngineX-OS-<Model>-Update.img
+https://github.com/Cd1s/EngineX-OS/releases/download/v<VERSION>-rN/<PREFIX>-<VERSION>-EngineX-OS-<Model>-rNN-Update.img   # 同版本重发
 ```
 
 改完检查没有漏掉的旧版本号（测试夹具与历史版本对比章节里的旧版本号不用改）：
@@ -111,8 +112,8 @@ python3 tools/ui-mod/page_history.py list <firmware-lab>/page-history.tar.xz
 
 **签名（#239，5.3.0.5 起）**：每个 Release 的 `SHA256SUMS.txt` 都用发布密钥（Ed25519）签名，签名文件是 `SHA256SUMS.txt.sig`（对 `SHA256SUMS.txt` 原字节的签名，64 字节的标准 base64 加换行）。
 
-- 签名一定是最后一步：`build-installer.sh` 会重写 `SHA256SUMS.txt`（加入 4 个安装器），所以 `sign-release.sh` 必须在它之后跑。它先跑 `check-release-manifest.sh`：`sha256sum -c` 校验清单；清单每一行都是 `<sha256>  <单个文件名>`，名字完整比对（`X-Update.img.bak` 不算 `X-Update.img`），只允许 `*-Update.img`、`*-Data-Bundle.tar.gz`、`EngineX-Installer-*`、`RELEASE-TAG.txt`，不许重复；目录里每个这类文件都必须在清单里；数量必须是 16 个 `*-Update.img`、8 个 `*-Data-Bundle.tar.gz`、4 个安装器（5.3.0.6 起退役数据包：`ENGINEX_EXPECT_BUNDLES=0`）；文件名里的版本必须与发布 tag 一致。然后拒绝仓库里没有内置公钥的密钥、签名，再用内置公钥并按发布 tag 验一遍。
-- 发布 tag 绑定：发布文件名只带版本、不带 `-rN`，而 tag 来自没有签名的发布页面，所以清单里有一行 `RELEASE-TAG.txt`，内容是 tag 加换行（`build-release.sh` 写出这个文件，并列入 `SHA256SUMS.txt`）。碟机和安装器核对它看到的 tag 的哈希与清单里这一行是否一致：一份真实签名的 r1 清单放在 r3 的标签下会被拒绝（#239 复核）。碟机还要求这个 tag 比已装版本新，不会回退。
+- 签名一定是最后一步：`build-installer.sh` 会重写 `SHA256SUMS.txt`（加入 4 个安装器），所以 `sign-release.sh` 必须在它之后跑。它先跑 `check-release-manifest.sh`：`sha256sum -c` 校验清单；清单每一行都是 `<sha256>  <单个文件名>`，名字完整比对（`X-Update.img.bak` 不算 `X-Update.img`），只允许 `*-Update.img`、`*-Data-Bundle.tar.gz`、`EngineX-Installer-*`、`RELEASE-TAG.txt`，不许重复；目录里每个这类文件都必须在清单里；数量必须是 16 个 `*-Update.img`、8 个 `*-Data-Bundle.tar.gz`、4 个安装器（5.3.0.6 起退役数据包：`ENGINEX_EXPECT_BUNDLES=0`）；文件名里的版本和重发序号必须与发布 tag 一致。然后拒绝仓库里没有内置公钥的密钥、签名，再用内置公钥并按发布 tag 验一遍。
+- 发布 tag 绑定：文件名证明不了什么（5.4.0.6 之前也不带 `-rN`），而 tag 来自没有签名的发布页面，所以清单里有一行 `RELEASE-TAG.txt`，内容是 tag 加换行（`build-release.sh` 写出这个文件，并列入 `SHA256SUMS.txt`）。碟机和安装器核对它看到的 tag 的哈希与清单里这一行是否一致：一份真实签名的 r1 清单放在 r3 的标签下会被拒绝（#239 复核）。碟机还要求这个 tag 比已装版本新，不会回退。
 - 私钥只在编译机上，root 专用（`0600`，PKCS#8 PEM，生成命令 `umask 077 && openssl genpkey -algorithm ed25519 -out /root/.config/enginex/release.key`）；工具从环境变量 `ENGINEX_RELEASE_KEY` 读路径，从不打印密钥内容；不写进仓库、聊天、日志。agent 不接触私钥。
 - 公钥（`openssl pkey -in <私钥> -pubout`）写在 `internal/releasesig/keys.go` 的 `TrustedPublicKeysPEM` 列表里，构建进碟机和安装器（2026-11-13 起已内置发布公钥）。**没有内置公钥时 `build-release.sh`（公开发布，第 3 个参数 `none`）直接停止，门禁也会失败**：否则每台碟机都会拒绝这个版本。
 - 换密钥（轮换）：第 N 版把新旧两个公钥都放进列表，仍用旧密钥签名；旧密钥签名的版本能装上新列表的碟机后，第 N+1 版起改用新密钥签名，再从列表去掉旧公钥。密钥泄漏时：立即发一个带新公钥的新版本（见 `SECURITY.md`），并在 Release Notes 说明升级办法。
@@ -219,7 +220,7 @@ gh release upload v<VERSION> --repo Cd1s/EngineX-OS \
 
 - Release Notes 必须包含完整的 **20 个产物 SHA-256 对照表**（8 款一代 `*-Update.img`、8 款二代 `*-Update.img`、4 平台 `EngineX-Installer`；`*-Data-Bundle.tar.gz` 自 5.4.0.1 起退役），每次重发都要换成新值。
 - tag 指向记录这次发布的提交：`git tag -f v<VERSION> <提交> && git push -f origin v<VERSION>`（同一版本重发时移动 tag）。
-- 新版本要设为 `--latest`，README 与官网 `enginexdj.com` 的 `releases/latest/download/...` 链接才会指向它。
+- 新版本要设为 `--latest`，碟机与安装器读的 `releases/latest` 才会指向它。README 与官网的链接写明了 tag，由 `python3 tools/site/release_links.py <tag>` 写入，`--check` 核对。
 
 ## 6. 发布后核对与 Issue 通知
 
