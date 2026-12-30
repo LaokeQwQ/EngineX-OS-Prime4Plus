@@ -14,9 +14,9 @@ import (
 
 // #606 No. 47: Club, Minimal and Ultra say that Mods pause. A Mod that is switched on in the Mod Hub meanwhile stays on and waits for Standard.
 func TestAModSwitchedOnInClubWaitsForStandard(t *testing.T) {
-	oldApply := applyPerfTuneLive
-	applyPerfTuneLive = func(context.Context) {}
-	t.Cleanup(func() { applyPerfTuneLive = oldApply })
+	oldRunner := perfTuneRunner
+	perfTuneRunner = func(context.Context) error { return nil }
+	t.Cleanup(func() { perfTuneRunner = oldRunner })
 
 	base := t.TempDir()
 	uiDir, modDir, said := filepath.Join(base, "ui"), filepath.Join(base, "mods", "waits"), filepath.Join(base, "said")

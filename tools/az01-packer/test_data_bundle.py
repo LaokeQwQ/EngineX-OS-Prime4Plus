@@ -3064,6 +3064,8 @@ esac
         env = dict(self.env, ENGINEX_LEAVE_LOCKED='1', ENGINEX_RUN_DIR=str(run_dir),
                    ENGINEX_PID1_COMM=str(self.pid1_systemd()), ENGINEX_SSHD=str(sshd),
                    ENGINEX_ROOT_SSH_DIR=str(root / 'root-ssh'), ENGINEX_SSH_HOST_KEY=str(root / 'stock-host-key'),
+                   # S2 needs the default udev path but no deck hosts file. Never read or bind over the runner's /etc/hosts.
+                   ENGINEX_HOSTS_FILE=str(root / 'no-hosts'),
                    ENGINEX_CONFIG_DIR=str(root / 'config'), ENGINEX_TIMESTAMP_FILE=str(root / 'no-ts'),
                    ENGINEX_TIMESYNC_LIB_DIR=str(root / 'timesync'), ENGINEX_PRODUCT_CODE_FILE=str(root / 'no-product'),
                    ENGINEX_STREAMING_ACCOUNTS=str(root / 'StreamingAccounts.json'), ENGINEX_TZ_NEWER_MARKER=str(marker),
@@ -3076,6 +3078,7 @@ esac
             result = subprocess.run(['sh', str(script)], env=env, capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.host_commands.read_text(), '')
+            self.assertFalse((run_dir / 'enginex/hosts').exists(), 'unexpected hosts overlay in S2 fixture')
             self.assertFalse((units / 'enginex-power-profile.service').exists())
             runs.append(asked.read_text().splitlines())
         return runs[0], runs[1], text

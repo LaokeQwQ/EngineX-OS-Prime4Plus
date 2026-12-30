@@ -22,6 +22,9 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+# The upstream Mod catalogue ships its own GPL text (Cd1s/EngineX-OS 211e2174).
+# Do not substitute this fork's root licence when reproducing the published tarballs.
+CATALOG_LICENSE = Path(__file__).with_name("UPSTREAM-LICENSE")
 DEST = ROOT / "docs/mods"
 SRC = DEST / "src"
 DATE = "2026-12-30"
@@ -376,7 +379,7 @@ def package_files(mod, helpers, standalone_bins):
     mid = mod["id"]
     if mod.get("keyboard_locale"):
         manifest = json.loads((SRC / mid / "mod.json").read_text())
-        files = {"mod.json": json_bytes(manifest), "README.md": (SRC / mid / "README.md").read_bytes(), "LICENSE": (ROOT / "LICENSE").read_bytes()}
+        files = {"mod.json": json_bytes(manifest), "README.md": (SRC / mid / "README.md").read_bytes(), "LICENSE": (CATALOG_LICENSE).read_bytes()}
         for src in sorted((SRC / mid / "keyboard_layouts").rglob("*.qml")):
             rel = src.relative_to(SRC / mid).as_posix()
             files[rel] = src.read_bytes()
@@ -389,7 +392,7 @@ def package_files(mod, helpers, standalone_bins):
         bin_name = mod["standalone_go"]
         license_path = SRC / mid / "LICENSE"
         if not license_path.is_file():
-            license_path = ROOT / "LICENSE"
+            license_path = CATALOG_LICENSE
         files = {
             "mod.json": (SRC / mid / "mod.json").read_bytes(),
             "README.md": (SRC / mid / "README.md").read_bytes(),
@@ -427,7 +430,7 @@ def package_files(mod, helpers, standalone_bins):
                     script="tailscale-helper.sh" if mid == "tailscale-remote" else "start.sh")
     files = {"mod.json": json_bytes(manifest),
              "README.md": (SRC / mid / "README.md").read_bytes(),
-             "LICENSE": (ROOT / "LICENSE").read_bytes()}
+             "LICENSE": (CATALOG_LICENSE).read_bytes()}
     for src_qml in qml_files:
         files[src_qml] = (SRC / mid / src_qml).read_bytes()
     if mid == "tailscale-remote":
@@ -446,7 +449,7 @@ def package_files(mod, helpers, standalone_bins):
 
 def archive(files):
     out = io.BytesIO()
-    with gzip.GzipFile(fileobj=out, mode="wb", filename="", mtime=0) as gz:
+    with gzip.GzipFile(fileobj=out, mode="wb", filename="", mtime=0, compresslevel=9) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
             for name, data in sorted(files.items()):
                 entry = tarfile.TarInfo(name)

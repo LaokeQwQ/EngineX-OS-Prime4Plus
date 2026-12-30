@@ -38,11 +38,11 @@ FOCUS, NODE = S + "StateNodes/ControlFocusNode.qml", S + "StateNodes/EmbeddedCon
 LIST = S + "Views/RemoteDeckPicker/RemoteDeckPicker.qml"
 
 
-def edits():
+def edits(board="JC11S"):
     old = bp.ROOT
     try:
         bp.ROOT = S
-        return bp.edits(False)
+        return bp.edits(False, board=board)
     finally:
         bp.ROOT = old
 
@@ -113,7 +113,7 @@ class PickMarkedTest(unittest.TestCase):
     """The knob's press on the Instant Double list takes the marked row, every time."""
 
     def test_the_marked_row_is_taken_and_no_other(self):
-        text = "".join(new for _old, new in edits()[LIST])
+        text = "".join(new for _old, new in edits("JP07")[LIST])
         out = node("""
             let selectionIndex = 0, players = [];
             const taken = [], getPlayers = () => players;
@@ -153,7 +153,8 @@ class PlacesTest(unittest.TestCase):
         for name in ("ScPickDeck", "ScCloseWindow"):
             self.assertEqual(node_new.count('name: "%s"\n' % name), 1, name)
         self.assertRegex(node_new, r'prop: Planck\.getProperty\("/Qml/ControlFocus/ScCloseWindow"\)\s+onChanged: root\.scCloseWindow\(\)')
-        self.assertRegex("".join(n for _o, n in edits()[LIST]),
+        self.assertNotIn(LIST, edits("JC11S"))
+        self.assertRegex("".join(n for _o, n in edits("JP07")[LIST]),
                          r'prop: Planck\.getProperty\("/Qml/ControlFocus/ScPickDeck"\)\s+enabled: selectionDialog\.shown\s+onChanged: selection\.scPickMarked\(\)')
 
 
@@ -167,7 +168,13 @@ class BuiltPagesTest(unittest.TestCase):
         cls._tmp = tempfile.mkdtemp(prefix="knob-back-")
         out = Path(cls._tmp) / "packs"
         packs_once.run([sys.executable, str(ROOT / "tools/ui-mod/build_packs.py"), "--qrc", str(QRC), "--out", str(out)], check=True, stdout=subprocess.DEVNULL)
-        cls.pages = {rel: (out / "en" / rel).read_text(encoding="utf-8") for rel in (FOCUS, NODE, LIST)}
+        cls.pages = {rel: (out / "en" / rel).read_text(encoding="utf-8") for rel in (FOCUS, NODE)}
+        # The console pack intentionally leaves the player-only picker at stock.
+        # Apply the real player edit list to the same official QRC for the knob test.
+        text = (QRC / LIST).read_text(encoding="utf-8")
+        for old, new in edits("JP07")[LIST]:
+            text = bp.patch(text, old, new, LIST)
+        cls.pages[LIST] = text
         cls.main = (out / "en" / S / "EmbeddedMain.qml").read_text(encoding="utf-8")
 
     @classmethod

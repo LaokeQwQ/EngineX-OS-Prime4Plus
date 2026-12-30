@@ -15,12 +15,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
 const (
@@ -50,8 +51,8 @@ const (
 )
 
 var (
-	themeColorHexRE = regexp.MustCompile(`^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
-	skinSlugRE      = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,47}$`)
+	themeColorHexRE = lazyre.New(`^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
+	skinSlugRE      = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,47}$`)
 
 	bootSplashExts = []string{"gif", "webp", "png", "jpg"}
 	wallpaperExts  = []string{"png", "jpg", "webp"}

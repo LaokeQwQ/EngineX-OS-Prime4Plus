@@ -1537,6 +1537,21 @@ def _player_instant_double(out):
          "            }\n"
          "        }\n\n"
          "        Timer {\n            id: globalIndexUpdateDelayer\n"),
+        # The knob's press takes the marked row. Stock's rows wait for a change of RemoteDeckPickerSelected, and that stays on after the first press.
+        ("        Timer {\n            id: visualPositioningDelayer\n",
+         "        ActionTranslatorStateChangeNotifier {\n"
+         "            prop: Planck.getProperty(\"/Qml/ControlFocus/ScPickDeck\")\n"
+         "            enabled: selectionDialog.shown\n"
+         "            onChanged: selection.scPickMarked()\n"
+         "        }\n"
+         "        function scPickMarked() {\n"
+         "            for (const player of getPlayers())\n"
+         "                for (let i = 0; typeof player.getDeck === \"function\" && i < (player.deckCount !== undefined ? player.deckCount : 4); ++i) {\n"
+         "                    const deck = player.getDeck(i)\n"
+         "                    if (deck && deck.visible && deck.globalIndex === selectionIndex) { deck.triggerSelection(); return }\n"
+         "                }\n"
+         "        }\n\n"
+         "        Timer {\n            id: visualPositioningDelayer\n"),
         ("                    targetDeck: selectionDialog.targetDeck\n",
          "                    targetDeck: selectionDialog.targetDeck\n                    " + no_copies),
         ('                    remoteUuid: uuid ? uuid : ""\n',
@@ -27332,6 +27347,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
             return k ? { text: "Roll " + what, active: roll, color: roll + "Color" } : { text: "" }
         }
         if (job.indexOf("VOCAL_ROLL_") === 0 || job.indexOf("DRUM_ROLL_") === 0) {
+            // Hardware reason: only the JC11S ARMv7 image ships the per-stem Roll tap and control service.
             if (!root.scStemsFxOn || root.scStemRollEnabled === false || root.scBoard !== "JC11S") return { text: "" }
             const vocal = job.indexOf("VOCAL_") === 0, div = what === "1" ? 1 : Number(what.slice(2))
             return {text: (vocal ? "VOCAL ROLL " : "DRUM ROLL ") + what, on: deck + "Stems/" + (vocal ? "VocalState" : "DrumsState"),
