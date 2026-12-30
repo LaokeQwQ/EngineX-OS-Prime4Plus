@@ -4,7 +4,7 @@
 
 **For Denon DJ PRIME 4+ only** (`JC11S` / `inmusic,jc11s`, 32-bit ARM `armhf`). Do not install this edition on a PRIME 4, PRIME 4 G2 or any other model.
 
-This is the community-maintained `LaokeQwQ/EngineX-OS-Prime4Plus` fork. It uses the official **Engine OS 5.4.0** image as its base and includes **EngineX OS 5.4.0.6** and subsequent upstream changes through [Cd1s/EngineX-OS commit 211e2174](https://github.com/Cd1s/EngineX-OS/commit/211e21743d4e79209c5d5137b80ed7ec2141b8f2). The repository includes shared upstream code and multi-model documentation. This page covers the PRIME 4+ release, not every model mentioned upstream.
+This is the community-maintained `LaokeQwQ/EngineX-OS-Prime4Plus` fork. It uses the official **Engine OS 5.4.0** image as its base and includes **EngineX OS 5.4.0.6** and subsequent upstream changes through [Cd1s/EngineX-OS commit 675c6bca](https://github.com/Cd1s/EngineX-OS/commit/675c6bca0fb1d2a8905179371458d91f12c1de89). The repository includes shared upstream code and multi-model documentation. This page covers the PRIME 4+ release, not every model mentioned upstream.
 
 > [!WARNING]
 > **Back up before installing or updating.** A first install can erase **all music, library data and settings on internal storage**. Save a copy on another device and check that you can read it. Do not assume the installer will create a backup.
@@ -49,6 +49,8 @@ In Custom mode, hold a pad to repeat just the vocal or drum part while the other
 - **Browse cache:** Hot playlists go directly into the requested track list without an intermediate full-page copy. When space runs low, the cache can release idle decoded views. Cleanup preserves the short retry delay after a failed request, so it does not repeatedly contact an offline provider.
 - **djay imports:** All exact paths are tried before falling back to a directory index for case and Unicode differences. Both searches accept only regular files under the current mount.
 - **Local installation:** The installer checks the release manifest in the same folder before choosing an image or Data Bundle. An old image no longer takes priority over a listed bundle. If both are listed, the image still takes precedence. The installer then verifies the signature and checksum. Keep each release in a separate folder.
+
+**DVS tip:** If DVS reports “No input in use” when starting with a USB sound or MIDI device connected, start the deck without that device and reconnect it after the main screen appears.
 
 ## Previous release: [5.4.0.5-r14](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.5-r14)
 

@@ -4,7 +4,7 @@
 
 **仅适用于 Denon DJ PRIME 4+**（`JC11S` / `inmusic,jc11s`，32 位 ARM `armhf`）。请勿将本专版安装到 PRIME 4、PRIME 4 G2 或其他机型上。
 
-这是社区维护的 `LaokeQwQ/EngineX-OS-Prime4Plus` 分支。专版以原厂 **Engine OS 5.4.0** 镜像为基础，已合并上游 **EngineX OS 5.4.0.6** 及后续更新，至 [Cd1s/EngineX-OS 提交 211e2174](https://github.com/Cd1s/EngineX-OS/commit/211e21743d4e79209c5d5137b80ed7ec2141b8f2)。仓库中仍有上游共享代码和多机型文档，本页仅介绍 PRIME 4+ 专版。
+这是社区维护的 `LaokeQwQ/EngineX-OS-Prime4Plus` 分支。专版以原厂 **Engine OS 5.4.0** 镜像为基础，已合并上游 **EngineX OS 5.4.0.6** 及后续更新，至 [Cd1s/EngineX-OS 提交 675c6bca](https://github.com/Cd1s/EngineX-OS/commit/675c6bca0fb1d2a8905179371458d91f12c1de89)。仓库中仍有上游共享代码和多机型文档，本页仅介绍 PRIME 4+ 专版。
 
 > [!WARNING]
 > **安装或更新前务必先备份。** 首次安装可能清空**内置存储中的全部音乐、曲库数据和设置**。请将备份保存到另一台设备上，并确认能正常读取。不要假定安装器会自动备份。
@@ -49,6 +49,8 @@
 - **浏览缓存：** 读取热门歌单时，直接生成所需的曲目列表，省去一次整页复制。解码缓存空间紧张时，优先释放久未访问的页面视图；清理时保留失败请求的短暂重试间隔，避免连续请求离线服务。
 - **djay 导入：** 先检查所有候选路径的精确匹配，找不到时才查目录索引并处理大小写和 Unicode 差异。精确查找和索引查找都只接受位于当前挂载目录内的普通文件。
 - **本地安装：** 安装器会对照同目录的校验清单选择更新镜像或 Data Bundle，避免因目录中留有旧镜像而跳过清单里的数据包。两种文件都在清单中时仍优先用镜像，选中后还要验签和校验。建议每个版本单独放一个目录。
+
+**DVS 提示：** 如果开机时接有 USB 声卡或 MIDI 设备，DVS 显示“未使用任何输入”，先断开外接设备再开机，待主界面出现后重新连接。
 
 ## 上一版 [5.4.0.5-r14](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.5-r14)
 
