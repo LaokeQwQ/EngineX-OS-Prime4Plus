@@ -127,7 +127,7 @@ jobs:
     # Exercise native AArch64 and emulated ARMv7, never an x86 approximation.
     name: ARM DSP and sanitizers (${{ matrix.suite }})
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -166,6 +166,16 @@ jobs:
           CC: gcc-14
           PX_REFERENCE_DIR: reference/tools/ui-mod
         run: bash tools/ui-mod/test_fx_selector.sh
+      # Run the stem harness on the shorter DSP lane: the 8,400 ARMv7
+      # callback blocks alone take ~38 minutes under user-mode QEMU.
+      - name: PRIME 4+ Vocal/Drum Roll transport and per-part audio (armhf)
+        if: ${{ !cancelled() && matrix.suite == 'effects' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_roll_control.c -pthread -o "$RUNNER_TEMP/test_stem_roll_control"
+          qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_roll_control"
+          arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_stem_fx_hook.c -ldl -lpthread -lm -o "$RUNNER_TEMP/test_stem_fx_hook"
+          qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_fx_hook"
       - name: ARMv7 feature switches and audio activity
         if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
         run: |
@@ -174,14 +184,6 @@ jobs:
           arm-linux-gnueabihf-gcc -O2 -Wall -Wextra -DENGINEX_HOOK_DISABLE='"zoom30"' \
             -o "$TMPB/test_hook_features" tools/ui-mod/test_hook_features.c -ldl -lpthread
           qemu-arm -L /usr/arm-linux-gnueabihf "$TMPB/test_hook_features"
-      - name: PRIME 4+ Vocal/Drum Roll transport and per-part audio (armhf)
-        if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
-        run: |
-          set -eu
-          arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra -Werror tools/ui-mod/test_stem_roll_control.c -pthread -o "$RUNNER_TEMP/test_stem_roll_control"
-          qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_roll_control"
-          arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_stem_fx_hook.c -ldl -lpthread -lm -o "$RUNNER_TEMP/test_stem_fx_hook"
-          qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_fx_hook"
       - name: SQLite tuning and memory pressure (ASan/UBSan)
         if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
         run: |
