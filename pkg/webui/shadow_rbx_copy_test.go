@@ -19,9 +19,6 @@ import (
 // is still reading it, there is no copy (no download either), and the next try
 // publishes the audio with it.
 func TestShadowCopyWaitsForTheSourcesAnalysis(t *testing.T) {
-	oldWait, oldTries := perfRetryWait, perfRetries
-	perfRetryWait, perfRetries = time.Millisecond, 2
-	defer func() { perfRetryWait, perfRetries = oldWait, oldTries }()
 	var mu sync.Mutex
 	audio, pending := 0, true
 	valid := validTestEXPF(128)
@@ -43,6 +40,9 @@ func TestShadowCopyWaitsForTheSourcesAnalysis(t *testing.T) {
 	defer src.Close()
 	s := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
 	defer s.Close()
+	policy := testShadowPolicy()
+	policy.wait, policy.tries = time.Millisecond, 2
+	policy.forCopies(s)
 	s.shadow.copyRetry = time.Millisecond
 	u, _ := url.Parse(src.URL)
 	s.shadow.peerPort, _ = strconv.Atoi(u.Port())

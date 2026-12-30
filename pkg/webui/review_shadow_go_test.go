@@ -74,11 +74,10 @@ func TestReviewShadowDoesNotPublishWithoutAnalysis(t *testing.T) {
 // first-request network error stays pending, EXPF DB query requires isAnalyzed=1,
 // and older EXPF-only peers require explicit capability absence.
 func TestReviewShadowBlock1FailClosedAndNegotiation(t *testing.T) {
-	oldWait, oldTries, oldTimeout := perfRetryWait, perfRetries, perfRequestTimeout
-	perfRetryWait, perfRetries, perfRequestTimeout = 2*time.Millisecond, 3, 100*time.Millisecond
+	policy := testShadowPolicy()
+	policy.wait, policy.tries, policy.requestTimeout = 2*time.Millisecond, 3, 100*time.Millisecond
 	oldPlayer := shadowIsPlayerBoard
 	defer func() {
-		perfRetryWait, perfRetries, perfRequestTimeout = oldWait, oldTries, oldTimeout
 		shadowIsPlayerBoard = oldPlayer
 	}()
 
@@ -104,6 +103,7 @@ func TestReviewShadowBlock1FailClosedAndNegotiation(t *testing.T) {
 		defer peer.Close()
 		s := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
 		defer s.Close()
+		policy.forCopies(s)
 		u, _ := url.Parse(peer.URL)
 		s.shadow.peerPort, _ = strconv.Atoi(u.Port())
 		p := peerDeck{deckState: deckState{Deck: 1, Key: "k503", Ext: ".flac", Name: "Song.flac"}, ip: "127.0.0.1"}
@@ -121,8 +121,8 @@ func TestReviewShadowBlock1FailClosedAndNegotiation(t *testing.T) {
 				break
 			}
 		}
-		if audioCalls.Load() != 0 || int(nativeCalls.Load()) != perfRetries {
-			t.Fatalf("audioCalls=%d nativeCalls=%d (want 0 and %d)", audioCalls.Load(), nativeCalls.Load(), perfRetries)
+		if audioCalls.Load() != 0 || int(nativeCalls.Load()) != policy.tries {
+			t.Fatalf("audioCalls=%d nativeCalls=%d (want 0 and %d)", audioCalls.Load(), nativeCalls.Load(), policy.tries)
 		}
 	})
 
@@ -130,7 +130,7 @@ func TestReviewShadowBlock1FailClosedAndNegotiation(t *testing.T) {
 		closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		closedURL := closed.URL
 		closed.Close()
-		if b, pending := fetchPerfPending(context.Background(), closedURL+"/peer/decks/1/perf?key=k"); b != nil || !pending {
+		if b, pending := fetchPerfPending(policy.with(context.Background()), closedURL+"/peer/decks/1/perf?key=k"); b != nil || !pending {
 			t.Fatalf("network error on first /perf: b=%d pending=%v, want nil and true", len(b), pending)
 		}
 	})
@@ -181,6 +181,7 @@ func TestReviewShadowBlock1FailClosedAndNegotiation(t *testing.T) {
 		defer modern.Close()
 		s1 := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
 		defer s1.Close()
+		policy.forCopies(s1)
 		u1, _ := url.Parse(modern.URL)
 		s1.shadow.peerPort, _ = strconv.Atoi(u1.Port())
 		s1.shadow.mu.Lock()
@@ -209,6 +210,7 @@ func TestReviewShadowBlock1FailClosedAndNegotiation(t *testing.T) {
 		defer older.Close()
 		s2 := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
 		defer s2.Close()
+		policy.forCopies(s2)
 		u2, _ := url.Parse(older.URL)
 		s2.shadow.peerPort, _ = strconv.Atoi(u2.Port())
 		s2.shadow.mu.Lock()
@@ -245,6 +247,7 @@ func TestReviewShadowBlock1FailClosedAndNegotiation(t *testing.T) {
 		defer full.Close()
 		s3 := New(Config{UIDir: filepath.Join(t.TempDir(), "ui"), StateDir: t.TempDir()}, nil)
 		defer s3.Close()
+		policy.forCopies(s3)
 		u3, _ := url.Parse(full.URL)
 		s3.shadow.peerPort, _ = strconv.Atoi(u3.Port())
 		s3.shadow.mu.Lock()
@@ -853,12 +856,11 @@ var _ = sync.Mutex{}
 // generation alongside native RBXA1 from another generation.
 func TestReviewShadowR2DoesNotPublishMixedAnalysisGenerations(t *testing.T) {
 	oldBoard := shadowIsPlayerBoard
-	oldWait := shadowPairGenRetryWait
 	shadowIsPlayerBoard = func() bool { return true }
-	shadowPairGenRetryWait = time.Millisecond
+	policy := testShadowPolicy()
+	policy.pairWait = time.Millisecond
 	t.Cleanup(func() {
 		shadowIsPlayerBoard = oldBoard
-		shadowPairGenRetryWait = oldWait
 	})
 	expf, native := validTestEXPF(128), validTestNativeAnalysis(t)
 	var mu sync.Mutex
@@ -884,6 +886,7 @@ func TestReviewShadowR2DoesNotPublishMixedAnalysisGenerations(t *testing.T) {
 	defer peer.Close()
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
+	policy.forCopies(s)
 	s.shadow.copyRetry = time.Millisecond
 	u, _ := url.Parse(peer.URL)
 	s.shadow.peerPort, _ = strconv.Atoi(u.Port())
@@ -934,15 +937,12 @@ func TestReviewShadowR2DoesNotPublishMixedAnalysisGenerations(t *testing.T) {
 // to a visible terminal "no analysis yet" state, stop polling, and retry only
 // when a new source generation arrives or on explicit DJ retry.
 func TestReviewShadowR2Persistent503TransitionsToVisibleTerminalStateAndRetries(t *testing.T) {
-	oldWait, oldTries := perfRetryWait, perfRetries
-	oldMaxFails, oldTimeout := shadowPendingMaxFails, shadowPendingTimeout
 	oldBoard := shadowIsPlayerBoard
-	perfRetryWait, perfRetries = time.Millisecond, 1
-	shadowPendingMaxFails, shadowPendingTimeout = 2, 10*time.Second
+	policy := testShadowPolicy()
+	policy.wait, policy.tries = time.Millisecond, 1
+	policy.pendingMaxFails, policy.pendingTimeout = 2, 10*time.Second
 	shadowIsPlayerBoard = func() bool { return true }
 	t.Cleanup(func() {
-		perfRetryWait, perfRetries = oldWait, oldTries
-		shadowPendingMaxFails, shadowPendingTimeout = oldMaxFails, oldTimeout
 		shadowIsPlayerBoard = oldBoard
 	})
 	expf, native := validTestEXPF(128), validTestNativeAnalysis(t)
@@ -975,6 +975,7 @@ func TestReviewShadowR2Persistent503TransitionsToVisibleTerminalStateAndRetries(
 
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
+	policy.forCopies(s)
 	s.shadow.copyRetry = 2 * time.Millisecond
 	u, _ := url.Parse(peer.URL)
 	s.shadow.peerPort, _ = strconv.Atoi(u.Port())
@@ -1241,23 +1242,18 @@ func TestReviewShadowR2RejectsEXPFWithUnreadableBeatGrid(t *testing.T) {
 func TestReviewShadowR3OrdinarySourcesWakeTerminalCopyWhenAnalysisFinishes(t *testing.T) {
 	noOtherTestsDecks(t) // leaves a deck that loads
 	oldBoard := shadowIsPlayerBoard
-	oldWait, oldTries := perfRetryWait, perfRetries
-	oldMaxFails, oldTimeout := shadowPendingMaxFails, shadowPendingTimeout
-	oldStreamMaxFails, oldStreamTimeout := shadowStreamPendingMaxFails, shadowStreamPendingTimeout
 	oldEvery := perfGenEveryNs.Load()
 	oldMedia, oldData, oldBeacon := shadowMediaRoot, shadowDataRoot, shadowBeaconOn
 	shadowIsPlayerBoard = func() bool { return true }
-	perfRetryWait, perfRetries = time.Millisecond, 1
-	shadowPendingMaxFails, shadowPendingTimeout = 1, 2*time.Second
+	policy := testShadowPolicy()
+	policy.wait, policy.tries = time.Millisecond, 1
+	policy.pendingMaxFails, policy.pendingTimeout = 1, 2*time.Second
 	// Streamed copies have their own wait (3 minutes on a deck); the same short one here, so every case goes terminal.
-	shadowStreamPendingMaxFails, shadowStreamPendingTimeout = 1, 2*time.Second
+	policy.streamMaxFails, policy.streamTimeout = 1, 2*time.Second
 	perfGenEveryNs.Store(0)
 	shadowBeaconOn = false
 	t.Cleanup(func() {
 		shadowIsPlayerBoard = oldBoard
-		perfRetryWait, perfRetries = oldWait, oldTries
-		shadowPendingMaxFails, shadowPendingTimeout = oldMaxFails, oldTimeout
-		shadowStreamPendingMaxFails, shadowStreamPendingTimeout = oldStreamMaxFails, oldStreamTimeout
 		perfGenEveryNs.Store(oldEvery)
 		shadowMediaRoot, shadowDataRoot, shadowBeaconOn = oldMedia, oldData, oldBeacon
 	})
@@ -1295,6 +1291,7 @@ func TestReviewShadowR3OrdinarySourcesWakeTerminalCopyWhenAnalysisFinishes(t *te
 		}
 		dst := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir(), MediaRoot: t.TempDir()}, nil)
 		defer dst.Close()
+		policy.forCopies(dst)
 		dst.shadow.dataRoot = t.TempDir()
 		dst.shadow.mediaRoot = t.TempDir()
 		dst.shadow.copyRetry = 2 * time.Millisecond
@@ -1452,18 +1449,13 @@ func TestReviewShadowR3OrdinarySourcesWakeTerminalCopyWhenAnalysisFinishes(t *te
 // EXPF and native format fetches.
 func TestReviewShadowR3PendingDeadlineStartsAtWaitBeginAndSpansBothFormats(t *testing.T) {
 	oldBoard := shadowIsPlayerBoard
-	oldWait, oldTries, oldReqTimeout := perfRetryWait, perfRetries, perfRequestTimeout
-	oldMaxFails, oldTimeout := shadowPendingMaxFails, shadowPendingTimeout
 	shadowIsPlayerBoard = func() bool { return true }
-	perfRetryWait = 40 * time.Millisecond
-	perfRetries = 10
-	perfRequestTimeout = 5 * time.Second
-	shadowPendingMaxFails = 5 // must trip on elapsed timeout, not fail count
-	shadowPendingTimeout = 160 * time.Millisecond
+	policy := testShadowPolicy()
+	policy.wait, policy.tries, policy.requestTimeout = 40*time.Millisecond, 10, 5*time.Second
+	policy.pendingMaxFails = 5 // must trip on elapsed timeout, not fail count
+	policy.pendingTimeout = 160 * time.Millisecond
 	t.Cleanup(func() {
 		shadowIsPlayerBoard = oldBoard
-		perfRetryWait, perfRetries, perfRequestTimeout = oldWait, oldTries, oldReqTimeout
-		shadowPendingMaxFails, shadowPendingTimeout = oldMaxFails, oldTimeout
 	})
 
 	expf := validTestEXPF(128)
@@ -1496,6 +1488,7 @@ func TestReviewShadowR3PendingDeadlineStartsAtWaitBeginAndSpansBothFormats(t *te
 
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
+	policy.forCopies(s)
 	s.shadow.copyRetry = 10 * time.Millisecond
 	u, _ := url.Parse(peer.URL)
 	s.shadow.peerPort, _ = strconv.Atoi(u.Port())
@@ -1525,7 +1518,7 @@ func TestReviewShadowR3PendingDeadlineStartsAtWaitBeginAndSpansBothFormats(t *te
 				t.Fatalf("first job did not reach terminal \"no analysis yet\" on elapsed shared deadline: terminal=%v err=%q elapsed=%v", terminal, cerr, elapsed)
 			}
 			if elapsed > 450*time.Millisecond {
-				t.Fatalf("shared deadline exceeded: elapsed=%v (want near %v, not perfRetries*perfRequestTimeout)", elapsed, shadowPendingTimeout)
+				t.Fatalf("shared deadline exceeded: elapsed=%v (want near %v, not perfRetries*perfRequestTimeout)", elapsed, policy.pendingTimeout)
 			}
 			if expfHits.Load() != 1 || nativeHits.Load() != 1 {
 				t.Fatalf("expected 1 EXPF + 1 native request before shared deadline fired, got expf=%d native=%d", expfHits.Load(), nativeHits.Load())

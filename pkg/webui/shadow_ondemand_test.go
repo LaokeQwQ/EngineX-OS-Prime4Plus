@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -440,13 +441,9 @@ func TestShadowOnDemandEvictsInMusicTempTwoDecksAndRebuiltLibrary(t *testing.T) 
 // 503 retry.
 func TestShadowNeverReanalysesAllSourcesAndTimings(t *testing.T) {
 	noOtherTestsDecks(t) // leaves a deck that loads
+	oldBeacon := shadowBeaconOn
 	shadowBeaconOn = false
-	oldWait, oldTries := perfRetryWait, perfRetries
-	perfRetryWait, perfRetries = 5*time.Millisecond, 5
-	defer func() {
-		shadowBeaconOn = true
-		perfRetryWait, perfRetries = oldWait, oldTries
-	}()
+	defer func() { shadowBeaconOn = oldBeacon }()
 
 	dataRoot := t.TempDir()
 	mediaRoot := t.TempDir()
@@ -698,10 +695,9 @@ func TestShadowNeverReanalysesAllSourcesAndTimings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var calls int
+		var calls atomic.Int32
 		mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			calls++
-			if calls < 3 {
+			if calls.Add(1) < 3 {
 				http.Error(w, "analysing", http.StatusServiceUnavailable)
 				return
 			}
@@ -709,8 +705,10 @@ func TestShadowNeverReanalysesAllSourcesAndTimings(t *testing.T) {
 		}))
 		defer mock.Close()
 		local := filepath.Join(t.TempDir(), "copy.wav")
-		if why := saveShadowAnalysis(context.Background(), local, mock.URL); why != "" || calls != 3 {
-			t.Fatalf("saveShadowAnalysis after 503 retry: why=%q calls=%d", why, calls)
+		policy := testShadowPolicy()
+		policy.wait, policy.tries = 5*time.Millisecond, 5
+		if why := saveShadowAnalysis(policy.with(context.Background()), local, mock.URL); why != "" || calls.Load() != 3 {
+			t.Fatalf("saveShadowAnalysis after 503 retry: why=%q calls=%d", why, calls.Load())
 		}
 		if _, err := os.Stat(local + ".analysis"); err != nil {
 			t.Fatalf("missing staged .analysis: %v", err)

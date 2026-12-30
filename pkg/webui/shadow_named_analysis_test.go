@@ -23,11 +23,10 @@ import (
 // and cannot read it at that moment must not end the copy's wait for good either.
 
 // namedSource is a peer whose deck 1 names analysis gen; status is asked for the answer to every EXPF request.
-func namedSource(t *testing.T, status func(n int32) int) (s *Server, asks *atomic.Int32, feed func(gen string) deckState) {
+func namedSource(t *testing.T, timeout time.Duration, status func(n int32) int) (s *Server, asks *atomic.Int32, feed func(gen string) deckState) {
 	t.Helper()
-	oldWait, oldTries, oldBoard := perfRetryWait, perfRetries, shadowIsPlayerBoard
-	oldMaxFails, oldTimeout := shadowPendingMaxFails, shadowPendingTimeout
-	perfRetryWait, perfRetries, shadowIsPlayerBoard = time.Millisecond, 1, func() bool { return true }
+	oldBoard := shadowIsPlayerBoard
+	shadowIsPlayerBoard = func() bool { return true }
 	expf, native := validTestEXPF(128), validTestNativeAnalysis(t)
 	asks = new(atomic.Int32)
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,14 +49,16 @@ func namedSource(t *testing.T, status func(n int32) int) (s *Server, asks *atomi
 		}
 	}))
 	s = New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
+	policy := testShadowPolicy()
+	policy.wait, policy.tries, policy.pendingTimeout = time.Millisecond, 1, timeout
+	policy.forCopies(s)
 	s.shadow.copyRetry = 2 * time.Millisecond
 	u, _ := url.Parse(peer.URL)
 	s.shadow.peerPort, _ = strconv.Atoi(u.Port())
 	t.Cleanup(func() {
 		s.Close()
 		peer.Close()
-		perfRetryWait, perfRetries, shadowIsPlayerBoard = oldWait, oldTries, oldBoard
-		shadowPendingMaxFails, shadowPendingTimeout = oldMaxFails, oldTimeout
+		shadowIsPlayerBoard = oldBoard
 	})
 	analysed := true
 	return s, asks, func(gen string) deckState {
@@ -82,7 +83,7 @@ func waitLane(feed func(string) deckState, gen string, within time.Duration, ok 
 }
 
 func TestShadowCopyAsksAgainWhenASourceThatNamedItsAnalysisSaysNone(t *testing.T) {
-	_, asks, feed := namedSource(t, func(n int32) int {
+	_, asks, feed := namedSource(t, shadowPendingTimeout, func(n int32) int {
 		if n <= 3 {
 			return http.StatusNotFound
 		}
@@ -95,7 +96,7 @@ func TestShadowCopyAsksAgainWhenASourceThatNamedItsAnalysisSaysNone(t *testing.T
 }
 
 func TestShadowCopyOfATrackWithoutAnAnalysisEndsAtOnce(t *testing.T) {
-	_, asks, feed := namedSource(t, func(int32) int { return http.StatusNotFound })
+	_, asks, feed := namedSource(t, shadowPendingTimeout, func(int32) int { return http.StatusNotFound })
 	d, ok := waitLane(feed, "", 2*time.Second, func(d deckState) bool { return d.Error != "" })
 	if !ok || d.Error != "no analysis" {
 		t.Fatalf("a source that names no analysis and has none: %+v", d)
@@ -114,8 +115,7 @@ func TestShadowCopyOfATrackWithoutAnAnalysisEndsAtOnce(t *testing.T) {
 }
 
 func TestShadowCopyStopsWaitingForAnAnalysisThatIsOnlyNamed(t *testing.T) {
-	_, asks, feed := namedSource(t, func(int32) int { return http.StatusNotFound })
-	shadowPendingTimeout = 60 * time.Millisecond
+	_, asks, feed := namedSource(t, 60*time.Millisecond, func(int32) int { return http.StatusNotFound })
 	if d, ok := waitLane(feed, "1111111111111111", 2*time.Second, func(d deckState) bool { return d.Error == "no analysis yet" }); !ok {
 		t.Fatalf("the wait has an end the DJ can read: %+v", d)
 	}

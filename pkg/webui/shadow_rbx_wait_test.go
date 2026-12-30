@@ -16,37 +16,74 @@ import (
 	"time"
 )
 
+func testShadowPolicy() shadowCopyPolicy { return shadowPolicy(context.Background()) }
+
+func (p shadowCopyPolicy) with(ctx context.Context) context.Context {
+	return context.WithValue(ctx, shadowCopyPolicyKey{}, p)
+}
+
+func (p shadowCopyPolicy) forCopies(s *Server) {
+	sh := s.shadow
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	w := &sh.copyWorkers
+	w.ctx = p.with(w.root())
+}
+
+func TestShadowRetryPolicyIsPerReceiver(t *testing.T) {
+	first, second := &Server{shadow: newShadowState()}, &Server{shadow: newShadowState()}
+	defer first.shadow.stopCopyWorkers()
+	defer second.shadow.stopCopyWorkers()
+	a, b := testShadowPolicy(), testShadowPolicy()
+	a.tries, b.tries = 1, 2
+	a.forCopies(first)
+	ready := make(chan struct{})
+	read := func(s *Server) <-chan shadowCopyPolicy {
+		result := make(chan shadowCopyPolicy, 1)
+		s.shadow.mu.Lock()
+		s.shadow.runCopyWorker(time.Minute, func(ctx context.Context) {
+			<-ready
+			result <- shadowPolicy(ctx)
+		})
+		s.shadow.mu.Unlock()
+		return result
+	}
+	one := read(first)
+	b.forCopies(second)
+	two := read(second)
+	close(ready)
+	if <-one != a || <-two != b || testShadowPolicy().tries != perfRetries {
+		t.Fatal("analysis retry policy crossed receiver boundaries")
+	}
+}
+
 // The receiver asks a source that says the analysis is coming (503) again, a few
 // times, instead of loading the copy bare; a track without analysis (404) is not
 // waited for.
 func TestShadowFetchPerfWaitsForADelayedAnalysis(t *testing.T) {
-	oldWait, oldTries := perfRetryWait, perfRetries
-	perfRetryWait, perfRetries = 10*time.Millisecond, 5
-	defer func() { perfRetryWait, perfRetries = oldWait, oldTries }()
-	var calls int
-	var always bool
-	status := http.StatusServiceUnavailable
+	policy := testShadowPolicy()
+	policy.wait, policy.tries = 10*time.Millisecond, 5
+	ctx := policy.with(context.Background())
 	valid := validTestEXPF(128)
-	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		if calls < 3 || always {
-			http.Error(w, "analysing", status)
-			return
+	check := func(status int, always bool, want []byte, wantPending bool, wantCalls int) {
+		t.Helper()
+		var calls atomic.Int32
+		peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if calls.Add(1) < 3 || always {
+				http.Error(w, "analysing", status)
+				return
+			}
+			w.Write(valid)
+		}))
+		defer peer.Close()
+		b, pending := fetchPerfPending(ctx, peer.URL)
+		if !bytes.Equal(b, want) || (b == nil) != (want == nil) || pending != wantPending || int(calls.Load()) != wantCalls {
+			t.Fatalf("status %d, always %v: %d bytes pending %v after %d requests", status, always, len(b), pending, calls.Load())
 		}
-		w.Write(valid)
-	}))
-	defer peer.Close()
-	if b, pending := fetchPerfPending(context.Background(), peer.URL); !bytes.Equal(b, valid) || pending || calls != 3 {
-		t.Fatalf("delayed analysis: %d bytes pending %v after %d requests", len(b), pending, calls)
 	}
-	calls, status = 0, http.StatusNotFound
-	if b, pending := fetchPerfPending(context.Background(), peer.URL); b != nil || pending || calls != 1 {
-		t.Fatalf("no analysis: %q pending %v after %d requests", b, pending, calls)
-	}
-	calls, status, always = 0, http.StatusServiceUnavailable, true // 503 past the retries: still pending
-	if b, pending := fetchPerfPending(context.Background(), peer.URL); b != nil || !pending || calls != perfRetries {
-		t.Fatalf("still analysing: %q pending %v after %d requests", b, pending, calls)
-	}
+	check(http.StatusServiceUnavailable, false, valid, false, 3)
+	check(http.StatusNotFound, false, nil, false, 1)
+	check(http.StatusServiceUnavailable, true, nil, true, policy.tries)
 }
 
 // The analysis file is read only as a regular file of its own directory.
@@ -68,9 +105,8 @@ func TestShadowRekordboxAnalysisNoLink(t *testing.T) {
 // Each /perf request has its own deadline inside the bounded retry: a source that
 // does not answer stays pending rather than publishing bare audio for OfflineAnalyzer.
 func TestShadowFetchPerfTimesOut(t *testing.T) {
-	oldWait, oldTries, oldTimeout := perfRetryWait, perfRetries, perfRequestTimeout
-	perfRetryWait, perfRetries, perfRequestTimeout = time.Millisecond, 2, 50*time.Millisecond
-	defer func() { perfRetryWait, perfRetries, perfRequestTimeout = oldWait, oldTries, oldTimeout }()
+	policy := testShadowPolicy()
+	policy.wait, policy.tries, policy.requestTimeout = time.Millisecond, 2, 50*time.Millisecond
 	release := make(chan struct{})
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -81,7 +117,7 @@ func TestShadowFetchPerfTimesOut(t *testing.T) {
 	defer peer.Close()
 	defer close(release)
 	start := time.Now()
-	if b, pending := fetchPerfPending(context.Background(), peer.URL); b != nil || !pending || time.Since(start) > time.Second {
+	if b, pending := fetchPerfPending(policy.with(context.Background()), peer.URL); b != nil || !pending || time.Since(start) > time.Second {
 		t.Fatalf("slow /perf: %q pending %v after %v", b, pending, time.Since(start))
 	}
 }
@@ -89,9 +125,8 @@ func TestShadowFetchPerfTimesOut(t *testing.T) {
 // Once the source said 503, a timeout (or a broken connection) is no answer: the
 // copy stays unpublished, it does not fall back to Engine's analysis.
 func TestShadowFetchPerf503ThenTimeoutStaysPending(t *testing.T) {
-	oldWait, oldTries, oldTimeout := perfRetryWait, perfRetries, perfRequestTimeout
-	perfRetryWait, perfRetries, perfRequestTimeout = time.Millisecond, 3, 50*time.Millisecond
-	defer func() { perfRetryWait, perfRetries, perfRequestTimeout = oldWait, oldTries, oldTimeout }()
+	policy := testShadowPolicy()
+	policy.wait, policy.tries, policy.requestTimeout = time.Millisecond, 3, 50*time.Millisecond
 	var calls atomic.Int32
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if calls.Add(1) == 1 {
@@ -101,7 +136,7 @@ func TestShadowFetchPerf503ThenTimeoutStaysPending(t *testing.T) {
 		<-r.Context().Done() // never answers in time
 	}))
 	defer peer.Close()
-	if b, pending := fetchPerfPending(context.Background(), peer.URL); b != nil || !pending || int(calls.Load()) != perfRetries {
+	if b, pending := fetchPerfPending(policy.with(context.Background()), peer.URL); b != nil || !pending || int(calls.Load()) != policy.tries {
 		t.Fatalf("503 then timeouts: %q pending %v after %d requests", b, pending, calls.Load())
 	}
 }

@@ -5396,7 +5396,7 @@ func (s *Server) copyTrackID(ctx context.Context, local string) int64 {
 // terminal "no analysis yet" state (retries only on a new source generation
 // or deck reload). The timeout starts when waiting begins and is shared across
 // both EXPF and native format fetches.
-var (
+const (
 	shadowPendingMaxFails = 3
 	shadowPendingTimeout  = 25 * time.Second
 	// A streamed track's copy waits as long as its source counts it as analysing; only the time ends that wait.
@@ -5483,12 +5483,17 @@ type shadowCopyWorkers struct {
 }
 
 // Called with sh.mu held, after checking !sh.copyWorkers.closing.
-func (sh *shadowState) runCopyWorker(timeout time.Duration, work func(context.Context)) {
-	w := &sh.copyWorkers
+func (w *shadowCopyWorkers) root() context.Context {
 	if w.ctx == nil {
 		w.ctx, w.cancel = context.WithCancel(context.Background())
 	}
-	ctx, cancel := context.WithTimeout(w.ctx, timeout)
+	return w.ctx
+}
+
+// Called with sh.mu held, after checking !sh.copyWorkers.closing.
+func (sh *shadowState) runCopyWorker(timeout time.Duration, work func(context.Context)) {
+	w := &sh.copyWorkers
+	ctx, cancel := context.WithTimeout(w.root(), timeout)
 	w.wg.Go(func() {
 		defer cancel()
 		work(ctx)
@@ -5573,11 +5578,12 @@ func (s *Server) shadowFetchCopy(key, sourceKey, sourceGen, streamURI string, st
 	if sh.busy[key] {
 		return
 	}
+	policy := shadowPolicy(sh.copyWorkers.root())
 	if c != nil && c.terminal {
 		newGen := sourceGen != "" && sourceGen != c.sourceGen
 		newLoad := sourceKey != "" && c.sourceKey != "" && sourceKey != c.sourceKey
 		newRow := false
-		if streamURI != "" && !newGen && !newLoad && time.Since(c.libsAt) >= shadowStreamLibsEvery {
+		if streamURI != "" && !newGen && !newLoad && time.Since(c.libsAt) >= policy.streamLibsEvery {
 			c.libsAt = time.Now()
 			newRow = s.streamLibsID(streamURI) != c.libsID
 		}
@@ -5605,9 +5611,9 @@ func (s *Server) shadowFetchCopy(key, sourceKey, sourceGen, streamURI string, st
 	if c.pendingSince.IsZero() {
 		c.pendingSince = time.Now()
 	}
-	waitFor, maxFails := shadowPendingTimeout, shadowPendingMaxFails
+	waitFor, maxFails := policy.pendingTimeout, policy.pendingMaxFails
 	if streamed {
-		waitFor, maxFails = shadowStreamPendingTimeout, shadowStreamPendingMaxFails
+		waitFor, maxFails = policy.streamTimeout, policy.streamMaxFails
 	} else if tells {
 		maxFails = math.MaxInt
 	}

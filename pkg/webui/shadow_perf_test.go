@@ -721,9 +721,9 @@ func TestShadowStreamedCopyRetriesWhenItsLibraryChanges(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
-	old := shadowStreamLibsEvery
-	shadowStreamLibsEvery = 0
-	defer func() { shadowStreamLibsEvery = old }()
+	policy := testShadowPolicy()
+	policy.streamLibsEvery = 0
+	policy.forCopies(s)
 	var calls atomic.Int32
 	fetch := func(context.Context, *shadowCopy) (string, error) {
 		calls.Add(1)
@@ -865,9 +865,9 @@ func TestShadowStreamedCopyWakesForARowLandedInItsLastBackoff(t *testing.T) {
 	s := New(Config{UIDir: t.TempDir(), StateDir: t.TempDir()}, nil)
 	defer s.Close()
 	s.shadow.dataRoot, s.shadow.mediaRoot = dataRoot, mediaRoot
-	old := shadowStreamLibsEvery
-	shadowStreamLibsEvery = 0
-	defer func() { shadowStreamLibsEvery = old }()
+	policy := testShadowPolicy()
+	policy.streamLibsEvery = 0
+	policy.forCopies(s)
 	var calls atomic.Int32
 	fetch := func(context.Context, *shadowCopy) (string, error) {
 		calls.Add(1)

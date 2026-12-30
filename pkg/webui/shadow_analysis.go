@@ -33,13 +33,34 @@ const (
 
 // A source still writing a track's analysis answers 503: asked again
 // this often, a few times, before Engine loads the copy (only such a track waits).
-var (
+const (
 	perfRetryWait          = 500 * time.Millisecond
 	perfRetries            = 10
 	perfRequestTimeout     = 5 * time.Second
 	shadowPairGenRetries   = 3
 	shadowPairGenRetryWait = 25 * time.Millisecond
 )
+
+// The copy and its two analysis formats share one retry budget. Keep overrides
+// local to the worker tree: another receiver may still be finishing a request.
+type shadowCopyPolicy struct {
+	tries, pendingMaxFails, streamMaxFails         int
+	wait, requestTimeout, pairWait                 time.Duration
+	pendingTimeout, streamTimeout, streamLibsEvery time.Duration
+}
+
+type shadowCopyPolicyKey struct{}
+
+func shadowPolicy(ctx context.Context) shadowCopyPolicy {
+	if p, ok := ctx.Value(shadowCopyPolicyKey{}).(shadowCopyPolicy); ok {
+		return p
+	}
+	return shadowCopyPolicy{
+		tries: perfRetries, wait: perfRetryWait, requestTimeout: perfRequestTimeout, pairWait: shadowPairGenRetryWait,
+		pendingMaxFails: shadowPendingMaxFails, pendingTimeout: shadowPendingTimeout,
+		streamMaxFails: shadowStreamPendingMaxFails, streamTimeout: shadowStreamPendingTimeout, streamLibsEvery: shadowStreamLibsEvery,
+	}
+}
 
 // shadowEncodedPair holds one load's paired native RBXA1 + EXPF v1 payloads and
 // precomputed 16-hex generation digest, initialized at most once via sync.Once
@@ -593,11 +614,12 @@ func fetchPerfPending(ctx context.Context, url string) (perf []byte, pending boo
 }
 
 func fetchPerfPendingGen(ctx context.Context, url string) (perf []byte, gen, gridGen string, pending bool) {
+	policy := shadowPolicy(ctx)
 	for try := 0; ; try++ {
 		if ctx.Err() != nil {
 			return nil, "", "", true
 		}
-		b, hdrGen, hdrGridGen, status, ok := fetchPerfOnce(ctx, url)
+		b, hdrGen, hdrGridGen, status, ok := fetchPerfOnce(ctx, url, policy.requestTimeout)
 		switch {
 		case ok && validPerf(b):
 			return b, hdrGen, hdrGridGen, false
@@ -610,20 +632,20 @@ func fetchPerfPendingGen(ctx context.Context, url string) (perf []byte, gen, gri
 			log.Printf("stream-sync: shadow: the source gave no analysis (http %d)", status)
 			return nil, "", "", false
 		}
-		if try+1 >= perfRetries || ctx.Err() != nil || perfAnswerIsFinal(ctx, status) {
+		if try+1 >= policy.tries || ctx.Err() != nil || perfAnswerIsFinal(ctx, status) {
 			return nil, "", "", true
 		}
 		select {
 		case <-ctx.Done():
 			return nil, "", "", true
-		case <-time.After(perfRetryWait):
+		case <-time.After(policy.wait):
 		}
 	}
 }
 
 // fetchPerfOnce: ok only for a complete 200 answer.
-func fetchPerfOnce(ctx context.Context, url string) ([]byte, string, string, int, bool) {
-	ctx, cancel := context.WithTimeout(ctx, perfRequestTimeout)
+func fetchPerfOnce(ctx context.Context, url string, timeout time.Duration) ([]byte, string, string, int, bool) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	resp, err := peerFileClient.Do(req)
@@ -649,11 +671,12 @@ func fetchPerfOnce(ctx context.Context, url string) ([]byte, string, string, int
 // EXPF-only peer is accepted only through explicit capability absence (no
 // X-EngineX-Perf-Formats header advertising native AND a valid EXPF response).
 func fetchNativeAnalysisPending(ctx context.Context, url string) (b []byte, gen string, olderEXPFOnly bool, pending bool, why string) {
+	policy := shadowPolicy(ctx)
 	for try := 0; ; try++ {
 		if ctx.Err() != nil {
 			return nil, "", false, true, "no answer"
 		}
-		reqCtx, cancel := context.WithTimeout(ctx, perfRequestTimeout)
+		reqCtx, cancel := context.WithTimeout(ctx, policy.requestTimeout)
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
 		if err != nil {
 			cancel()
@@ -663,13 +686,13 @@ func fetchNativeAnalysisPending(ctx context.Context, url string) (b []byte, gen 
 		if err != nil {
 			cancel()
 			why = "no answer"
-			if try+1 >= perfRetries || ctx.Err() != nil {
+			if try+1 >= policy.tries || ctx.Err() != nil {
 				return nil, "", false, true, why
 			}
 			select {
 			case <-ctx.Done():
 				return nil, "", false, true, "no answer"
-			case <-time.After(perfRetryWait):
+			case <-time.After(policy.wait):
 				continue
 			}
 		}
@@ -680,13 +703,13 @@ func fetchNativeAnalysisPending(ctx context.Context, url string) (b []byte, gen 
 			resp.Body.Close()
 			cancel()
 			why = "http " + strconv.Itoa(code)
-			if try+1 >= perfRetries || ctx.Err() != nil || perfAnswerIsFinal(ctx, code) {
+			if try+1 >= policy.tries || ctx.Err() != nil || perfAnswerIsFinal(ctx, code) {
 				return nil, "", false, true, why
 			}
 			select {
 			case <-ctx.Done():
 				return nil, "", false, true, "no answer"
-			case <-time.After(perfRetryWait):
+			case <-time.After(policy.wait):
 				continue
 			}
 		}
@@ -706,13 +729,13 @@ func fetchNativeAnalysisPending(ctx context.Context, url string) (b []byte, gen 
 		cancel()
 		if err != nil {
 			why = "cut off"
-			if try+1 >= perfRetries || ctx.Err() != nil {
+			if try+1 >= policy.tries || ctx.Err() != nil {
 				return nil, "", false, true, why
 			}
 			select {
 			case <-ctx.Done():
 				return nil, "", false, true, "no answer"
-			case <-time.After(perfRetryWait):
+			case <-time.After(policy.wait):
 				continue
 			}
 		}
@@ -762,7 +785,7 @@ func fetchShadowAnalysisPair(ctx context.Context, perfURL string) (shadowAnalysi
 			select {
 			case <-ctx.Done():
 				return shadowAnalysisPair{}, errPerfPending
-			case <-time.After(shadowPairGenRetryWait):
+			case <-time.After(shadowPolicy(ctx).pairWait):
 				continue
 			}
 		}

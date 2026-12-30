@@ -127,6 +127,7 @@ func TestShadowPositionFeedNamesTheSourceDeck(t *testing.T) {
 	shadowPositionFeedPath = filepath.Join(t.TempDir(), "feed")
 	defer func() { shadowPositionFeedPath = old }()
 	s := &Server{shadow: newShadowState()}
+	defer s.shadow.stopCopyWorkers()
 	post := func(body string) []byte {
 		t.Helper()
 		w := httptest.NewRecorder()
@@ -147,6 +148,13 @@ func TestShadowPositionFeedNamesTheSourceDeck(t *testing.T) {
 	now := time.Now()
 	s.shadow.mu.Lock()
 	s.shadow.takePeer("192.0.2.7", []deckState{{Deck: 3, Key: "k", Net: "net://x/y", Link: "L", Seq: 1}}, now)
+	// Exercise slot ownership, not a real HTTP download from the documentation
+	// address. Seed both cache entries used by compose, including the cover.
+	p := s.shadow.peerDecks[3]
+	s.shadow.files["peer:"+stableTrackKey(p.Key)] = filepath.Join(filepath.Dir(shadowPositionFeedPath), "track.wav")
+	s.shadow.display.entries = map[string]*shadowDisplayEntry{
+		displayPeerID(p) + ":head": {asset: &shadowDisplayAsset{Key: displayTrackKey(p)}},
+	}
 	s.shadow.mu.Unlock()
 	s.shadowCompose("24", now)
 	if b := post(feed); binary.LittleEndian.Uint32(b[4:]) != 1|3<<8 || [4]byte(b[12:16]) != [4]byte{192, 0, 2, 7} {
@@ -188,5 +196,8 @@ func TestShadowPositionFeedNamesTheSourceDeck(t *testing.T) {
 	s.shadowCompose("24", now.Add(7*time.Second))
 	if b := post(feed); binary.LittleEndian.Uint32(b[4:]) != 1 || binary.LittleEndian.Uint32(b[12:]) != 0 {
 		t.Fatalf("peer gone: active %#x, player % x", b[4:8], b[12:16])
+	}
+	if n := s.shadow.fetchCalls.Load(); n != 0 {
+		t.Fatalf("position fixture started %d peer downloads", n)
 	}
 }
