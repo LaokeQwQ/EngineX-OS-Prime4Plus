@@ -21,11 +21,12 @@ import (
 // The copy of a song on another player and its large waveform. The source's Engine needs seconds for it on a real player, and a
 // copy that was not given that picture showed another one: its Engine calculated it, with peaks nobody had measured.
 
-func fastCopyWaveWaits(t *testing.T) {
-	t.Helper()
-	oldWait, oldNone, oldLoad, oldAgain := copyWaveWait, copyWaveNone, copyWaveLoad, copyWaveAgain
-	copyWaveWait, copyWaveNone, copyWaveLoad, copyWaveAgain = 6*time.Second, 600*time.Millisecond, 900*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { copyWaveWait, copyWaveNone, copyWaveLoad, copyWaveAgain = oldWait, oldNone, oldLoad, oldAgain })
+// TestMain sets these once before starting any tests. Wave fetches run beside
+// the audio copy and may still read the deadlines after its test has returned.
+// Restoring shared durations in t.Cleanup would race those fetches.
+func setCopyWaveTestWaits() {
+	copyWaveWait, copyWaveNone = 6*time.Second, 600*time.Millisecond
+	copyWaveLoad, copyWaveAgain = 900*time.Millisecond, 20*time.Millisecond
 }
 
 // sourceAnswers is a player that answers each request for its waveform with the next of answers, the last one from then on.
@@ -80,7 +81,6 @@ func copyAsker(t *testing.T, answers ...func(http.ResponseWriter)) (*Server, *so
 // Every reason why the first question fails: the source's Engine is at it (202), the song is still loading there (409), its job has
 // not begun (404), or nothing answers. Releases up to 5.4.0.5-r10 asked once.
 func TestCopyAsksUntilTheSourceHasItsPicture(t *testing.T) {
-	fastCopyWaveWaits(t)
 	want := waveFile(25200, 1)
 	at := status(http.StatusAccepted, "")
 	for what, first := range map[string][]func(http.ResponseWriter){
@@ -99,7 +99,6 @@ func TestCopyAsksUntilTheSourceHasItsPicture(t *testing.T) {
 
 // And the waiting ends: the source has none or shares none, has let the song go, is gone, or its file is one the hook cannot take.
 func TestCopyStopsAskingForAPicture(t *testing.T) {
-	fastCopyWaveWaits(t)
 	for what, c := range map[string]struct {
 		answer     func(http.ResponseWriter)
 		most       time.Duration
@@ -149,7 +148,6 @@ func TestCopyTakesTwoBlocksToAnEntry(t *testing.T) {
 
 // Engine here is not given the copy while the source's picture is on the way: loaded at once it calculates another one.
 func TestCopyWaitsForItsPicture(t *testing.T) {
-	fastCopyWaveWaits(t)
 	newHookDir(t) // this player's Engine takes another's blocks
 	want := waveFile(25200, 1)
 	drawn := make(chan struct{})
@@ -219,7 +217,6 @@ func TestCopyWaitsForItsPicture(t *testing.T) {
 // A copy that is there without its picture asks for it again: when the source loads the song again, before Engine here loads the
 // copy, and when Engine here is about to calculate it (the hook's question).
 func TestCopyWithoutItsPictureAsksAgain(t *testing.T) {
-	fastCopyWaveWaits(t)
 	newHookDir(t)
 	want := waveFile(25200, 1)
 	var mu sync.Mutex

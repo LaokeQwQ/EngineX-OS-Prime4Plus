@@ -95,9 +95,6 @@ func TestShadowCopyHasRekordboxsWaveform(t *testing.T) {
 
 // The first copy got no picture. When Engine asks again the same song is on a different deck of the source.
 func TestShadowCopyWaveFollowsMovedDeck(t *testing.T) {
-	oldWait, oldAgain := copyWaveLoad, copyWaveAgain
-	copyWaveLoad, copyWaveAgain = 300*time.Millisecond, 10*time.Millisecond
-	t.Cleanup(func() { copyWaveLoad, copyWaveAgain = oldWait, oldAgain })
 	old := peerDeck{deckState: deckState{Deck: 1, Key: "0123456789abcdef-11111111", DurationMS: 1000}, ip: "127.0.0.1"}
 	live := peerDeck{deckState: deckState{Deck: 2, Key: "0123456789abcdef-22222222", DurationMS: 1000}, ip: old.ip}
 	other := peerDeck{deckState: deckState{Deck: 3, Key: "0123456789abcdef-33333333"}, ip: "10.0.0.99"}

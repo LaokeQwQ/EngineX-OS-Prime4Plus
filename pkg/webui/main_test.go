@@ -50,6 +50,7 @@ func TestMain(m *testing.M) {
 	// stream-sync's journal place for the catch-up after its own restart (the watcher's tests give the
 	// guard's crash record a path of their own).
 	logWatchPosPath = at("run", "enginex", "stream-sync", "log-watch.pos")
+	setCopyWaveTestWaits()
 	role := fourDeckRolePath
 	xrunState, asound := audioXrunsStatePath, procAsoundDir
 	code := m.Run()
