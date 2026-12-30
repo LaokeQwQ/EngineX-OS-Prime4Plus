@@ -482,9 +482,9 @@ func (sc *autoScheduler) queueTune() bool {
 		sc.pendingTune = true
 	}
 	sc.mu.Unlock()
-	if started {
-		sc.notify()
-	}
+	// Settings copy can finish before the worker starts. Preserve its wake
+	// without claiming ownership of the prestart runner.
+	sc.notify()
 	return started
 }
 
@@ -511,6 +511,12 @@ func (sc *autoScheduler) start() {
 	}
 	go func() {
 		defer sc.wg.Done()
+		// The initial sample sees any prestart edits. Only coalesce before
+		// sampling: an edit during step must still cause a follow-up pass.
+		select {
+		case <-sc.wake:
+		default:
+		}
 		sc.step()
 		tk := time.NewTicker(interval)
 		defer tk.Stop()

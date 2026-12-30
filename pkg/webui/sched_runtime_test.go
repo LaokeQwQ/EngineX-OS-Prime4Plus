@@ -51,6 +51,29 @@ func TestRuntimeTuningTracksEffectiveSettings(t *testing.T) {
 	check(def)
 }
 
+func TestAutoSchedulerCoalescesPrestartWake(t *testing.T) {
+	sc := &autoScheduler{wake: make(chan struct{}, 1)}
+	for range 3 {
+		if sc.queueTune() {
+			t.Fatal("prestart wake claimed the live runner")
+		}
+	}
+	if len(sc.wake) != 1 || sc.pendingTune {
+		t.Fatalf("before start: wakes=%d pending=%v", len(sc.wake), sc.pendingTune)
+	}
+	<-sc.wake
+	// No worker is attached: check the handoff without timing assumptions.
+	sc.started = true
+	for range 3 {
+		if !sc.queueTune() {
+			t.Fatal("started scheduler did not take the request")
+		}
+	}
+	if len(sc.wake) != 1 || !sc.pendingTune {
+		t.Fatalf("after start: wakes=%d pending=%v", len(sc.wake), sc.pendingTune)
+	}
+}
+
 func TestAutoSchedulerUsesFallbackThermalZone(t *testing.T) {
 	m := newMockThermalSys(t, true)
 	for _, z := range []string{m.cpuZone, m.gpuZone} {
