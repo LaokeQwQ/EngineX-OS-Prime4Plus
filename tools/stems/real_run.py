@@ -164,12 +164,40 @@ def twice(*command):
     print('TWICE OK')
 
 
+def start_helper(d, command):
+    log = Path(d) / 'helper.txt'
+    with log.open('wb') as out:
+        helper = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=os.name != 'nt')
+    return helper, log
+
+
+def stop_helper(helper, log):
+    if os.name == 'nt':
+        subprocess.run(['taskkill', '/F', '/T', '/PID', str(helper.pid)], capture_output=True)
+    else:
+        os.killpg(helper.pid, signal.SIGTERM)
+    helper.wait(60)
+    output = log.read_text('utf-8', 'replace')
+    if os.name == 'nt':
+        # wait() reaps cmd.exe, but descendants killed by taskkill /T can
+        # still be closing their inherited log handles. Wait for those too.
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                log.unlink()
+                break
+            except PermissionError as why:
+                if why.winerror != 32 or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+    return output
+
+
 def network(root, address, *command):
     """COMMAND is the helper in its network way. A unit sends it two songs at the same moment and gets the Stems of both."""
     here = Path(__file__).resolve().parent
     with tempfile.TemporaryDirectory() as d:
-        log = open(os.path.join(d, 'helper.txt'), 'w+b')
-        helper = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=os.name != 'nt')
+        helper, log = start_helper(d, command)
         try:
             sent = []
             for i in (1, 2):
@@ -179,14 +207,7 @@ def network(root, address, *command):
                 assert p.wait(1200) == 0, (NAMES[i], p.returncode)
                 measure(out, i)
         finally:
-            if os.name == 'nt':
-                subprocess.run(['taskkill', '/F', '/T', '/PID', str(helper.pid)], capture_output=True)
-            else:
-                os.killpg(helper.pid, signal.SIGTERM)
-            helper.wait(60)
-            log.seek(0)
-            print('--- the helper:\n' + log.read().decode('utf-8', 'replace')[-4000:])
-            log.close()
+            print('--- the helper:\n' + stop_helper(helper, log)[-4000:])
     print('NETWORK OK')
 
 
@@ -216,9 +237,8 @@ def somewhere(*command):
     except ImportError:
         trusted = ssl.create_default_context()
     with tempfile.TemporaryDirectory() as d:
-        log = open(os.path.join(d, 'helper.txt'), 'w+b')
-        helper = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=os.name != 'nt')
-        said = lambda: Path(log.name).read_text('utf-8', 'replace')
+        helper, log = start_helper(d, command)
+        said = lambda: log.read_text('utf-8', 'replace')
         try:
             end, block = time.time() + 900, None
             while not block:
@@ -266,13 +286,8 @@ def somewhere(*command):
                 assert ' 401 ' in ask(wrong), wrong
             print(answer[answer.index('{'):].strip())
         finally:
-            if os.name == 'nt':
-                subprocess.run(['taskkill', '/F', '/T', '/PID', str(helper.pid)], capture_output=True)
-            else:
-                os.killpg(helper.pid, signal.SIGTERM)
-            helper.wait(60)
-            print('--- the helper:\n' + re.sub(r'(?m)^( +)[0-9a-f]{24,}$', r'\1(password)', said())[-3000:])
-            log.close()
+            output = stop_helper(helper, log)
+            print('--- the helper:\n' + re.sub(r'(?m)^( +)[0-9a-f]{24,}$', r'\1(password)', output)[-3000:])
     print('SOMEWHERE OK')
 
 
