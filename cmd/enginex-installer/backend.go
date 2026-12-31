@@ -105,7 +105,7 @@ func setupBackend(ctx context.Context, o *options) error {
 		line, err := reader.ReadString('\n')
 		return strings.TrimSpace(line), err
 	}
-	address, err := ask("已刷好 EngineX 的碟机地址（如 http://192.168.1.20:8080）：", "Running EngineX deck address (for example http://192.168.1.20:8080):")
+	address, err := ask("已刷好 EngineX 的碟机地址（如 http://deck.local:8080）：", "Running EngineX deck address (for example http://deck.local:8080):")
 	if err != nil {
 		return err
 	}
