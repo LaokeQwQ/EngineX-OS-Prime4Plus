@@ -16,6 +16,10 @@
 - 安装器和 `PRIME4PLUS` 文件应来自同一发布版。核对校验清单 `SHA256SUMS.txt` 及其签名 `SHA256SUMS.txt.sig`。如果验证失败或机型不符，请停止安装。
 - 安装或更新请遵循所选发布版的说明。需要恢复时，以**本机的 PRIME 4+ 手册**为准。恢复固件不能替代从备份恢复曲库。
 
+## 5.4.0.6-r1 演出功能
+
+[查看 AutoBuildUp、Last Word、Key Play、Stem Relay、演出助手和流媒体自动分轨操作指南](./PRIME4PLUS-performance.zh-CN.md)。这些新增功能需要带修订号的专版，不在以下 5.4.0.6 基线内。
+
 ## 5.4.0.6 专版更新
 
 ### Key Shift：CUE 回原调，打击垫升 1–8 个半音

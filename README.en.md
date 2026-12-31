@@ -18,7 +18,7 @@
 
 [Latest release](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest) · [All releases](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases)
 
-**[Showcase](#showcase)** · **[What's new in 5.4.0.6](#current)** · **[5.4.0.5-r14](#r14)** · **[Highlights](#features)** · **[Bug Fixes](#fixes)** · **[Install & OTA](#install)** · **[Safe Mode & Restore](#recovery)** · **[Build from Source](#build)** · **[Credits](#credits)**
+**[Showcase](#showcase)** · **[What's new](#current)** · **[5.4.0.5-r14](#r14)** · **[Highlights](#features)** · **[Bug Fixes](#fixes)** · **[Install & OTA](#install)** · **[Safe Mode & Restore](#recovery)** · **[Build from Source](#build)** · **[Credits](#credits)**
 
 </div>
 
@@ -56,6 +56,20 @@ The example wallpaper uses two extracted accents (`#fca887` and `#eedc13`), smok
 ---
 
 <a id="current"></a>
+
+## 5.4.0.6-r1 · Performance tools
+
+[Setup, controls and examples](./PRIME4PLUS-performance.en.md) · [中文操作指南](./PRIME4PLUS-performance.zh-CN.md)
+
+These controls are for **`v5.4.0.6-r1`**, not the unnumbered `v5.4.0.6` baseline. Check the full tag on this fork’s signed release page.
+
+- **Custom pads:** Hold AutoBuildUp for a 4, 8, 16 or 32 beat drum build. Last Word recalls the preceding vocal with optional pitch and decay. Stem Relay hands individual parts between two selected decks.
+- **Key Play:** Keep the four Key Shift banks or use major/minor scales, hold/latch, glide and vocal-only pitch.
+- **Double Drop Guide and Vocal Radar:** Opt in to hints in the existing Cue slot. Vocal predictions require an EngineX stem file with activity data from the updated desktop tool; older files show no prediction.
+- **Mix Memory and gig history:** Transitions are recorded automatically. Small artwork markers flag repeats. Next Track suggests local tracks only. Preview and apply saved performance scenes while stopped.
+- **Playback first:** With Instant Stems enabled and a paired computer, eligible personal streams are queued asynchronously after caching. You can turn this off. Background work yields on playback or load; live decoding uses smaller blocks.
+
+> Check quantization, pad releases and two-deck behavior with a backed-up library before a show. CI and emulation do not replace on-unit listening tests.
 
 ## What's new in 5.4.0.6
 

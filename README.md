@@ -50,9 +50,23 @@
 
 <a id="prime-news"></a>
 
+## 5.4.0.6-r1 · 演出功能
+
+[完整操作指南与示例](./PRIME4PLUS-performance.zh-CN.md) · [English guide](./PRIME4PLUS-performance.en.md)
+
+这些功能对应 **`v5.4.0.6-r1`**，不在无修订号的 `v5.4.0.6` 中。以本分支签名发布页列出的完整标签为准。
+
+- **按住打击垫演奏**：AutoBuildUp（自动加花）让鼓组在 4、8、16 或 32 拍内逐渐加密。Last Word 回抓刚唱过的人声，可以变调和渐弱。Stem Relay 在指定的两台碟轨之间交接声部。
+- **Key Play**：原有 Key Shift 四档不变，另可选按住或锁定、大调或小调、滑音及仅人声变调。
+- **双盘提示**：双 Drop 引导与 Vocal Radar 借用现有 Cue 位置，默认关闭。人声预测需要新版电脑工具生成、带人声分析数据的 EngineX 分轨；旧文件无数据时不猜测。
+- **记录与选歌**：Mix Memory 自动记转场，全场选歌记忆用封面角标提示重复，不弹窗。Next Track 只推荐可用的本地曲目。可在控制台保存演出场景，停播后预览和切换。
+- **播放优先**：在已开启 Instant Stems 且已配对电脑助手时，支持的个人流媒体曲目完整缓存后自动排队处理，可在设置中关闭。后台调度在播放或加载开始时及时让路，实时分轨改为分块解码。
+
+> 演出前请用备份曲库试用，确认量化、打击垫松手和双盘状态。CI 和模拟器不能代替 PRIME 4+ 实机试听。
+
 ## 5.4.0.6 专版更新
 
-[本次发布说明](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.6) · [历次专版发布](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases)
+[5.4.0.6 基线发布说明](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.6) · [历次专版发布](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases)
 
 <a id="key-shift"></a>
 
