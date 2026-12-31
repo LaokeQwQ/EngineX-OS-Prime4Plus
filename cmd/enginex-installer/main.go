@@ -57,11 +57,11 @@ var installerExecutable = os.Executable
 
 // options are the flags plus the seams the tests point at real local things.
 type promptRequest struct {
-	Kind string
-	Destructive bool
+	Kind             string
+	Destructive      bool
 	TitleZH, TitleEN string
-	BodyZH, BodyEN string
-	Placeholder string
+	BodyZH, BodyEN   string
+	Placeholder      string
 }
 
 type options struct {
@@ -744,13 +744,30 @@ func download(ctx context.Context, o *options, url, wantSHA, dest string) error 
 	return downloadLimit(ctx, o, url, wantSHA, dest, bundleMaxDown+gen2ImgHeader)
 }
 
-type guiProgressWriter struct { w io.Writer; o *options; done, total int64; lastPercent int; last time.Time }
+type guiProgressWriter struct {
+	w           io.Writer
+	o           *options
+	done, total int64
+	lastPercent int
+	last        time.Time
+}
+
 func (p *guiProgressWriter) Write(b []byte) (int, error) {
-	n, err := p.w.Write(b); p.done += int64(n)
-	if p.o != nil && p.o.OnProgress != nil && (p.total <= 0 || int(p.done*100/p.total) != p.lastPercent || time.Since(p.last) > 250*time.Millisecond) { p.lastPercent = int(p.done*100/max64(p.total, 1)); p.last = time.Now(); p.o.OnProgress("download", p.done, p.total) }
+	n, err := p.w.Write(b)
+	p.done += int64(n)
+	if p.o != nil && p.o.OnProgress != nil && (p.total <= 0 || int(p.done*100/p.total) != p.lastPercent || time.Since(p.last) > 250*time.Millisecond) {
+		p.lastPercent = int(p.done * 100 / max64(p.total, 1))
+		p.last = time.Now()
+		p.o.OnProgress("download", p.done, p.total)
+	}
 	return n, err
 }
-func max64(a, b int64) int64 { if a > b { return a }; return b }
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
 
 func downloadLimit(ctx context.Context, o *options, url, wantSHA, dest string, limit int64) error {
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -771,7 +788,9 @@ func downloadLimit(ctx context.Context, o *options, url, wantSHA, dest string, l
 	defer os.Remove(part)
 	h := sha256.New()
 	var dst io.Writer = io.MultiWriter(f, h)
-	if o.OnProgress != nil { dst = &guiProgressWriter{w: dst, o: o, total: resp.ContentLength} }
+	if o.OnProgress != nil {
+		dst = &guiProgressWriter{w: dst, o: o, total: resp.ContentLength}
+	}
 	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -1417,20 +1436,34 @@ func sshPublicKey(o *options) string {
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func confirmPrompt(o *options, destructive bool, titleZH, titleEN, zh, en string) error {
-	if o.Yes { return nil }
+	if o.Yes {
+		return nil
+	}
 	if o.OnPrompt != nil {
-		ctx := o.runCtx; if ctx == nil { ctx = context.Background() }
+		ctx := o.runCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		ans, err := o.OnPrompt(ctx, promptRequest{Kind: "confirm", Destructive: destructive, TitleZH: titleZH, TitleEN: titleEN, BodyZH: zh, BodyEN: en})
-		if err != nil { return err }
-		ans = strings.ToLower(strings.TrimSpace(ans)); if ans != "yes" && ans != "y" { return errors.New("已取消，没有刷写任何东西 / cancelled, nothing flashed") }
+		if err != nil {
+			return err
+		}
+		ans = strings.ToLower(strings.TrimSpace(ans))
+		if ans != "yes" && ans != "y" {
+			return errors.New("已取消，没有刷写任何东西 / cancelled, nothing flashed")
+		}
 		return nil
 	}
 	o.say(zh+" 输入 yes 继续：", en+" Type yes to continue:")
-	if s := strings.ToLower(readLine(o)); s != "yes" && s != "y" { return errors.New("已取消，没有刷写任何东西 / cancelled, nothing flashed") }
+	if s := strings.ToLower(readLine(o)); s != "yes" && s != "y" {
+		return errors.New("已取消，没有刷写任何东西 / cancelled, nothing flashed")
+	}
 	return nil
 }
 
-func confirm(o *options, zh, en string) error { return confirmPrompt(o, false, "确认操作", "Confirm operation", zh, en) }
+func confirm(o *options, zh, en string) error {
+	return confirmPrompt(o, false, "确认操作", "Confirm operation", zh, en)
+}
 
 // readLine reads one answer line through one shared reader, so a second question gets the next line.
 func readLine(o *options) string {
@@ -1462,18 +1495,31 @@ func stockBaseOK(answer string) bool {
 // install, so a first install asks for the version Settings → About / Update shows and stops below 5.4.0.
 // Blank lines (such as an accidental extra Enter after "yes") re-prompt instead of reporting the deck as older than 5.4.0.
 func confirmStockBase(o *options) error {
-	if o.Yes { return nil }
+	if o.Yes {
+		return nil
+	}
 	stockZH := "首次安装前，碟机必须已在运行官方 Engine OS 5.4.0 或更新版本；更早的原厂系统（例如 5.3.0 或 5.0.x）写入 EngineX 后无法开机。请输入碟机正常开机时「设置 → 关于 / 更新」显示的版本号（例如 5.4.0）："
 	stockEN := "Before a first install the deck must already run official Engine OS 5.4.0 or newer; on older stock firmware (for example 5.3.0 or 5.0.x) it does not boot once EngineX is written. Type the version Settings → About / Update shows on the running deck (for example 5.4.0):"
 	if o.OnPrompt != nil {
-		ctx := o.runCtx; if ctx == nil { ctx = context.Background() }
+		ctx := o.runCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
 		for tries := 0; tries < 3; tries++ {
 			answer, err := o.OnPrompt(ctx, promptRequest{Kind: "stock_version", TitleZH: "检查原厂版本", TitleEN: "Check stock firmware", BodyZH: stockZH, BodyEN: stockEN, Placeholder: "5.4.0"})
-			if err != nil { return err }
+			if err != nil {
+				return err
+			}
 			answer = strings.TrimSpace(answer)
-			if answer == "" { continue }
-			if stockVersionRE.FindString(answer) == "" { continue }
-			if !stockBaseOK(answer) { return errors.New("碟机原厂系统低于 5.4.0：请先用 Denon DJ 官方更新工具把碟机升级到 Engine OS 5.4.0 或更新版本，再运行本安装器；没有刷写任何东西 / the deck's stock firmware is older than 5.4.0; update it first; nothing flashed") }
+			if answer == "" {
+				continue
+			}
+			if stockVersionRE.FindString(answer) == "" {
+				continue
+			}
+			if !stockBaseOK(answer) {
+				return errors.New("碟机原厂系统低于 5.4.0：请先用 Denon DJ 官方更新工具把碟机升级到 Engine OS 5.4.0 或更新版本，再运行本安装器；没有刷写任何东西 / the deck's stock firmware is older than 5.4.0; update it first; nothing flashed")
+			}
 			return nil
 		}
 		return errors.New("未输入版本号 / no version entered; nothing flashed")
@@ -2002,8 +2048,12 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 }
 
 func shouldStartGUI(o *options, nflag, narg int) bool {
-	if o.CLI { return false }
-	if o.GUI { return true }
+	if o.CLI {
+		return false
+	}
+	if o.GUI {
+		return true
+	}
 	st, err := os.Stdin.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0 && nflag == 0 && narg == 0 && os.Getenv("ENGINEX_CLI") != "1"
 }
@@ -2016,17 +2066,23 @@ func main() {
 	defer stop()
 	gui := shouldStartGUI(o, flag.NFlag(), flag.NArg())
 	var err error
-	if gui { err = runGUI(ctx, o) } else { err = run(ctx, o) }
+	if gui {
+		err = runGUI(ctx, o)
+	} else {
+		err = run(ctx, o)
+	}
 	if err == nil && !gui && !o.Detect && !o.SetupBackend && !o.Uninstall && !o.RestoreStock {
 		o.say("开机后可运行 --setup-backend 设置后端地址。", "After the deck boots, run --setup-backend to configure its backend address.")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "错误 / Error:", err)
 	}
-	if !gui { if st, e := os.Stdin.Stat(); e == nil && st.Mode()&os.ModeCharDevice != 0 && !o.Yes && os.Getenv("ENGINEX_LAUNCHER") != "1" { // double-clicked: keep the window
-		fmt.Print("\n按回车退出 / Press Enter to exit")
-		bufio.NewReader(os.Stdin).ReadString('\n')
-	} }
+	if !gui {
+		if st, e := os.Stdin.Stat(); e == nil && st.Mode()&os.ModeCharDevice != 0 && !o.Yes && os.Getenv("ENGINEX_LAUNCHER") != "1" { // double-clicked: keep the window
+			fmt.Print("\n按回车退出 / Press Enter to exit")
+			bufio.NewReader(os.Stdin).ReadString('\n')
+		}
+	}
 	if err != nil {
 		os.Exit(1)
 	}

@@ -23,55 +23,55 @@ import (
 var guiFS embed.FS
 
 type guiLog struct {
-	TS string `json:"ts"`
-	ZH string `json:"zh"`
-	EN string `json:"en"`
+	TS    string `json:"ts"`
+	ZH    string `json:"zh"`
+	EN    string `json:"en"`
 	Level string `json:"level"`
 }
 
 type guiPrompt struct {
-	ID string `json:"id"`
-	Kind string `json:"kind"`
-	Destructive bool `json:"destructive"`
-	TitleZH string `json:"titleZH"`
-	TitleEN string `json:"titleEN"`
-	BodyZH string `json:"bodyZH"`
-	BodyEN string `json:"bodyEN"`
+	ID          string `json:"id"`
+	Kind        string `json:"kind"`
+	Destructive bool   `json:"destructive"`
+	TitleZH     string `json:"titleZH"`
+	TitleEN     string `json:"titleEN"`
+	BodyZH      string `json:"bodyZH"`
+	BodyEN      string `json:"bodyEN"`
 	Placeholder string `json:"placeholder"`
 }
 
 type guiProgress struct {
-	Phase string `json:"phase"`
-	Done int64 `json:"done"`
-	Total int64 `json:"total"`
-	Percent int `json:"percent"`
+	Phase   string `json:"phase"`
+	Done    int64  `json:"done"`
+	Total   int64  `json:"total"`
+	Percent int    `json:"percent"`
 }
 
 type guiState struct {
-	State string `json:"state"`
-	Action string `json:"action"`
-	Phase string `json:"phase"`
-	Progress *guiProgress `json:"progress"`
-	Logs []guiLog `json:"logs"`
-	ActivePrompt *guiPrompt `json:"activePrompt"`
-	Error string `json:"error,omitempty"`
-	Detect *detectResult `json:"detect,omitempty"`
+	State        string        `json:"state"`
+	Action       string        `json:"action"`
+	Phase        string        `json:"phase"`
+	Progress     *guiProgress  `json:"progress"`
+	Logs         []guiLog      `json:"logs"`
+	ActivePrompt *guiPrompt    `json:"activePrompt"`
+	Error        string        `json:"error,omitempty"`
+	Detect       *detectResult `json:"detect,omitempty"`
 }
 
 type guiApp struct {
-	base *options
-	run func(context.Context, *options) error
-	mu sync.Mutex
-	state guiState
-	prompt map[string]chan string
-	clients map[chan []byte]struct{}
-	cancel context.CancelFunc
-	finished chan struct{}
-	shutdown chan struct{}
-	closeOnce sync.Once
-	closing bool
+	base                *options
+	run                 func(context.Context, *options) error
+	mu                  sync.Mutex
+	state               guiState
+	prompt              map[string]chan string
+	clients             map[chan []byte]struct{}
+	cancel              context.CancelFunc
+	finished            chan struct{}
+	shutdown            chan struct{}
+	closeOnce           sync.Once
+	closing             bool
 	session, csrf, host string
-	server *http.Server
+	server              *http.Server
 }
 
 func tokenBytes() (string, error) {
@@ -232,7 +232,9 @@ func (a *guiApp) handler(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/", "/static/app.js", "/static/style.css":
 		asset := strings.TrimPrefix(r.URL.Path, "/static/")
-		if r.URL.Path == "/" { asset = "index.html" }
+		if r.URL.Path == "/" {
+			asset = "index.html"
+		}
 		http.ServeFileFS(w, r, guiFS, "gui_ui/"+asset)
 	case "/favicon.ico":
 		w.WriteHeader(http.StatusNoContent)
@@ -251,8 +253,12 @@ func (a *guiApp) handler(w http.ResponseWriter, r *http.Request) {
 	case "/api/job/cancel":
 		a.cancelJob(w)
 	case "/api/pick-file":
-		var x struct{ Kind string `json:"kind"` }
-		if !readGUIBody(w, r, &x) { return }
+		var x struct {
+			Kind string `json:"kind"`
+		}
+		if !readGUIBody(w, r, &x) {
+			return
+		}
 		switch x.Kind {
 		case "bundle", "image", "backup", "key":
 		default:
@@ -272,7 +278,7 @@ func (a *guiApp) handler(w http.ResponseWriter, r *http.Request) {
 		}
 		a.closing = true
 		a.mu.Unlock()
-		jsonWrite(w, map[string]bool{"ok":true})
+		jsonWrite(w, map[string]bool{"ok": true})
 		a.closeShutdown()
 	default:
 		http.NotFound(w, r)
@@ -280,20 +286,26 @@ func (a *guiApp) handler(w http.ResponseWriter, r *http.Request) {
 }
 
 func errString(err error) string {
-	if err == nil { return "" }
+	if err == nil {
+		return ""
+	}
 	return err.Error()
 }
 
 func redactGUI(s string, values ...string) string {
 	for _, v := range values {
-		if v != "" { s = strings.ReplaceAll(s, v, "[hidden]") }
+		if v != "" {
+			s = strings.ReplaceAll(s, v, "[hidden]")
+		}
 	}
 	return s
 }
 
 func (a *guiApp) backend(w http.ResponseWriter, r *http.Request) {
 	var x struct{ Address, Code, Backend, Password string }
-	if !readGUIBody(w, r, &x) { return }
+	if !readGUIBody(w, r, &x) {
+		return
+	}
 	o := *a.base
 	o.defaults()
 	current, err := readDeckRelay(r.Context(), &o, x.Address, x.Code)
@@ -320,7 +332,7 @@ func (a *guiApp) begin(w http.ResponseWriter, action string) (context.Context, b
 	ctx, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	a.finished = make(chan struct{})
-	a.state = guiState{State:"running", Action:action, Phase:"detect", Detect:a.state.Detect}
+	a.state = guiState{State: "running", Action: action, Phase: "detect", Detect: a.state.Detect}
 	a.emitLocked()
 	return ctx, true
 }
@@ -345,7 +357,9 @@ func (a *guiApp) finish(ctx context.Context, err error) {
 
 func (a *guiApp) startDetect(w http.ResponseWriter) {
 	ctx, ok := a.begin(w, "detect")
-	if !ok { return }
+	if !ok {
+		return
+	}
 	go func() {
 		scan, stop := context.WithTimeout(ctx, 30*time.Second)
 		defer stop()
@@ -362,7 +376,9 @@ func (a *guiApp) startDetect(w http.ResponseWriter) {
 
 func (a *guiApp) startJob(w http.ResponseWriter, r *http.Request) {
 	var x struct{ Action, BundlePath, BackupPath, SSHKey, SSHPassword string }
-	if !readGUIBody(w, r, &x) { return }
+	if !readGUIBody(w, r, &x) {
+		return
+	}
 	switch x.Action {
 	case "install", "restore_stock", "uninstall":
 	default:
@@ -370,7 +386,9 @@ func (a *guiApp) startJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, ok := a.begin(w, x.Action)
-	if !ok { return }
+	if !ok {
+		return
+	}
 	o := *a.base
 	o.Bundle, o.Backup, o.Key, o.Password = x.BundlePath, x.BackupPath, x.SSHKey, x.SSHPassword
 	o.Yes, o.SetupBackend, o.Detect = false, false, false
@@ -385,11 +403,15 @@ func (a *guiApp) startJob(w http.ResponseWriter, r *http.Request) {
 	}
 	o.OnProgress = func(phase string, done, total int64) {
 		var percent int
-		if total > 0 { percent = min(100, int(100*done/total)) }
+		if total > 0 {
+			percent = min(100, int(100*done/total))
+		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.state.Phase = "flash"
-		if phase == "download" { a.state.Phase = phase }
+		if phase == "download" {
+			a.state.Phase = phase
+		}
 		a.state.Progress = &guiProgress{phase, done, total, percent}
 		a.emitLocked()
 	}
@@ -399,7 +421,9 @@ func (a *guiApp) startJob(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() {
 		err := a.run(ctx, &o)
-		if err != nil && !errors.Is(err, context.Canceled) { err = errors.New(redact(err.Error())) }
+		if err != nil && !errors.Is(err, context.Canceled) {
+			err = errors.New(redact(err.Error()))
+		}
 		a.finish(ctx, err)
 	}()
 	jsonWrite(w, map[string]bool{"started": true})
@@ -407,7 +431,9 @@ func (a *guiApp) startJob(w http.ResponseWriter, r *http.Request) {
 
 func (a *guiApp) ask(ctx context.Context, req promptRequest) (string, error) {
 	id, err := tokenBytes()
-	if err != nil { return "", err }
+	if err != nil {
+		return "", err
+	}
 	ch := make(chan string, 1)
 	a.mu.Lock()
 	a.prompt[id] = ch
@@ -432,8 +458,13 @@ func (a *guiApp) ask(ctx context.Context, req promptRequest) (string, error) {
 }
 
 func (a *guiApp) answerPrompt(w http.ResponseWriter, r *http.Request) {
-	var x struct { ID, Answer string; Cancel, Acknowledged bool }
-	if !readGUIBody(w, r, &x) { return }
+	var x struct {
+		ID, Answer           string
+		Cancel, Acknowledged bool
+	}
+	if !readGUIBody(w, r, &x) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	ch := a.prompt[x.ID]
@@ -449,7 +480,10 @@ func (a *guiApp) answerPrompt(w http.ResponseWriter, r *http.Request) {
 	if x.Cancel {
 		a.cancel()
 	} else {
-		select { case ch <- x.Answer: default: }
+		select {
+		case ch <- x.Answer:
+		default:
+		}
 	}
 	jsonWrite(w, map[string]bool{"ok": true})
 }
@@ -463,29 +497,41 @@ func (a *guiApp) cancelJob(w http.ResponseWriter) {
 		return
 	}
 	a.cancel()
-	jsonWrite(w, map[string]bool{"ok":true})
+	jsonWrite(w, map[string]bool{"ok": true})
 }
 
 func runGUI(ctx context.Context, o *options) error {
-	if o.GUIAddr == "" { o.GUIAddr = "127.0.0.1:0" }
-	if !loopback(o.GUIAddr) { return errors.New("GUI address must be loopback") }
+	if o.GUIAddr == "" {
+		o.GUIAddr = "127.0.0.1:0"
+	}
+	if !loopback(o.GUIAddr) {
+		return errors.New("GUI address must be loopback")
+	}
 	listUSB := o.ListUSB
 	o.defaults()
 	o.ListUSB = listUSB // default callback captures its options; construct it per operation.
 	session, err := tokenBytes()
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	csrf, err := tokenBytes()
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	bind := strings.Replace(o.GUIAddr, "localhost:", "127.0.0.1:", 1)
 	ln, err := net.Listen("tcp", bind)
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	defer ln.Close()
-	a := &guiApp{base:o, run:run, state:guiState{State:"idle"}, prompt:map[string]chan string{}, clients:map[chan []byte]struct{}{}, session:session, csrf:csrf, host:ln.Addr().String(), shutdown:make(chan struct{})}
-	a.server = &http.Server{Handler:http.HandlerFunc(a.handler), ReadHeaderTimeout:5*time.Second, ReadTimeout:15*time.Second, IdleTimeout:60*time.Second}
+	a := &guiApp{base: o, run: run, state: guiState{State: "idle"}, prompt: map[string]chan string{}, clients: map[chan []byte]struct{}{}, session: session, csrf: csrf, host: ln.Addr().String(), shutdown: make(chan struct{})}
+	a.server = &http.Server{Handler: http.HandlerFunc(a.handler), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	pageURL := "http://" + a.host + "/?token=" + session
 	fmt.Fprintf(o.Out, "EngineX Installer GUI: %s\n", pageURL)
 	if !o.NoOpen {
-		if err := openGUIWindow(pageURL); err != nil { fmt.Fprintln(o.Out, "Open the address above in your browser.") }
+		if err := openGUIWindow(pageURL); err != nil {
+			fmt.Fprintln(o.Out, "Open the address above in your browser.")
+		}
 	}
 	serveDone := make(chan struct{})
 	shutdownDone := make(chan struct{})
@@ -499,18 +545,26 @@ func runGUI(ctx context.Context, o *options) error {
 			a.mu.Lock()
 			a.closing = true
 			finished := a.finished
-			if a.cancel != nil && (a.state.Action == "detect" || (a.state.ActivePrompt != nil && a.prompt[a.state.ActivePrompt.ID] != nil)) { a.cancel() }
+			if a.cancel != nil && (a.state.Action == "detect" || (a.state.ActivePrompt != nil && a.prompt[a.state.ActivePrompt.ID] != nil)) {
+				a.cancel()
+			}
 			a.mu.Unlock()
-			if finished != nil { <-finished }
+			if finished != nil {
+				<-finished
+			}
 			a.closeShutdown()
 		}
 		stop, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		if a.server.Shutdown(stop) != nil { _ = a.server.Close() }
+		if a.server.Shutdown(stop) != nil {
+			_ = a.server.Close()
+		}
 	}()
 	err = a.server.Serve(ln)
 	close(serveDone)
 	<-shutdownDone
-	if errors.Is(err, http.ErrServerClosed) { return nil }
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
 	return err
 }
