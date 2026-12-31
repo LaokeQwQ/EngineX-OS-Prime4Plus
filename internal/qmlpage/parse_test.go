@@ -160,7 +160,13 @@ func TestParseReadsEveryPage(t *testing.T) {
 				t.Fatal(err)
 			}
 			switch filepath.Base(path) {
-			case "settings_copy.qml", "auto_mix.qml": // pieces that build_packs.py puts into a page
+			// These are members injected into existing objects by build_packs.py.
+			// Parse the whole fragment and check coverage, just like a normal page.
+			case "settings_copy.qml", "auto_mix.qml",
+				"performance_settings.qml", "performance_controller.qml",
+				"performance_guide.qml", "performance_mix.qml",
+				"performance_key_controller.qml", "performance_key_screen.qml",
+				"performance_relay.qml", "performance_relay_main.qml":
 				data = []byte("import QtQuick\nItem {\n" + string(data) + "\n}\n")
 			}
 			n++

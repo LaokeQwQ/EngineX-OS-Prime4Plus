@@ -1613,6 +1613,55 @@ static void check_stem_action(uint32_t action, int shared) {
           "stem action %x shared %d direct %.1f: %u source frames, error %.7f", action, shared, single, count, error);
 }
 
+/* At this boundary the next direct read consumes a new serial before
+ * checking its cached correction. A zero note must still fade in output
+ * time: the next two output blocks cover less than one source piece. */
+static void s_key_zero_slow(unsigned d, struct song *s) {
+    play(d, s, 64 * SFX_SINGLE, READ);
+    roll_cmd(d, VOCAL, ++roll_serial, 0x3018, UINT32_MAX);
+    play(d, s, 32 * SFX_SINGLE, READ);
+    const uint32_t zero = s->n;
+    roll_cmd(d, VOCAL, ++roll_serial, pad_action, UINT32_MAX);
+    single = 1.0 / 64.0;
+    play(d, s, 2 * READ, READ);
+    single = 1.0;
+    if (hooked) {
+        CHECK(sfx_decks[d].roll->voice[0].serial == roll_serial && most(zero - READ, zero) > 0.05f,
+              "zero note %x did not replace a wet key at the piece boundary", pad_action);
+        CHECK(same(zero + SC_ROLL_FADE, s->n), "zero note %x waited for source frames to fade", pad_action);
+    }
+    roll_cmd(d, VOCAL, roll_serial, 0, 0);
+}
+
+/* A settings change on another pad must not cancel an existing vocal lease.
+ * Exercise both sizes of history and both directions of the switch. */
+static void s_word_assignment(unsigned d, struct song *s) {
+    const unsigned base = SC_ROLL_FIXED | SC_ROLL_KEY;
+    for (unsigned i = 0; i < 2; i++) {
+        const unsigned before = base | (i ? SC_ROLL_WORD : 0);
+        stem_roll_settings(before);
+        play(d, s, 4 * READ, READ);
+        const uint32_t serial = ++roll_serial;
+        roll_cmd(d, VOCAL, serial, i ? 0x3018 : 32, UINT32_MAX);
+        play(d, s, 4 * READ, READ);
+        const uint32_t change = s->n;
+        stem_roll_settings(before ^ SC_ROLL_WORD);
+        play(d, s, 4 * READ, READ);
+        if (hooked) {
+            const struct sfx_roll *r = sfx_decks[d].roll;
+            CHECK(r->voice[0].serial == serial && r->voice[0].wet == SC_ROLL_FADE &&
+                  most(change + READ, s->n) > 0.05f, "Last Word assignment cut the held vocal %u", i);
+        }
+        roll_cmd(d, VOCAL, serial, 0, 0);
+        play(d, s, 3 * READ, READ);
+        if (hooked) {
+            const struct sfx_roll *r = sfx_decks[d].roll;
+            CHECK((r->store[0].word != NULL) == !i && !r->voice[0].period && same(s->n - READ, s->n),
+                  "history did not switch cleanly after vocal %u was released", i);
+        }
+    }
+}
+
 /* Vary the piece size independently of the beat. No forward source here:
  * the only past samples available to the effect are its own two rings. */
 static void pad_feed(struct sc_roll_voice *v, struct sc_roll_storage *m, struct sc_roll_command cmd,
@@ -1738,6 +1787,18 @@ static void test_stem_actions(void) {
     CHECK(!v.pitch.glide && v.pitch.speed == -0.5f && v.wet == SC_ROLL_FADE, "long key glide");
     free(m);
     free(y);
+    for (unsigned direct = 0; direct <= 1; ++direct) {
+        single = direct ? 1.0 : 0.0;
+        sfx_decks[1].single = 0;
+        both(s_word_assignment);
+    }
+    single = 1.0;
+    for (unsigned glide = 0; glide < 3; ++glide) {
+        pad_action = 0x300cu | (glide << 8);
+        sfx_decks[1].single = 0;
+        both(s_key_zero_slow);
+    }
+    stem_roll_settings(SC_ROLL_BUILD | SC_ROLL_WORD | SC_ROLL_KEY);
     for (unsigned i = 0; i < TRACK; ++i) wave[VOCAL][i] = (float)sin(2 * M_PI * (i & 63u) / 64.0);
     live_make(4);
     for (unsigned direct = 0; direct <= 1; ++direct) {

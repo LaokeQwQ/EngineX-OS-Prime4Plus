@@ -191,13 +191,94 @@ assert.equal(status(), '1111:1111');
 up();
 """)
 
+    def test_whole_bar_seek_cancels_on_either_deck(self):
+        self.run_js(r"""
+for (const d of [1,2]) for (const bars of [-2,-1,1,2]) {
+    setup();
+    tr('/Engine/Master/QuantizeEnabled').state = true;
+    beat(3.75);
+    assert.ok(down(1, 'VOCAL'));
+    beat(3.92);
+    g.scRelayTick();
+    assert.ok(g.scRelaySession);
+    beat(0.01);
+    frames(d, bars * 4); // BeatNumber and the other deck's phase still match
+    g.scRelayTick();
+    assert.equal(g.scRelaySession, null);
+    assert.deepEqual(writes, []);
+    assert.equal(tr('/GUI/Scripted/EngineXRelayHeld').value, 0);
+    up();
+}
+""")
+
+    def test_pending_requires_source_clocks_and_accepts_a_late_position(self):
+        self.run_js(r"""
+for (const d of [1,2]) {
+    for (const bad of [
+        () => props.delete(path(d)+'Track/TrackPosition'),
+        () => tr(path(d)+'Track/SampleRate').value = 0,
+        () => tr(path(d)+'OriginalBPM').unnormalized = NaN,
+    ]) {
+        setup();
+        tr('/Engine/Master/QuantizeEnabled').state = true;
+        beat(0.8);
+        bad();
+        assert.equal(down(1, 'VOCAL'), false);
+        assert.equal(g.scRelaySession, null);
+        assert.deepEqual(writes, []);
+    }
+    for (const late of [true,false]) {
+        setup();
+        tr('/Engine/Master/QuantizeEnabled').state = true;
+        beat(0.8);
+        assert.ok(down(1, 'DRUMS'));
+        const pos = tr(path(d)+'Track/TrackPosition'), first = pos.unnormalized;
+        beat(1.01);
+        const next = pos.unnormalized;
+        pos.unnormalized = first; // Planck delivered BeatNumber first
+        g.scRelayTick();
+        assert.deepEqual(writes, []);
+        assert.ok(g.scRelaySession);
+        if (late) {
+            pos.unnormalized = next;
+            g.scRelayTick();
+            assert.deepEqual(writes, ['1Drums']);
+        } else {
+            beat(1.2);
+            pos.unnormalized = first; // a frozen position cannot authorize a cut
+            g.scRelayTick();
+            assert.equal(g.scRelaySession, null);
+            assert.deepEqual(writes, []);
+        }
+        up();
+    }
+}
+""")
+
+    def test_distinct_source_tempos_and_frame_first_readback(self):
+        self.run_js(r"""
+tr('/Engine/Master/QuantizeEnabled').state = true;
+tr('/Client/Preferences/Profile/Application/QuantizeToGrid').string = '4';
+beat(1.5);
+assert.ok(down(1, 'BASS'));
+for (const next of [1.9, 2.3, 2.7, 3.1, 3.5, 3.9]) {
+    beat(next);
+    g.scRelayTick();
+    assert.ok(g.scRelaySession); // different native BPM and sample rates, synced playback
+}
+for (const d of [1,2]) frames(d, 0.11);
+g.scRelayTick();
+assert.deepEqual(writes, []);
+for (const d of [1,2]) tr(path(d)+'BeatNumber').unnormalized = 0.01;
+g.scRelayTick();
+assert.deepEqual(writes, ['1Bass']);
+up();
+""")
+
     def test_quantize_clock_and_short_tap(self):
         self.run_js(r"""
 tr('/Engine/Master/QuantizeEnabled').state = true;
 tr('/Client/Preferences/Profile/Application/QuantizeToGrid').string = '1/2';
-function beat(value) {
-    for (const d of [1,2]) tr(path(d)+'BeatNumber').unnormalized = value;
-}
 beat(3.72);
 assert.ok(down(1, 'MELODY'));
 assert.equal(writes.length, 0);
@@ -257,6 +338,18 @@ function set(d,i,on) {active(d,i).state = on}
 function status() {
     return [1,2].map(d => parts.map((_,i) => Number(active(d,i).state)).join('')).join(':');
 }
+function frames(d, beats) {
+    const rate = tr(path(d)+'Track/SampleRate').value;
+    const original = tr(path(d)+'OriginalBPM').unnormalized;
+    tr(path(d)+'Track/TrackPosition').unnormalized += beats * rate * 60 / original;
+}
+function beat(value) {
+    for (const d of [1,2]) {
+        const b = tr(path(d)+'BeatNumber');
+        frames(d, (value - b.unnormalized + 4) % 4);
+        b.unnormalized = value;
+    }
+}
 function setup() {
     props.clear();
     writes.length = 0;
@@ -275,6 +368,9 @@ function setup() {
         put('Track/TrackNetworkPath',{string:'/song'+d});
         put('PlayState',{state:true});
         put('CurrentBPM',{unnormalized:120});
+        put('OriginalBPM',{unnormalized:d === 1 ? 100 : 150});
+        put('Track/SampleRate',{value:d === 1 ? 44100 : 48000});
+        put('Track/TrackPosition',{unnormalized:960000});
         put('BeatNumber',{unnormalized:0});
         put('ExternalScratchWheelTouch',{state:false});
         props.set(mixer(d)+'Line',{state:false});

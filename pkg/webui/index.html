@@ -712,7 +712,7 @@ tKeyPlayGlide:['Key Play · Glide','Key Play · 滑音','Key Play · 滑音','Ke
 keyPlayShort:['Short','短','短','Corto'],
 keyPlayLong:['Long','长','長','Largo'],
 tKeyPlayVocal:['Key Play · Vocals only','Key Play · 仅变人声','Key Play · 僅變人聲','Key Play · Solo voz'],
-sKeyPlayVocal:['Keep the backing track in key. Requires Stems FX Pads, dsp-guards and a track with Stems.','伴奏保持原调。需启用分轨效果打击垫和 dsp-guards 并载入有分轨的曲目。','伴奏保持原調。需啟用分軌效果打擊墊和 dsp-guards 並載入有分軌的曲目。','Mantiene el tono del acompañamiento. Requiere Pads de Stems FX, dsp-guards y una pista con Stems.'],
+sKeyPlayVocal:['Keep the backing track in key and ignore the designated Hot Cue. Requires Stems FX Pads, dsp-guards and a track with Stems.','伴奏保持原调，不跳转到指定 Hot Cue。需启用分轨效果打击垫和 dsp-guards 并载入有分轨的曲目。','伴奏保持原調，不跳轉到指定 Hot Cue。需啟用分軌效果打擊墊和 dsp-guards 並載入有分軌的曲目。','Mantiene el tono del acompañamiento e ignora el Hot Cue designado. Requiere Pads de Stems FX, dsp-guards y una pista con Stems.'],
 cpBuildUp:['AutoBuildUp','自动加花','自動加花','Redoble progresivo'],
 cpBuildHint:['Choose the total beats. Hold to tighten the drum roll from 1/2 to 1/32. Release to restore the drums.','选择总拍数。按住让鼓组从 1/2 拍逐渐加密到 1/32 拍，松手恢复。','選擇總拍數。按住讓鼓組從 1/2 拍逐漸加密到 1/32 拍，放開恢復。','Elige la duración en tiempos. Mantén pulsado para acelerar la batería de 1/2 a 1/32. Suelta para restaurarla.'],
 tBuildCurve:['AutoBuildUp · Acceleration','自动加花 · 加速曲线','自動加花 · 加速曲線','Redoble · Aceleración'],
@@ -2290,6 +2290,7 @@ function showPlaySettings(v){
  const plus=v.board==='PRIME4PLUS',key=plus&&!!v.keyShiftPads;
  for(const [id,fallback] of Object.entries(playDefaults))setVal(id,String(v[id]??fallback));
  for(const id of ['keyPlayHold','keyPlayScale','keyPlayGlide','keyPlayVocal'])$(id+'Row').hidden=!key;
+ $('keyShiftCue').disabled=key&&!!v.keyPlayVocal;
  const why=key&&v.keyPlayVocal&&stemActionBlock(v),hint=$('keyPlayVocalHint');
  hint.hidden=!why;hint.textContent=why?t(why):'';
  $('streamStemsAutoRow').hidden=!plus||v.capabilities?.remoteStems===false||padFeatureOff(v,'stems');

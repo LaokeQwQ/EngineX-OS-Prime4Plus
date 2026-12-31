@@ -48,6 +48,11 @@ class PrimePerformancePads(unittest.TestCase):
             main=functions(main, "scDeckBit scIsKeyShiftDeck scGetKeyShiftBank scReadKeyShiftBanksFromState scStepKeyShiftBank "
                                  "scKeyShiftSemitones scApplyDeckKeySemitone scTriggerKeyShiftCue scKeyShiftNativeCue"),
             pads=functions(pads, "scKeyShiftTargetSemi scKeyShiftPadPress scKeyShiftPadRelease setValue"),
+            # A QML object starts with all declared properties. A plain
+            # JS "with" object would otherwise leak assignments onto globalThis.
+            defaults={k: json.loads(v) for k, v in re.findall(
+                r'^\s*property (?:int|bool|string) (sc(?:KeyPlay|Build|Word|Relay|MixMemory|GigMemory|DropGuide|VocalRadar|Guide|RadarBars|PerformanceSynced)\w*): (true|false|\d+|"[^"]*")\s*$',
+                main, re.M)},
             performance=functions(main, "scReadPerformance scPackPerformance scPublishPerformance scStemRollLit scDeckClockTrackNet"),
             controller=dict(re.findall(r"readonly property (?:int|bool|string) (sc\w+): (.+)", bp.PERFORMANCE_CONTROL)),
             tile=function(cls.tiles, "scPadTile"),
@@ -173,6 +178,10 @@ for (const [kind,part,base,lengths] of [['AUTO_BUILD_UP',2,0x1000,['4','8','16',
         assert.equal(+sent.at(-1).div,expected);
         assert.equal(view.scPadTile(0).out,true);
         assert.equal(Math.round(led.value*4096),job.lamp*(part?64:1));
+        if (part) g.scBuildSpace = !extra; else g.scWordDecay = !extra;
+        const next = g.scPadJobOf(token,path(1));
+        assert.notEqual(next.div,job.div);
+        assert.equal(g.scStemRollHeld(path(1),next),true); // same button; options apply next time
         up(out);
         assert.equal(led.value,0);
     }
@@ -189,6 +198,38 @@ assert.deepEqual(writes,[]);
 g.scPerformanceReady=false;
 assert.equal(g.scPadJobOf('LAST_WORD_1',path(1)).mode,'NONE');
 assert.equal(g.scPadJobOf('VOCAL_ROLL_1',path(1)).mode,'STEM_ROLL');
+""")
+
+    def test_failed_expired_and_out_of_order_pad_acknowledgments(self):
+        self.run_js(r"""
+const q=XMLHttpRequest.defer=[];
+const down=()=>{
+    const job=g.scPadJobOf("DRUM_ROLL_1/4",path(1)),out={};
+    assert.ok(g.scPadJobPress(job,path(1),out,0,1,77));
+    return out;
+};
+const a=down();
+g.scStemRollTick(false,true);
+assert.equal(sent.length,1); // no keep before the first ack
+const b=down();
+q.shift()(503,'');
+assert.equal(g.scStemRollCount,1);
+assert.equal(g.scStemRollSlots[1].id,b.scRoll.id); // stale failure must not release the replacement
+q.shift()(200,'{"ok":true}');
+g.scStemRollTick(false,true);
+assert.equal(sent.at(-1).op,'keep');
+q.shift()(200,'{"ok":false}');
+assert.equal(g.scStemRollCount,0);
+assert.equal(sent.at(-1).op,'up');
+down(); q.shift()(503,'');
+assert.equal(g.scStemRollCount,0);
+down(); q.shift()(200,'not JSON');
+assert.equal(g.scStemRollCount,0);
+const stale=down(); stale.scRoll.until=0;
+g.scStemRollTick(false,true);
+assert.equal(g.scStemRollCount,0);
+q.shift()(200,'{"ok":true}');
+assert.equal(g.scStemRollCount,0);
 """)
 
     def test_stream_uri_changes_without_a_length_or_path_change(self):
@@ -300,7 +341,14 @@ class XMLHttpRequest {
         assert.equal(url.origin+url.pathname,'http://127.0.0.1:8080/v1/enginex/stem-roll');
         sent.push(Object.fromEntries(url.searchParams));
     }
-    send() {this.readyState = 4}
+    abort() {this.readyState = 0}
+    send() {
+        this.readyState = 1;
+        const cb = this.onreadystatechange;
+        const finish=(status,body)=>{this.readyState=4;this.status=status;this.responseText=body; if(cb)cb()};
+        if (cb && XMLHttpRequest.defer) XMLHttpRequest.defer.push(finish);
+        else finish(200,'{"ok":true}');
+    }
 }
 function bind(target, methods, ctx) {
     for (const [name, src] of Object.entries(methods))
@@ -311,7 +359,7 @@ const g = {scKeyShiftDecks:2, scKeyShiftBanks:0, scKeyShiftPads:true, scKeyShift
     scCustomPadDecks:10, scStemRollSlots:[], scStemRollRequests:{}, scStemRollCount:0, scStemRollSerial:0};
 const ctx = {scGlobalConfig:g, globalConfig:g, deckConfig, Config, Planck, XMLHttpRequest};
 bind(g,input.config,ctx);
-const root = {scKeyShiftPads:true, scKeyShiftDecksMask:6, scKeyShiftBanksMask:0};
+const root = {...input.defaults, scKeyShiftPads:true, scKeyShiftDecksMask:6, scKeyShiftBanksMask:0};
 bind(root,input.main,{...ctx,root});
 const pad = {padIndex:1};
 const mod = {get scKeyShiftOn(){return g.scIsKeyShift(deckConfig.activeDeckPath)}};

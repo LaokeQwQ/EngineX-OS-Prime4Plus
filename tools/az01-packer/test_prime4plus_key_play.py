@@ -167,8 +167,17 @@ pad.scKeyShiftPadRelease(pad.scKeyShiftPadPress(8, false));
 assert.equal(sent.length, 0);
 g.scRelayBusy = () => false;
 const a = pad.scKeyShiftPadPress(8, false);
+assert.equal(hot.value, 0); // vocal-only never seeks, even with a designated cue
 const b = root.scKeyPlayTouchDown(1, 0, -3);
-root.scKeyPlayTouchUp(b);
+assert.equal(hot.value, 0);
+g.shift = true;
+g.leftParameter = true;
+root.scKeyPlayTouchUp(b); // a held note must return even while a modifier is down
+pad.scKeyShiftPadRelease(pad.scKeyShiftPadPress(4, false)); // a new press is still blocked
+g.shift = false;
+g.leftParameter = false;
+g.scStemRollTick(true, false, true); // changing Custom layout must not clear Key Play
+assert.equal(g.scStemRollCount, 1);
 assert.deepEqual(sent.map(h => h.div), [0x3110, 0x3109, 0x3110]);
 assert.ok(sent.every(h => h.op === 'down' && h.part === 0 && h.start === -1 && h.keyPlay));
 assert.ok(sent[0].id < sent[1].id && sent[1].id < sent[2].id);
@@ -225,7 +234,7 @@ const g = {
     scKeyShiftPads:true, scKeyShiftDecks:2, scKeyShiftCue:0, scKeyShiftBanks:0, scStemsFx:true,
     scKeyPlayVoices:[null,null,null,null], scKeyPlayInterval:0, scKeyPlayBridges:[], scKeyPlaySeen:[0,0,0,0],
     scStemRollSlots:[], scStemRollSerial:0, scStemRollCount:0, scIsCustomPads(){ return false },
-    scStemRollSend(h, op){ sent.push({...h, op}); return true }
+    scStemRollSend(h, op){ h.sent=true; sent.push({...h, op}); return true }
 };
 const root = {scTr:tr, scKeyShiftPads:true, scKeyShiftDecksMask:2, scKeyShiftBanksMask:0,
               scKeyPlayTouches:[[],[],[],[]], scKeyPlayEdges:[0,0,0,0]};

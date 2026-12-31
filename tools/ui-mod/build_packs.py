@@ -17110,20 +17110,38 @@ STEM_ROLL_CONTROL = r'''
                 x = new XMLHttpRequest() // kept: one object per slot and operation, at most 24
                 scStemRollRequests[k] = x
             } else if (x.readyState !== XMLHttpRequest.DONE && x.readyState !== 0) {
-                if (op === "keep") return true
+                if (op === "keep" && scStemRollRequests[k + "Owner"] === h.id) return true
+                x.onreadystatechange = null // superseded: never retire the next pad
                 x.abort()
             }
+            if (op === "keep") scStemRollRequests[k + "Owner"] = h.id
             const extra = op === "down" ? "&div=" + h.div + "&start=" + h.start : ""
             x.open("POST", "http://127.0.0.1:8080/v1/enginex/stem-roll?deck=" + h.deck + "&part=" + h.part + "&id=" + h.id + "&op=" + op + extra)
+            if (op !== "up") {
+                const until = Date.now() + 900
+                x.onreadystatechange = function() {
+                    if (x.readyState !== XMLHttpRequest.DONE) return
+                    x.onreadystatechange = null
+                    let accepted = false
+                    try { accepted = x.status === 200 && JSON.parse(x.responseText).ok === true } catch (e) {}
+                    if (accepted && Date.now() < until) {
+                        h.until = until
+                        h.sent = true
+                    } else {
+                        h.failed = true
+                        scStemRollUp(h) // checks the owner id; never releases a later press
+                    }
+                }
+            }
             x.send()
-            return true
+            return !h.failed || op === "up"
         } catch (e) {
             return false // fail silent: the audio lease expires even if the service went away
         }
     }
     function scStemRollHeld(deckPath, job) {
         const h = scStemRollSlots[2 * scDeckSlotFromPath(deckPath) + job.part / 2]
-        return !!h && h.div === job.div
+        return !!h && !h.keyPlay && h.lamp === (job.lamp || job.div)
     }
     function scStemRollSet(slot, next) {
         const holds = scStemRollSlots.slice()
@@ -17136,7 +17154,8 @@ STEM_ROLL_CONTROL = r'''
         if (p) p.value = ((v ? v.lamp : 0) + 64 * (r ? r.lamp : 0)) / 4096
     }
     function scStemRollDown(job, path, out) {
-        if (!scStemsFx || scGlobalConfig.shift || scGlobalConfig.leftParameter || out.scRoll) return false
+        if (!scStemsFx || out.scRoll) return false
+        if (!(job.keyPlay && job.resume) && (scGlobalConfig.shift || scGlobalConfig.leftParameter)) return false
         if (typeof scRelayBusy === "function" && scRelayBusy(path, job.part)) return false
         const d = scDeckSlotFromPath(path), part = scPadTranslator(job.state), playing = scPadTranslator(path + "PlayState")
         const active = scPadTranslator(path + "Stems/" + (job.part === 0 ? "Vocal" : "Drums") + "BackgroundActive")
@@ -17146,6 +17165,7 @@ STEM_ROLL_CONTROL = r'''
         scStemRollSerial = Math.max(scStemRollSerial + 1, Date.now())
         const h = {id: scStemRollSerial, slot: slot, path: path, deck: d + 1, part: job.part, div: job.div,
                    playing: playing, ready: part, active: active, gate: gate, keyPlay: !!job.keyPlay,
+                   until: Date.now() + 900, sent: false,
                    lamp: job.keyPlay ? 0 : (job.lamp || job.div), start: job.keyPlay ? -1 : scStemRollStart(path)}
         if (!scStemRollSend(h, "down")) return false
         out.scRoll = h
@@ -17158,13 +17178,13 @@ STEM_ROLL_CONTROL = r'''
         scStemRollSet(h.slot, null)
         scStemRollSend(h, "up")
     }
-    function scStemRollTick(cancel, renew) {
+    function scStemRollTick(cancel, renew, customOnly) {
         const held = scStemRollSlots
         for (let i = 0; i < held.length; ++i) {
             const h = held[i]
-            if (!h) continue
-            if (cancel || !scStemsFx || !(h.keyPlay ? scIsKeyShift(h.path) : scIsCustomPads(h.path)) || !h.playing.state || !h.ready.state || !h.active.state || !h.gate.state) scStemRollUp(h)
-            else if (renew) scStemRollSend(h, "keep")
+            if (!h || (customOnly && h.keyPlay)) continue
+            if (cancel || Date.now() >= h.until || !scStemsFx || !(h.keyPlay ? scIsKeyShift(h.path) : scIsCustomPads(h.path)) || !h.playing.state || !h.ready.state || !h.active.state || !h.gate.state) scStemRollUp(h)
+            else if (renew && h.sent && !scStemRollSend(h, "keep")) scStemRollUp(h)
         }
     }
     Timer {
@@ -17172,7 +17192,7 @@ STEM_ROLL_CONTROL = r'''
         onTriggered: scGlobalConfig.scStemRollTick(false, true)
     }
     onScStemsFxChanged: if (!scStemsFx) { if (scStemRollCount) scStemRollTick(true, false); if (typeof scRelayCancel === "function") scRelayCancel() }
-    onScCustomPadsChanged: { if (scStemRollCount) scStemRollTick(true, false); if (typeof scRelayCancel === "function") scRelayCancel() }
+    onScCustomPadsChanged: { if (scStemRollCount) scStemRollTick(true, false, true); if (typeof scRelayCancel === "function") scRelayCancel() }
 '''
 
 
@@ -17268,7 +17288,7 @@ BEAT_JUMP_ENTRIES = (switch_entry("Key Shift (Shift + HOT CUE)", "scKeyShiftPads
 			text: "Shift + HOT CUE: semitone Key Shift on Pads 1–8; screen changes target Hot Cue"
 		},
 		EntryBase.ListEntry {
-			visible: root.scBoard === "JC11S"
+			visible: root.scBoard === "JC11S" && !root.scKeyPlayVocal
 			text: "Key Shift Target Cue"
 			readonly property var ids: [0, 1, 2, 3, 4, 5, 6, 7, 8]
 			values: ["Off (Key Only)", "Cue 1", "Cue 2", "Cue 3", "Cue 4", "Cue 5", "Cue 6", "Cue 7", "Cue 8"]
@@ -27387,15 +27407,18 @@ def edits(dev: bool, *, board: str = "JC11S"):
             const k = find(track + "Loop/QuickLoop", "Label", 8), roll = track + "Loop/QuickLoop" + k
             return k ? { text: "Roll " + what, active: roll, color: roll + "Color" } : { text: "" }
         }
-        if (job.indexOf("VOCAL_ROLL_") === 0 || job.indexOf("DRUM_ROLL_") === 0) {
+        const fixedRoll = job.indexOf("VOCAL_ROLL_") === 0 || job.indexOf("DRUM_ROLL_") === 0
+        const buildOrWord = job.indexOf("AUTO_BUILD_UP_") === 0 || job.indexOf("LAST_WORD_") === 0
+        if (fixedRoll || buildOrWord) {
             // Hardware reason: only the JC11S ARMv7 image ships the per-stem Roll tap and control service.
             if (!root.scStemsFxOn || root.scStemRollEnabled === false || root.scBoard !== "JC11S") return { text: "" }
+        }
+        if (fixedRoll) {
             const vocal = job.indexOf("VOCAL_") === 0, div = what === "1" ? 1 : Number(what.slice(2))
             return {text: (vocal ? "VOCAL ROLL " : "DRUM ROLL ") + what, on: deck + "Stems/" + (vocal ? "VocalState" : "DrumsState"),
                     light: vocal ? "#db63f5" : "#20c9c4", fx: true, out: !!root.scStemRollLit && root.scStemRollLit(deckIndex, vocal, div)}
         }
-        if (job.indexOf("AUTO_BUILD_UP_") === 0 || job.indexOf("LAST_WORD_") === 0) {
-            if (!root.scStemsFxOn || root.scStemRollEnabled === false || root.scBoard !== "JC11S") return { text: "" }
+        if (buildOrWord) {
             const vocal = job.indexOf("LAST_WORD_") === 0
             const k = (vocal ? ["1/4", "1/2", "1", "2", "3", "4"] : ["4", "8", "16", "32"]).indexOf(what)
             if (k < 0) return { text: "" }
@@ -30980,6 +31003,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "    property bool scCuePickerOpen: false\n"
          "    readonly property string scKeyScale: scKeyShiftOn && root.scKeyPlayScale === \"major\" ? \"Maj\" : scKeyShiftOn && root.scKeyPlayScale === \"minor\" ? \"Min\" : \"\"\n"
          "    readonly property bool scVocalKey: scKeyShiftOn && !!root.scKeyPlayVocal\n"
+         "    onScVocalKeyChanged: if (scVocalKey) scCuePickerOpen = false\n"
          "    readonly property int scKeyShiftBank: typeof root !== \"undefined\" && !!root && typeof root.scGetKeyShiftBank === \"function\" ? root.scGetKeyShiftBank(pads.deckIndex) : 0\n"
          "    readonly property var scKeyShiftSemis: typeof root !== \"undefined\" && !!root && typeof root.scKeyShiftSemitones === \"function\" ? root.scKeyShiftSemitones(scKeyShiftBank) : [-3, -2, -1, 0, 1, 2, 3, 4]\n"
          "    readonly property var scPKeyOffset: pads.deckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + pads.deckIndex + \"/Track/KeyOffset\") : null\n"
@@ -31027,6 +31051,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "                }\n"
          "                Rectangle {\n"
          "                    id: scKeyShiftCueBtn\n"
+         "                    visible: !pads.scVocalKey\n"
          "                    objectName: \"EngineX_KeyShiftCueBtn_\" + pads.deckIndex\n"
          "                    implicitWidth: scKeyShiftCueTxt.implicitWidth + 14\n"
          "                    implicitHeight: 22\n"
@@ -33082,7 +33107,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
     out[v + "DriveSelect/EjectDialog.qml"] = list(EJECT_DIALOG)
     out[ROOT + "Items/MessageBoxes/Utility/RecordingQuitHandler.qml"] = list(RECORDING_QUIT_HANDLER)
     if board == "JC11S":
-        performance_mark.apply(out)
+        performance_mark.apply(out, ROOT)
     return out
 
 

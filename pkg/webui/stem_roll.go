@@ -132,34 +132,34 @@ func (s *stemRollFeed) openLocked() error {
 
 // One little-endian slot per deck and part (vocal, drums):
 // u32 seq, serial, div, start; u64 posted_ns, id. div=0 is a release.
-func (s *stemRollFeed) publish(c stemRollCommand) error {
+func (s *stemRollFeed) publish(c stemRollCommand) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.openLocked(); err != nil {
-		return err
+		return false, err
 	}
 	off := int64(c.slot * stemRollSlotSize)
 	var b [stemRollSlotSize]byte
 	if _, err := s.f.ReadAt(b[:], off); err != nil {
-		return err
+		return false, err
 	}
 	le := binary.LittleEndian
 	seq, serial, div := le.Uint32(b[:]), le.Uint32(b[4:]), le.Uint32(b[8:])
 	posted, id := le.Uint64(b[16:]), le.Uint64(b[24:])
 	now := s.clock()
 	if now == 0 {
-		return errors.New("no monotonic clock")
+		return false, errors.New("no monotonic clock")
 	}
 	// A restarted UI may have an earlier wall clock after time sync. Only
 	// accept lower IDs once the old lease has been dead for several seconds.
 	elapsed := posted != 0 && now >= posted
 	if c.id < id && (!elapsed || now-posted < stemRollResetAfter) {
-		return nil
+		return false, nil
 	}
 	switch c.op {
 	case "down":
 		if c.id == id { // duplicates never restart or extend a press
-			return nil
+			return false, nil
 		}
 		serial++
 		if serial == 0 {
@@ -170,17 +170,17 @@ func (s *stemRollFeed) publish(c stemRollCommand) error {
 		le.PutUint32(b[12:], c.start)
 	case "keep":
 		if c.id != id || div == 0 || serial == 0 || seq == 0 || seq&1 != 0 || !elapsed || now-posted >= stemRollLease {
-			return nil
+			return false, nil
 		}
 	case "up":
 		// Remember even an up that arrived before its down. A later packet
 		// with that ID cannot engage the effect again.
 		if c.id == id && div == 0 && seq&1 == 0 {
-			return nil
+			return false, nil
 		}
 		le.PutUint32(b[8:], 0)
 	default:
-		return errors.New("unknown stem roll operation")
+		return false, errors.New("unknown stem roll operation")
 	}
 	le.PutUint64(b[16:], now)
 	le.PutUint64(b[24:], c.id)
@@ -188,10 +188,10 @@ func (s *stemRollFeed) publish(c stemRollCommand) error {
 	// sequence numbers. A torn publish stays odd until the next command.
 	le.PutUint32(b[:], seq|1)
 	if _, err := s.f.WriteAt(b[:4], off); err != nil {
-		return err
+		return false, err
 	}
 	if _, err := s.f.WriteAt(b[4:], off+4); err != nil {
-		return err
+		return false, err
 	}
 	next := (seq | 1) + 1
 	if next == 0 {
@@ -199,7 +199,7 @@ func (s *stemRollFeed) publish(c stemRollCommand) error {
 	}
 	le.PutUint32(b[:], next)
 	_, err := s.f.WriteAt(b[:4], off)
-	return err
+	return err == nil, err
 }
 
 func (s *stemRollFeed) post(w http.ResponseWriter, r *http.Request) {
@@ -214,10 +214,17 @@ func (s *stemRollFeed) post(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, errors.New("invalid stem roll command"))
 		return
 	}
-	if err := s.publish(c); err != nil {
+	published, err := s.publish(c)
+	if err != nil {
 		fail(w, http.StatusServiceUnavailable, errors.New("stem roll feed unavailable"))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	// Stale or duplicate commands remain idempotent HTTP successes, but
+	// a surface must not keep a pad lit for a lease the feed no longer has.
+	if !published {
+		io.WriteString(w, "{\"ok\":false}\n")
+		return
+	}
 	io.WriteString(w, "{\"ok\":true}\n")
 }

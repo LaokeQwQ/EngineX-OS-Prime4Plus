@@ -18,6 +18,19 @@ def art(board):
 
 
 class PrimeGigMark(unittest.TestCase):
+    def test_uses_the_active_skin_prefix(self):
+        previous = bp.ROOT
+        try:
+            for root in ("Skins/Embedded/", "Embedded/"):
+                bp.ROOT = root
+                key = root + "Views/BrowseView/Components/Components/AlbumArt.qml"
+                for dev in (False, True):
+                    with self.subTest(root=root, dev=dev):
+                        edits = bp.edits(dev, board="JC11S")[key]
+                        self.assertEqual(sum(new.count('objectName: "scGigDot"') for _, new in edits), 1)
+        finally:
+            bp.ROOT = previous
+
     def test_only_prime_rows_get_one_noninteractive_dot(self):
         qml = art("JC11S")
         self.assertEqual(qml.count('objectName: "scGigDot"'), 1)

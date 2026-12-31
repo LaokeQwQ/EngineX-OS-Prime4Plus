@@ -25,9 +25,9 @@ _MARKER = """    Rectangle {
 """
 
 
-def apply(out):
+def apply(out, root):
     """Extend an EngineX edit, not the vendor selector or any cover bindings."""
-    path = "Skins/Embedded/Views/BrowseView/Components/Components/AlbumArt.qml"
+    path = root + "Views/BrowseView/Components/Components/AlbumArt.qml"
     changes = out[path]
     for i, (old, new) in enumerate(changes):
         if 'objectName: "albumArt_placeholder"' in new:

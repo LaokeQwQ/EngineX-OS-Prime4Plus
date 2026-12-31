@@ -334,3 +334,24 @@ func TestPerformancePadWireFormat(t *testing.T) {
 		}
 	}
 }
+
+func TestStemRollReportsInactiveLease(t *testing.T) {
+	now := uint64(12345678901)
+	f := testRollFeed(t, &now)
+	check := func(cmd string, accepted bool) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		f.post(w, testRollRequest("deck=1&part=0&"+cmd))
+		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != fmt.Sprintf(`{"ok":%t}`, accepted) {
+			t.Fatalf("%s: %d %q, want accepted=%v", cmd, w.Code, w.Body.String(), accepted)
+		}
+	}
+	check("id=22&op=up", true)
+	check("id=22&op=down&div=8&start=-1", false)
+	check("id=23&op=down&div=12304&start=-1", true)
+	check("id=22&op=keep", false)
+	check("id=23&op=keep", true)
+	now += stemRollLease
+	check("id=23&op=keep", false)
+	check("id=23&op=up", true)
+}

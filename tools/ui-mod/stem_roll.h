@@ -57,6 +57,12 @@ struct sc_roll_voice {
     struct sc_roll_space space;
 };
 
+/* Unison is a release on both the source and the output clock. */
+static inline int sc_roll_unison(uint32_t div)
+{
+    return (div >> 12) == 3 && (div & 255u) == 12;
+}
+
 static inline void sc_roll_forget(struct sc_roll_voice *v, uint32_t serial)
 {
     /* Also consume a still-held press. A zero command can mean a stale
@@ -353,7 +359,7 @@ static inline void sc_roll_render(struct sc_roll_voice *v, struct sc_roll_storag
 
     /* A zero key means original tuning: retire any current correction, no
      * latency and no dry doubling. Keep this serial consumed until up. */
-    if ((cmd.div >> 12) == 3 && (cmd.div & 255u) == 12) cmd.div = 0;
+    if (sc_roll_unison(cmd.div)) cmd.div = 0;
     if (cmd.serial && cmd.div && cmd.serial != v->serial && !sc_roll_press(v, m, cmd, at, bpm, rate)) {
         // A too-long Last Word consumes this press, not the valid history
         // a fresh, shorter pad may need on the very next block.

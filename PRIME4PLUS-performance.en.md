@@ -62,7 +62,7 @@ By default, hold to switch and release to restore. With **Stem Relay · Latch** 
 
 ## Key Play: play a scale in Key Shift
 
-Under **Jog wheels, tempo, pads**, turn on **Shift + HOT CUE: Key Shift** to reveal Key Play. On the unit, press **Shift + HOT CUE** to toggle the mode. Use the physical or on-screen pads. Set **Key Shift Designated Hot Cue** to **Off (Key Only)** to avoid jumping. Selecting a stored Cue 1–8 also triggers that Hot Cue on pad press.
+Under **Jog wheels, tempo, pads**, turn on **Shift + HOT CUE: Key Shift** to reveal Key Play. On the unit, press **Shift + HOT CUE** to toggle the mode. Use the physical or on-screen pads. Set **Key Shift Designated Hot Cue** to **Off (Key Only)** to avoid jumping. In whole-track mode, selecting a stored Cue 1–8 also triggers that Hot Cue on pad press.
 
 | Setting | What it does |
 | --- | --- |
@@ -70,7 +70,7 @@ Under **Jog wheels, tempo, pads**, turn on **Shift + HOT CUE: Key Shift** to rev
 | Chromatic (default) | Use Parameter or the on-screen arrows for the four existing banks: −7…0, −3…+4, 0…+7 and 0…+8. In the last bank, pads 1–8 give +1…+8. |
 | Major / Minor | Pads 1–8 give `0 2 4 5 7 9 11 12` or `0 2 3 5 7 8 10 12` semitones respectively. Chromatic bank changes are disabled in these fixed scales. |
 | Glide | Off (default), Short or Long. Whole-track changes step through semitones. In vocal mode only the vocal glides. |
-| Vocals only | Off by default. Keeps the backing track in key. Requires the Stems FX pad prerequisites, playback and an unmuted vocal. If the vocal is unavailable, it does not shift the whole track instead. |
+| Vocals only | Off by default. Keeps the backing track in key. Requires the Stems FX pad prerequisites, playback and an unmuted vocal. The designated Hot Cue is ignored until you switch back to whole-track mode. If the vocal is unavailable, it does not shift the whole track instead. |
 
 **Example:** Choose Minor, Hold and Short glide. Disable the target Hot Cue. Hold pad 1, press pad 5 and release it to return to pad 1. To reset pitch without moving the playhead, use the on-screen reset. **Physical CUE still performs its normal transport action.**
 

@@ -125,6 +125,35 @@
         return true
     }
 
+    // BeatNumber wraps every bar. A whole-bar jump on either deck therefore
+    // looks like normal playback unless the source frames are checked too.
+    function scRelayClock(d) {
+        const c = { position: scPadTranslator(d.path + "Track/TrackPosition"),
+                    rate: scPadTranslator(d.path + "Track/SampleRate"),
+                    original: scPadTranslator(d.path + "OriginalBPM"),
+                    beat: d.beat, last: d.beat.unnormalized, beats: 0, audio: 0, atEdge: false }
+        return scRelayAdvance(c) ? c : null
+    }
+    function scRelayAdvance(c) {
+        const frame = c.position && c.position.unnormalized
+        const rate = c.rate && c.rate.value, tempo = c.original && c.original.unnormalized
+        if (typeof frame !== "number" || !(frame >= 0 && isFinite(frame) &&
+            rate > 0 && isFinite(rate) && tempo > 0 && isFinite(tempo))) return false
+        const now = c.beat.unnormalized, elapsed = (now - c.last + 4) % 4
+        const moved = c.frame === undefined ? 0 : (frame - c.frame) * tempo / (60 * rate)
+        if (elapsed < 0 || elapsed > 0.5 || moved < -0.125 || moved > 0.75) return false
+        c.last = now
+        c.frame = frame
+        c.beats += elapsed
+        c.audio += moved
+        // Planck posts position and beat separately. Allow one stale read to
+        // catch up, but never switch on an unconfirmed or stopped clock.
+        const skew = Math.abs(c.audio - c.beats)
+        if (skew > 0.125) c.atEdge = false
+        c.fresh = (moved > 0 || (elapsed > 0 && c.framesFirst)) && c.beats > 0 && skew <= 0.125
+        c.framesFirst = moved > 0 && elapsed === 0
+        return skew < 0.5
+    }
     function scRelayDown(job, path, out) {
         if (!scStemsFx || scGlobalConfig.shift || scGlobalConfig.leftParameter || out.scRelay) return false
         const old = scRelaySession
@@ -141,10 +170,14 @@
         if (!scRelaySynced(h.a, h.b) || !scRelayPlan(h, h.a) || !scRelayPlan(h, h.b)) return false
         h.grid = q.state ? scPadTranslator("/Client/Preferences/Profile/Application/QuantizeToGrid") : null
         h.step = q.state ? scStemRollGrid(h.grid) : 0
-        h.last = h.a.beat.unnormalized
-        const phase = h.step ? h.last % h.step : 0
+        const phase = h.step ? h.a.beat.unnormalized % h.step : 0
         h.left = phase <= Math.min(h.step / 2, 0.035 * h.a.bpm.unnormalized / 60) ? 0 : h.step - phase
-        h.until = Date.now() + 300 + h.left * 60000 / h.a.bpm.unnormalized
+        if (h.left > 0) {
+            h.fromClock = scRelayClock(h.a)
+            h.toClock = scRelayClock(h.b)
+            if (!h.fromClock || !h.toClock) return false
+            h.until = Date.now() + 300 + h.left * 60000 / h.a.bpm.unnormalized
+        }
         h.id = ++scRelaySerial
         scRelaySession = h
         out.scRelayPath = path
@@ -185,16 +218,18 @@
         if (scRelayLive) return
         // Follow actual grid motion, not a guessed milliseconds timer. Fail
         // closed on a seek, a stall, a late wakeup or a quantize change.
-        const now = h.a.beat.unnormalized, elapsed = (now - h.last + 4) % 4
-        if (elapsed < 0 || elapsed > 0.5 || Date.now() > h.until || !h.q || !h.q.state ||
-            h.step !== scStemRollGrid(h.grid)) {
+        if (Date.now() > h.until || !h.q || !h.q.state || h.step !== scStemRollGrid(h.grid) ||
+            !scRelayAdvance(h.fromClock) || !scRelayAdvance(h.toClock)) {
             scRelayCancel()
             return
         }
-        h.last = now
-        h.left -= elapsed
-        if (h.left < -Math.min(h.step / 2, 0.125)) scRelayCancel()
-        else if (h.left <= 0.0001) scRelayStart(h)
+        const left = h.left - h.fromClock.beats
+        if (left < -Math.min(h.step / 2, 0.125)) scRelayCancel()
+        else if (left <= 0.0001) {
+            if (h.fromClock.fresh) h.fromClock.atEdge = true
+            if (h.toClock.fresh) h.toClock.atEdge = true
+            if (h.fromClock.atEdge && h.toClock.atEdge) scRelayStart(h)
+        }
     }
     // Loading the same song again can leave its URI unchanged. Catch the
     // transition itself, independently of the slower watchdog for live holds.

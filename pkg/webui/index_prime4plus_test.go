@@ -140,6 +140,12 @@ ctx.fetch=async(url,opts={})=>{
  for(const k of ['mixMemory','gigMemory','streamStemsAuto'])assert.equal(toggle(k).checked,false,k);
  ui.keyShiftPads=true;paintPrefs();
  assert.equal(el('keyPlayVocalHint').textContent,run("t('cpNoFx')"));
+ assert.equal(el('keyShiftCue').disabled,true);
+ const priorCue=el('keyShiftCue').value;
+ ui.keyPlayVocal=false;paintPrefs();
+ assert.equal(el('keyShiftCue').disabled,false);
+ assert.equal(el('keyShiftCue').value,priorCue);
+ ui.keyPlayVocal=true;paintPrefs();
  for(const [k,v,query] of [['guideA','2','guideA=2&guideB=1'],['guideB','1','guideA=2&guideB=1'],['guideB','4','guideA=1&guideB=4'],
                             ['keyPlayScale','minor'],['keyPlayGlide','long'],['buildCurve','early'],['wordPitch','-12'],['guideCueA','8'],['guideCueB','5'],['radarBars','32']]){
   calls.length=0;el(k).value=v;await el(k).onchange();

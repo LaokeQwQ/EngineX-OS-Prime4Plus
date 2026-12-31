@@ -9367,12 +9367,16 @@ static void sfx_block(struct sfx_deck *d, const void *sas) {
         d->roll = &sfx_roll_banks[d - sfx_decks];
         d->roll->on = 1;
         const unsigned modes = __atomic_load_n(&sfx_roll_modes, __ATOMIC_ACQUIRE);
-        if ((modes ^ d->roll->modes) & SC_ROLL_WORD) {
-            // Never play a span assembled from two different rings.
-            sc_roll_forget(&d->roll->voice[0], 0);
-            d->roll->ready &= ~1u;
+        // Apply the pad mask immediately, but don't discard a held Vocal Roll
+        // or Key Play just because Last Word was assigned elsewhere. Both
+        // rings stay resident. Switch only after the last cached fade, and
+        // start with empty history rather than copying a ring on this thread.
+        struct sc_roll_voice *v = &d->roll->voice[0];
+        const int word = (modes & SC_ROLL_WORD) != 0;
+        if (word != (d->roll->store[0].word != NULL) && !v->period && !v->bridge && !(d->roll->ready & 1u)) {
+            sc_roll_forget(v, 0);
             d->roll->output[0].fade = 0;
-            d->roll->store[0].word = modes & SC_ROLL_WORD ? &sfx_word_banks[d - sfx_decks] : NULL;
+            d->roll->store[0].word = word ? &sfx_word_banks[d - sfx_decks] : NULL;
         }
         d->roll->modes = modes;
     } else if (d->roll && d->roll->on) {
@@ -9430,7 +9434,13 @@ static unsigned sfx_fetch_raw(void *from, int64_t at, uint32_t n, float *const t
 
 static struct sc_roll_command sfx_pad_command(const struct sfx_deck *d, unsigned k, unsigned modes) {
     struct sc_roll_command cmd = sc_roll_command_for((unsigned)(d - sfx_decks), k);
-    if (cmd.div && !(sc_roll_action(cmd.div, k == 2) & modes)) cmd.div = 0;
+    if (cmd.div) {
+        const unsigned action = sc_roll_action(cmd.div, k == 2);
+        // Preserve the serial on a release. In particular, a zero note must
+        // not restart a cached fade at the next 64-source-frame boundary.
+        if (!(action & modes) || sc_roll_unison(cmd.div) ||
+            (action == SC_ROLL_WORD && !d->roll->store[0].word)) cmd.div = 0;
+    }
     return cmd;
 }
 

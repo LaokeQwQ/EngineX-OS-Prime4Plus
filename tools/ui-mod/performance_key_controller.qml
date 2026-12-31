@@ -69,12 +69,12 @@
         return h && h.keyPlay ? (h.div & 255) - 12 : 0
     }
 
-    function scKeyPlayTarget(v, semi) {
+    function scKeyPlayTarget(v, semi, resume) {
         const glide = scKeyPlayGlide === "long" ? 2 : scKeyPlayGlide === "short" ? 1 : 0
         v.target = semi
         if (v.vocal) {
             // A rejected stem lease must not move the deck, enable Key Lock or launch a cue.
-            const job = {keyPlay: true, part: 0, state: v.path + "Stems/VocalState", div: 0x3000 + 256 * glide + (semi + 12)}
+            const job = {keyPlay: true, resume: !!resume, part: 0, state: v.path + "Stems/VocalState", div: 0x3000 + 256 * glide + (semi + 12)}
             const out = {}
             if (!scStemRollDown(job, v.path, out)) return false
             v.roll = out.scRoll
@@ -156,6 +156,7 @@
     function scKeyPlayDown(path, semi, touch) {
         const slot = scDeckSlotFromPath(path), base = path + "Track/"
         if (slot < 0 || !scIsKeyShift(path) || !(semi >= -12 && semi <= 12) || Math.round(semi) !== semi) return true
+        if (scKeyPlayVocal && (scGlobalConfig.shift || scGlobalConfig.leftParameter)) return true
         let v = scKeyPlayVoices[slot]
         if (v && (v.vocal !== scKeyPlayVocal || v.hold !== scKeyPlayHold || !scKeyPlayOwned(v))) {
             scKeyPlayStop(path)
@@ -193,7 +194,9 @@
         }
         const key = {scKeyPlay: true, slot: slot, semi: semi, touch: touch || 0}
         v.keys.push(key)
-        const cue = scKeyShiftCue
+        // Seeking the whole track would also invalidate the asynchronous
+        // vocal lease. Keep the saved cue for the whole-track mode only.
+        const cue = v.vocal ? 0 : scKeyShiftCue
         if (cue >= 1 && cue <= 8) {
             const exists = scPadTranslator(base + "QuickCue" + cue + "Exists")
             const action = exists && exists.state && scPadTranslator(path + "Pads/Pad" + cue + "/Action")
@@ -221,7 +224,7 @@
         // the original key/lock. An early release of an older pad changes nothing.
         if (v.hold && i === v.keys.length) {
             const k = v.keys[i - 1]
-            if ((!k && v.vocal) || !scKeyPlayTarget(v, k ? k.semi : v.base)) {
+            if ((!k && v.vocal) || !scKeyPlayTarget(v, k ? k.semi : v.base, true)) {
                 scKeyPlayStop(v.path)
                 return
             }
