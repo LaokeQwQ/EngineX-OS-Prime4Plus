@@ -783,23 +783,53 @@ func (s *LiveScheduler) segment(ctx context.Context, c Client, reader AudioSlice
 	if resp.StatusCode != http.StatusOK {
 		return empty, true, fmt.Errorf("live segment: status %d", resp.StatusCode)
 	}
+	res, err := readLiveSegmentResponse(resp.Body, q)
+	return res, true, err
+}
+
+// readLiveSegmentResponse keeps the HTTP payload out of a second, full-size
+// buffer. Decode into private PCM; only a complete, validated response can be
+// considered for publication by run's generation and cancellation checks.
+func readLiveSegmentResponse(body io.Reader, q LiveSegmentRequest) (LiveSegmentResponse, error) {
+	var empty LiveSegmentResponse
+	if _, err := q.payloadSize(); err != nil {
+		return empty, err
+	}
 	var h [liveResponseHeader]byte
-	if _, err := io.ReadFull(resp.Body, h[:]); err != nil {
-		return empty, true, err
+	if _, err := io.ReadFull(body, h[:]); err != nil {
+		return empty, err
 	}
 	n, err := parseLiveResponse(h[:], q)
 	if err != nil {
-		return empty, true, err
+		return empty, err
 	}
-	buf := make([]byte, liveResponseHeader+n+1)
-	copy(buf, h[:])
-	// Require EOF, not just n bytes; never allocate an untrusted Content-Length.
-	got, err := io.ReadFull(resp.Body, buf[liveResponseHeader:])
-	if got != n || err != io.ErrUnexpectedEOF {
-		return empty, true, errors.New("invalid live response length")
+
+	// Keep each PCM block even and leave room for an EOF probe in the
+	// last read. Never size allocations from an HTTP Content-Length.
+	const block = (64 << 10) - 2
+	buf := make([]byte, min(block, n)+1)
+	pcm := make([]int16, n/2)
+	for off := 0; off < n; {
+		size := min(block, n-off)
+		read := size
+		var wantErr error
+		if off+size == n {
+			read++
+			wantErr = io.ErrUnexpectedEOF
+		}
+		if got, err := io.ReadFull(body, buf[:read]); got != size || err != wantErr {
+			return empty, errors.New("invalid live response length")
+		}
+		dst := pcm[off/2 : (off+size)/2]
+		for i := range dst {
+			dst[i] = int16(binary.LittleEndian.Uint16(buf[2*i:]))
+		}
+		off += size
 	}
-	res, err := DecodeLiveSegmentResponse(buf[:len(buf)-1], q)
-	return res, true, err
+	return LiveSegmentResponse{
+		Generation: q.Generation, StartFrame: q.StartFrame, CoreFrames: q.CoreFrames,
+		SampleRate: q.SampleRate, Channels: q.Channels, PackedStems: h[34], PCM: pcm,
+	}, nil
 }
 
 // WAVSliceReader holds one descriptor rather than reopening the path on a

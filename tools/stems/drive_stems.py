@@ -42,6 +42,7 @@ import threading
 import time
 import unicodedata
 import urllib.request
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OURS = os.path.join('.enginex', 'stems')
@@ -436,24 +437,79 @@ def sound_config(rate):
     return bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits), 8))
 
 
+class VocalEnvelope:
+    """Measure the separated vocals on the computer, never on a deck. One byte per eighth of a second, no PCM kept."""
+    MAX_BINS = 2 * 3600 * 8
+
+    def __init__(self, rate):
+        self.rate, self.frames, self.start = rate, 0, 0
+        self.vocal, self.total, self.levels = 0., 0., bytearray()
+        self.valid = True
+
+    def _emit(self):
+        # Ignore both faint tails and leakage from the accompaniment. Ramp from -50 to -30 dBFS and 1% to 16% of
+        # the sum of the four stems' energies. This is activity, not a judgement about a singer or the words.
+        rms = (self.vocal / (2 * (self.frames - self.start))) ** .5
+        share = self.vocal / self.total if self.total else 0.
+        level = min(1., (rms - .00316) / .02846, (share - .01) / .15)
+        self.levels.append(round(100 * max(0., level)))
+        self.start, self.vocal, self.total = self.frames, 0., 0.
+
+    def feed(self, y):
+        if not self.valid:
+            return
+        try:
+            import numpy as np
+            if y.ndim != 3 or y.shape[:2] != (4, 2) or (self.frames + y.shape[2]) * 8 > self.MAX_BINS * self.rate:
+                self.valid = False
+                return
+            while y.shape[2]:
+                # Absolute boundaries: no drift at e.g. 44,100 Hz or across a separator's crossfades.
+                end = (len(self.levels) + 1) * self.rate // 8
+                part = y[:, :, :end - self.frames]
+                power = np.einsum('ijk,ijk->i', part, part, dtype=np.float64)
+                if not np.isfinite(power).all():
+                    self.valid = False
+                    return
+                self.vocal += float(power[0])
+                self.total += float(power.sum())
+                self.frames += part.shape[2]
+                y = y[:, :, part.shape[2]:]
+                if self.frames == end:
+                    self._emit()
+        except Exception:
+            self.valid = False  # an optional hint must never cost the DJ a playable file
+
+    def finish(self, frames):
+        if not self.valid or frames != self.frames:
+            return b''
+        if self.start < self.frames:
+            self._emit()
+        return bytes(self.levels)
+
+
 class StemsFile:
     """The MP4 that Engine's own writer makes of a song's parts: one AAC track of eight channels, the encoder's delay in the edit list."""
 
     def __init__(self, f, rate, limit=None):
         self.f, self.rate, self.limit, self.sizes, self.data = f, rate, limit, [], 0
+        self.first, self.last = b'', b''
         self.head = box(b'ftyp', b'isom', struct.pack('>I', 512), b'isomiso2mp41') + box(b'free')
         f.write(self.head + struct.pack('>I4s', 8, b'mdat'))
 
     def packet(self, aac):
         p = MARK + aac
         p += bytes(-len(p) % 16)
+        if not self.data:
+            self.first = p[:32]
+        self.last = p[-32:]
         self.f.write(p)
         self.sizes.append(len(p))
         self.data += len(p)
         if self.limit and self.data > self.limit:
             raise LeftOut('too long for this computer')
 
-    def finish(self, frames):
+    def finish(self, frames, levels=b''):
         n, rate = len(self.sizes), self.rate
         if not n or self.data >= 1 << 32:
             raise LeftOut('too short for Stems' if not n else 'too long for a Stems file')
@@ -471,7 +527,18 @@ class StemsFile:
                     box(b'minf', full(b'smhd', 0, u(0)), box(b'dinf', full(b'dref', 0, u(1), full(b'url ', 1))), table))
         track = box(b'trak', full(b'tkhd', 3, u(0, 0, 1, 0, ms), bytes(8), struct.pack('>HHHH', 0, 1, 0x100, 0), turn, u(0, 0)),
                     box(b'edts', full(b'elst', 0, u(1, ms, FRAME, 0x10000))), media)
-        self.f.write(box(b'moov', full(b'mvhd', 0, u(0, 0, 1000, ms, 0x10000), b'\1\0', bytes(10), turn, bytes(24), u(2)), track))
+        header = full(b'mvhd', 0, u(0, 0, 1000, ms, 0x10000), b'\1\0', bytes(10), turn, bytes(24), u(2))
+        # An ignorable child of moov, not a new root or track. Keep all packet offsets and the edit list unchanged.
+        # pkg/webui/performance_radar.go checks the clock, length and packet edges without decoding the sound.
+        extra = b''
+        if levels and len(levels) == (ms + 124) // 125 and len(levels) <= VocalEnvelope.MAX_BINS and max(levels) <= 100:
+            info = b'EXVR0001' + u(ms, len(levels))
+            check = zlib.crc32(self.first + self.last + u(self.data) + levels + info)
+            extra = box(b'free', levels, info, u(check))
+            tail = 8 + len(header) + len(track) + len(extra)
+            if tail > 16 << 20 or (self.limit and len(self.head) + 8 + self.data + tail > self.limit):
+                extra = b''
+        self.f.write(box(b'moov', header, track, extra))
         self.f.seek(len(self.head))
         self.f.write(struct.pack('>I', 8 + self.data))
 
@@ -540,6 +607,7 @@ class Maker:
         chunks = sound(path)
         rate = next(chunks)
         file, encoder = StemsFile(out, rate, limit), EngineEncoder(rate, 2)
+        radar = VocalEnvelope(rate)
         parts = self.worker.DemucsSeparator(2, rate, separate=self.separate)
         jobs, wrong = queue.Queue(maxsize=2), []
 
@@ -555,6 +623,7 @@ class Maker:
                     return
                 if not wrong:
                     try:
+                        radar.feed(y)
                         packets(encoder.encode(y))
                     except BaseException as e:
                         wrong.append(e)
@@ -582,7 +651,7 @@ class Maker:
         packets(encoder.finish())
         if encoder.frames != frames or parts.returned != frames:
             raise RuntimeError('%d of %d samples came back' % (encoder.frames, frames))
-        file.finish(frames)
+        file.finish(frames, radar.finish(frames))
         self.samples = frames, rate
         return frames / rate
 

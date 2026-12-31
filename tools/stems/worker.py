@@ -673,6 +673,35 @@ def _graphics_gave_up(exc):
     return 'timeout' in text and ('metal' in text or 'gpu' in text)
 
 
+class _DemucsOutput:
+    """Share one estimate between the two wire formats.
+
+    Live requests send only vocals, bass and drums. The deck reconstructs
+    melody from its own mix, so don't materialize a fourth plane (including
+    the context on both sides) just to discard it in _segment_pcm.
+    """
+    def __init__(self, predict):
+        self.predict = predict
+
+    def three(self, x, rate):
+        channels, n = x.shape
+        y = self.predict(x, rate)[:3, :, :n]
+        if y.shape[-1] < n:
+            y = np.pad(y, ((0, 0), (0, 0), (0, n - y.shape[-1])))
+        if channels == 1:
+            y = y.mean(axis=1, keepdims=True)
+        return y
+
+    def __call__(self, x, rate):
+        # Whole-track renderers still expect four stems summing to the mix.
+        y = self.three(x, rate)
+        result = np.empty((4,) + x.shape, dtype=np.result_type(x, y))
+        result[:3] = y
+        np.sum(y, axis=0, out=result[3])
+        np.subtract(x, result[3], out=result[3])
+        return result
+
+
 def load_demucs_mlx(allow_torch_fallback=None):
     """Pure open-source Apple Silicon MLX htdemucs separator (demucs-mlx)."""
     global _model, _model_name
@@ -707,7 +736,6 @@ def load_demucs_mlx(allow_torch_fallback=None):
         global _model
         if fallback['torch'] is not None:
             return fallback['torch'](x, rate)
-        channels, n = x.shape
         try:
             try:
                 y = on_graphics(x, rate)
@@ -723,22 +751,20 @@ def load_demucs_mlx(allow_torch_fallback=None):
                 raise
             print('demucs-mlx failed (%s); using PyTorch' % (str(exc).splitlines() or [''])[0], file=sys.stderr)
             _model = None
-            fallback['torch'] = _load_demucs_torch()
+            other = _load_demucs_torch()
+            # Stay on the raw estimator: cropping, mono and the residual
+            # are handled by this adapter already.
+            fallback['torch'] = other.predict if isinstance(other, _DemucsOutput) else other
             return fallback['torch'](x, rate)
-        if y.shape[-1] < n:
-            y = np.pad(y, ((0, 0), (0, 0), (0, n - y.shape[-1])))
-        if channels == 1:
-            y = y.mean(axis=1, keepdims=True)
-        return np.concatenate((y, (x - y.sum(axis=0))[None]))
+        return y
 
     def on_graphics(x, rate):
-        channels, n = x.shape
         mix = np.ascontiguousarray(x, dtype=np.float32)
-        if channels == 1:
-            mix = np.repeat(mix, 2, axis=0)
         rate_i = int(round(rate))
         if rate_i != sep.samplerate:
             mix = _resample_np(mix, rate_i, sep.samplerate)
+        if x.shape[0] == 1:
+            mix = np.repeat(mix, 2, axis=0)
         use_split = always_split or fallback['short'] or _demucs_needs_split(mix.shape[-1], seg_samples, sep.samplerate, shifts)
         if sep.split != use_split:
             sep.update_parameter(split=use_split)
@@ -746,9 +772,9 @@ def load_demucs_mlx(allow_torch_fallback=None):
         y = np.stack([_mlx_stem_array(stems[s], 2) for s in ('vocals', 'bass', 'drums')])
         if rate_i != sep.samplerate:
             y = _resample_np(y, sep.samplerate, rate_i)
-        return y[..., :n]
+        return y
 
-    return separate
+    return _DemucsOutput(separate)
 
 
 def _use_cuda_fp16(torch, device):
@@ -791,11 +817,11 @@ def _load_demucs_torch():
     def separate(x, rate):
         channels, n = x.shape
         mix = torch.from_numpy(np.ascontiguousarray(x))
-        if channels == 1:
-            mix = mix.repeat(2, 1)
         rate = int(round(rate))
         if rate != model.samplerate:
             mix = resample_frac(mix, rate, model.samplerate)
+        if channels == 1:
+            mix = mix.repeat(2, 1)
         mix_len = mix.shape[-1] if hasattr(mix, 'shape') else int(round(n * model.samplerate / rate))
         use_split = _demucs_needs_split(mix_len, seg_samples, model.samplerate, demucs_shifts)
         with torch.no_grad():
@@ -811,17 +837,13 @@ def _load_demucs_torch():
                                 progress=False)[0][order]
         if rate != model.samplerate:
             y = resample_frac(y, model.samplerate, rate)
-        y = y.cpu().numpy().astype(np.float32)[..., :n]
+        y = y.cpu().numpy().astype(np.float32, copy=False)
         if device == 'mps' and os.environ.get('STEMS_MPS_EMPTY_CACHE') == '1':
             # #197 round 4: off. Round 3 emptied Metal's cache after every chunk; with it the 8 GB Mac mini stopped
             # for over 30 s a few chunks into two renders in a row, and the deck gave up. Kept only to repeat that test.
             torch.mps.empty_cache()
-        y = np.pad(y, ((0, 0), (0, 0), (0, n - y.shape[-1])))
-        if channels == 1:
-            y = y.mean(axis=1, keepdims=True)
-        # Canonical order; melody is the remainder so the stems sum to the input.
-        return np.concatenate((y, (x - y.sum(axis=0))[None]))
-    return separate
+        return y
+    return _DemucsOutput(separate)
 
 
 def load_demucs():
@@ -851,32 +873,56 @@ class DemucsSeparator:
         self.size = max(2, int(chunk*sample_rate))
         self.overlap = min(int(overlap*sample_rate), self.size//2)
         self.fade = ((np.arange(self.overlap)+0.5)/max(self.overlap, 1)).astype(np.float32)
-        self.pending = np.zeros((channels, 0), np.float32)
+        self.fade_out = 1 - self.fade
+        # Fill a single contiguous model window. Concatenating every small
+        # pipe block recopied the entire prefix, quadratic in blocks/window.
+        self.window = np.empty((channels, self.size), np.float32)
+        self.filled = 0
         self.tail = None
         self.received = self.returned = 0
         self.finished = False
 
-    def _run(self, x):
-        y = self.separate(x, self.rate)
+    def _run(self):
+        y = self.separate(self.window, self.rate)
+        # The encoder can still be reading one result when we refill the
+        # window. A stand-in returning a view must not leak our scratch space.
+        if not y.flags.writeable or np.may_share_memory(y, self.window):
+            y = y.copy()
         if self.tail is not None:
-            o = self.overlap
-            y[:, :, :o] = self.tail*(1-self.fade) + y[:, :, :o]*self.fade
+            head = y[:, :, :self.overlap]
+            head *= self.fade
+            head += self.tail
         return y
 
     def feed(self, x):
         if self.finished:
             raise ValueError('PCM after drain')
+        if x.ndim != 2 or x.shape[0] != self.channels:
+            raise ValueError('wrong PCM dimensions')
         if not np.isfinite(x).all():
             raise ValueError('non-finite PCM')
         self.received += x.shape[1]
-        self.pending = np.concatenate((self.pending, x), axis=1)
         hop, pieces = self.size - self.overlap, []
-        while self.pending.shape[1] >= self.size:
-            y = self._run(self.pending[:, :self.size])
+        while x.shape[1]:
+            n = min(self.size - self.filled, x.shape[1])
+            self.window[:, self.filled:self.filled+n] = x[:, :n]
+            self.filled += n
+            x = x[:, n:]
+            if self.filled < self.size:
+                break
+            y = self._run()
             pieces.append(y[:, :, :hop])
-            self.tail = y[:, :, hop:]
-            self.pending = self.pending[:, hop:]
-        out = np.concatenate(pieces, axis=2) if pieces else np.empty((4, self.channels, 0), np.float32)
+            if self.overlap:
+                # Store just the outgoing side of the fade, not a view that
+                # would pin a whole model result through the next inference.
+                if self.tail is None:
+                    self.tail = np.empty_like(y[:, :, hop:])
+                np.multiply(y[:, :, hop:], self.fade_out, out=self.tail)
+                self.window[:, :self.overlap] = self.window[:, hop:]
+            self.filled = self.overlap
+        if not pieces:
+            return np.empty((4, self.channels, 0), np.float32)
+        out = pieces[0] if len(pieces) == 1 else np.concatenate(pieces, axis=2)
         self.returned += out.shape[-1]
         return out
 
@@ -884,10 +930,11 @@ class DemucsSeparator:
         if self.finished:
             return np.empty((4, self.channels, 0), np.float32)
         self.finished = True
-        left = self.pending.shape[1]
+        left = self.filled
         out = np.empty((4, self.channels, 0), np.float32)
         if left:
-            out = self._run(np.pad(self.pending, ((0, 0), (0, self.size-left))))[:, :, :left]
+            self.window[:, left:] = 0
+            out = self._run()[:, :, :left]
         self.returned += left
         if self.returned != self.received:
             raise ValueError('drain frame accounting mismatch')
@@ -1586,10 +1633,21 @@ def serve(src, dst, backend='hpss'):
         separator = timed('model', DemucsSeparator, channels, sample_rate)
         device = getattr(load_demucs, 'device', '?')
         # #507: the model goes into the timing line, so a receipt and a log say which quality made the Stems.
-        device = '%s, model %s' % (device, getattr(load_demucs, 'model', 'htdemucs'))
+        label = '%s, model %s' % (device, getattr(load_demucs, 'model', 'htdemucs'))
     else:
         separator, device = Separator(channels, sample_rate), 'hpss'
+        label = device
     queued = np.empty((4, channels, 0), np.float32)
+
+    def enqueue(ready):
+        nonlocal queued
+        # Demucs often emits nothing while we send replies from the last
+        # window. Never copy all of its remaining stems to append zero frames.
+        if not queued.shape[-1]:
+            queued = ready
+        elif ready.shape[-1]:
+            queued = np.concatenate((queued, ready), axis=2)
+
     aac_mode = _aac_mode()
     encoder = engine_encoder(sample_rate, channels)
     header_write(dst, preparing='ready')
@@ -1794,11 +1852,11 @@ def serve(src, dst, backend='hpss'):
             if fields is None:
                 break
         if pcm:
-            queued = np.concatenate((queued, timed('separate', separator.feed, np.concatenate(pcm, axis=1))), axis=2)
+            enqueue(timed('separate', separator.feed, pcm[0] if len(pcm) == 1 else np.concatenate(pcm, axis=1)))
         for _ in range(blocks):
             reply(max_block)
         if fields is not None and fields.get(b'action') == b'done':
-            queued = np.concatenate((queued, timed('separate', separator.drain)), axis=2)
+            enqueue(timed('separate', separator.drain))
             while queued.shape[-1]:
                 reply(max_block)
             if encoder_thread:
@@ -1813,7 +1871,7 @@ def serve(src, dst, backend='hpss'):
                   'encode %.1f s%s, send %.1f s (%s%s)%s'
                   % (received / sample_rate, time.monotonic() - started, clock['wait'], clock['model'],
                      clock['separate'], clock['encode'], ' (beside the separation)' if encoder_thread else '',
-                     clock['send'], device, pcm_note, peak_memory()), file=sys.stderr)
+                     clock['send'], label, pcm_note, peak_memory()), file=sys.stderr)
             return
         if fields is not None:
             fields = timed('wait', header_read, src)
@@ -1916,10 +1974,22 @@ def _segment_pcm(separate, pcm, rate, channels, left, core, packed):
     y = np.asarray(separate(x, rate))
     if y.ndim != 3 or y.shape[0] not in (packed, 4) or y.shape[1:] != x.shape:
         raise ValueError('wrong segment dimensions')
-    planes = y[:packed, :, left:left+core].transpose(0, 2, 1)
-    if not np.isfinite(planes).all():
-        raise ValueError('non-finite segment')
-    return np.rint(np.clip(planes, -1, 1) * 32767.0).astype('<i2').tobytes()
+    planes = y[:packed, :, left:left+core]
+    # Quantize only the core, in channel-major order. One scratch slab for
+    # all parts; interleave on the final little-endian wire buffer write.
+    result = np.empty((packed, core, channels), '<i2')
+    slab = min(core, 32768)
+    scratch = np.empty((channels, slab), np.result_type(planes, np.float32))
+    for plane, dst in zip(planes, result):
+        for pos in range(0, core, slab):
+            source = plane[:, pos:pos+slab]
+            if not np.isfinite(source).all():
+                raise ValueError('non-finite segment')
+            chunk = scratch[:, :source.shape[1]]
+            np.clip(source, -1, 1, out=chunk)
+            chunk *= 32767.0
+            np.rint(chunk, out=dst[pos:pos+slab].T, casting='unsafe')
+    return memoryview(result).cast('B')
 
 
 def serve_segments(src, dst, separate, packed_stems=3):
@@ -1988,6 +2058,8 @@ def _segment_main(args):
                 # #507: live seeks stay real time: always the standard model, whatever a render was asked for.
                 os.environ['STEMS_DEMUCS_MODEL'] = 'htdemucs'
                 separate = load_demucs()  # Includes MLX selection and PyTorch fallback.
+                if isinstance(separate, _DemucsOutput):
+                    separate = separate.three
                 packed = 3
             serve_segments(sys.stdin.buffer, dst, separate, packed)
     except KeyboardInterrupt:
