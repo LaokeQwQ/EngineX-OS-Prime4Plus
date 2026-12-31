@@ -5,14 +5,15 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 )
 
-var mixVolumeID = regexp.MustCompile(`^[0-9A-Za-z-]{1,64}$`)
+var mixVolumeID = lazyre.New(`^[0-9A-Za-z-]{1,64}$`)
 
 // Engine names its own /data volume "(Unknown)". A local snapshot may
 // reference it; the generic removable-volume parser excludes it on purpose.

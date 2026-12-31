@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -244,5 +245,35 @@ func TestPerformanceNextExcludesLoadedPeersWithoutArtistPenalty(t *testing.T) {
 				t.Fatalf("gig=%t: queued artist/edit penalty or duplicate %+v", gig, c)
 			}
 		}
+	}
+}
+
+func BenchmarkPerformanceNextRank(b *testing.B) {
+	// Same full index, changing tempo/key distance. Cold discards only the
+	// score buffer to isolate the allocation savings from disk and parsing.
+	for _, reuse := range []bool{false, true} {
+		name := "cold"
+		if reuse {
+			name = "warm"
+		}
+		b.Run(name, func(b *testing.B) {
+			var idx performanceNextIndex
+			for i := 0; i < nextPageRows*nextPages; i++ {
+				idx.rows = append(idx.rows, performanceNextRow{track: strconv.Itoa(i + 1), bpm: 112 + float64(i*7%27), key: performanceNextKeys[i%24]})
+			}
+			q := performanceNextReply{Mode: "local", BPM: 124, Key: "8A"}
+			d := deckState{Title: "Reference", Artist: "Source"}
+			idx.rank(&q, d, nil, nil)
+			b.ReportAllocs()
+			for b.Loop() {
+				if !reuse {
+					idx.scores = nil
+				}
+				rows := idx.rank(&q, d, nil, nil)
+				if len(rows) != len(idx.rows) || rows[0].score > rows[len(rows)-1].score {
+					b.Fatal("incomplete ranking")
+				}
+			}
+		})
 	}
 }

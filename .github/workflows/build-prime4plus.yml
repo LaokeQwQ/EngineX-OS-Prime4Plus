@@ -360,7 +360,7 @@ jobs:
           set -eu
           go test -race -run '^Test(Browse|StemRoll|RuntimeTuning|ReclaimSkips|FanOnly|AutoScheduler|SchedulerProc|SchedulerPlayback|SchedulerCPU|PerformancePadWire|StreamStems)' -count=3 ./pkg/webui
           go test -race -run '^TestLiveSchedulerDecode' -count=3 ./internal/stems
-          go test -run '^$' -bench '^Benchmark(Browse(Disk|Warm)|RuntimeTuning|Scheduler(Playback|CPUWake)|PerformanceSettings)' -benchmem -count=3 ./pkg/webui
+          go test -run '^$' -bench '^Benchmark(Browse(Disk|Warm)|RuntimeTuning|Scheduler(Playback|CPUWake)|Performance(Settings|NextRank))' -benchmem -count=3 ./pkg/webui
           go test -run '^$' -bench '^BenchmarkLiveSchedulerDecode$' -benchmem -count=3 ./internal/stems
 
   build-prime4plus:

@@ -6,7 +6,6 @@ package webui
 
 import (
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Cd1s/EngineX-OS/internal/lazyre"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -30,7 +30,7 @@ const (
 // Keep in sync with the small, in-memory row index in performance_mix.qml.
 // Do not group every song that happens to have the same title. Neither a
 // cue's TrackId nor a provider URL belongs in persisted or exported data.
-var mixVersionSuffix = regexp.MustCompile(`(?i)(?:\s*[\[(]|\s+[-–—]\s+)[^\[\]()]*\b(?:remix|mix|edit|extended|version|bootleg|dub|instrumental|acapella|rework|remaster(?:ed)?)\b[^\[\]()]*[\])]?$`)
+var mixVersionSuffix = lazyre.New(`(?i)(?:\s*[\[(]|\s+[-–—]\s+)[^\[\]()]*\b(?:remix|mix|edit|extended|version|bootleg|dub|instrumental|acapella|rework|remaster(?:ed)?)\b[^\[\]()]*[\])]?$`)
 
 func mixNameKey(s string) string {
 	return strings.ToLower(strings.Join(strings.Fields(norm.NFC.String(s)), " "))
@@ -58,7 +58,7 @@ func performanceMixFamily(title, artist string) string {
 func performanceMixArtist(artist string) string { return mixNameKey(artist) }
 
 // A track can lack tags; never substitute a path or a streaming token.
-var mixSecret = regexp.MustCompile(`(?i)(?:token|secret|key|signature|password|auth)\s*=`)
+var mixSecret = lazyre.New(`(?i)(?:token|secret|key|signature|password|auth)\s*=`)
 
 func mixLabel(s string, limit int) string {
 	s = strings.TrimSpace(s)

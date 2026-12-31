@@ -193,7 +193,7 @@ func (idx *performanceNextIndex) suggest(ctx context.Context, s *Server, out *pe
 	}
 	// A swap or an Engine update while ranking invalidates the whole reply.
 	for _, vol := range idx.volumes {
-		if s.onEjectingDrive(vol.db) || shadowDBIdentity(vol.db) != vol.sig || s.mountOf(vol.root) != vol.mount {
+		if ctx.Err() != nil || s.onEjectingDrive(vol.db) || shadowDBIdentity(vol.db) != vol.sig || s.mountOf(vol.root) != vol.mount {
 			out.Items = []performanceNextItem{}
 			out.Indexing = true
 			break
@@ -275,7 +275,13 @@ func (idx *performanceNextIndex) rank(out *performanceNextReply, d deckState, pl
 			compatible[k] = enginedb.CompatibleKeys(out.Key, k)
 		}
 	}
-	choices := make([]performanceNextChoice, 0, min(128, len(idx.rows)))
+	// Reuse the bounded score buffer across mode changes. Only integer
+	// indices, scores and flags live here; never retain a track or user.
+	// The caller consumes the slice while it still owns idx.mu.
+	if cap(idx.scores) < len(idx.rows) {
+		idx.scores = make([]performanceNextChoice, 0, len(idx.rows))
+	}
+	choices := idx.scores[:0]
 	for i := range idx.rows {
 		row := &idx.rows[i]
 		delta := row.bpm - out.BPM

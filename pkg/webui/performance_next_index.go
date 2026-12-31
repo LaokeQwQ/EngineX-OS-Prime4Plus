@@ -27,6 +27,7 @@ type performanceNextIndex struct {
 	mu                 sync.Mutex
 	volumes            []performanceNextVolume
 	rows               []performanceNextRow
+	scores             []performanceNextChoice // pointer-free scratch, owned by mu
 	todo               []performanceNextPage
 	expires            time.Time
 	scanned, textBytes int
@@ -217,6 +218,9 @@ func (idx *performanceNextIndex) refresh(ctx context.Context, s *Server) {
 	if !now.Before(idx.expires) || !slices.Equal(vols, idx.volumes) {
 		idx.volumes = vols
 		idx.rows = nil
+		if len(vols) == 0 {
+			idx.scores = nil
+		}
 		idx.todo = nil
 		idx.scanned, idx.textBytes = 0, 0
 		idx.partial = partial
