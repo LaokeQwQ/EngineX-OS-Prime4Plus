@@ -86,7 +86,7 @@ class Intro:
 
     def readme(self):
         d, t, w = self.d, self.t, self.w
-        langs = (("README.md", "English", "e"), ("README.zh-CN.md", "简体中文", "s"), ("README.zh-TW.md", "繁體中文", "t"))
+        langs = (("README.md#upstream-catalog", "English", "e"), ("README.zh-CN.md", "简体中文", "s"), ("README.zh-TW.md", "繁體中文", "t"))
         o = ['<div align="center">', f'<img src="./{d["banner"]}" alt="EngineX OS {self.v}" width="100%">', "",
              *self.edition(), f"<sub>{t(d['prime4plus_edition']['upstream'])}</sub>", "",
              " · ".join(f"**{n}**" if k == self.lang else f"[{n}](./{f})" for f, n, k in langs), "",
@@ -216,6 +216,11 @@ def build(root=ROOT):
     read = lambda p: (root / p).read_text(encoding="utf-8")
     for name, lang in READMES.items():
         i, text = Intro(data, ver, lang), read(name)
+        # The fork's Chinese landing page precedes the complete English
+        # catalog. Refresh its banner without replacing the edition guide.
+        if name == "README.md":
+            banner = f'<div align="center">\n<img src="./{data["banner"]}" alt="EngineX OS {ver}" width="100%">'
+            text = put(text, "prime-banner", banner)
         for block in ("readme", "install", "support", "give", "licence"):
             text = put(text, block, getattr(i, block)())
         out[name] = text
