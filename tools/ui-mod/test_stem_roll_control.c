@@ -158,6 +158,50 @@ static void ordering(void)
     assert(!get(0).div); /* no stale sound across re-enables, even with the same mapping */
 }
 
+static void stem_actions(void)
+{
+    sc_roll_settings(0);
+    sc_roll_settings(1);
+    const uint64_t t = epoch() + UINT64_C(6000000000);
+    unsigned i = 200;
+    const uint32_t lengths[] = {1, 2, 4, 8, 12, 16};
+    for (unsigned option = 0; option <= 2; ++option) {
+        for (unsigned space = 0; space < 2; ++space) for (uint32_t beats = 4; beats <= 32; beats *= 2) {
+            const uint32_t cmd = 0x1000u | (space << 11) | (option << 8) | beats;
+            assert(sc_roll_action(cmd, 1) == SC_ROLL_BUILD && !sc_roll_action(cmd, 0));
+            post(1, 2 * i, i, cmd, 72000, t + i, i);
+            tick(t + i);
+            assert(get(1).div == cmd && get(1).start == 72000);
+            ++i;
+        }
+        for (unsigned note = 0; note <= 24; ++note) {
+            const uint32_t cmd = 0x3000u | (option << 8) | note;
+            assert(sc_roll_action(cmd, 0) == SC_ROLL_KEY && !sc_roll_action(cmd, 1));
+            post(0, 2 * i, i, cmd, UINT32_MAX, t + i, i);
+            tick(t + i);
+            assert(get(0).div == cmd);
+            ++i;
+        }
+    }
+    for (unsigned decay = 0; decay <= 1; ++decay)
+        for (unsigned note = 0; note <= 4; ++note)
+            for (unsigned j = 0; j < sizeof lengths / sizeof *lengths; j++) {
+                const uint32_t cmd = 0x2000u | (decay << 11) | (note << 8) | lengths[j];
+                assert(sc_roll_action(cmd, 0) == SC_ROLL_WORD && !sc_roll_action(cmd, 1));
+                post(0, 2 * i, i, cmd, 48000, t + i, i);
+                tick(t + i);
+                assert(get(0).div == cmd);
+                ++i;
+            }
+    const uint32_t bad[] = {0x1003, 0x1308, 0x1b08, 0x2000, 0x2504, 0x2d04, 0x2003, 0x3019, 0x330c, 0x11004, UINT32_MAX};
+    for (unsigned j = 0; j < sizeof bad / sizeof *bad; ++j)
+        assert(!sc_roll_action(bad[j], 0) && !sc_roll_action(bad[j], 1));
+    post(0, 2 * i, i, 0x1004, 0, t + i, i); /* no drum effect on vocals */
+    post(1, 2 * i, i, 0x2004, 0, t + i, i);
+    tick(t + i);
+    assert(!get(0).div && !get(1).div);
+}
+
 static unsigned started, done;
 static uint64_t block_time;
 
@@ -196,6 +240,7 @@ int main(void)
     setup();
     mapping_and_lease();
     ordering();
+    stem_actions();
     concurrent();
     sc_roll_settings(0);
     assert(!munmap(slots, 256));

@@ -31,6 +31,24 @@ type stemRollCommand struct {
 	div, start uint32
 }
 
+// Match sc_roll_action in tools/ui-mod/stem_roll_control.h. Keep the old
+// power-of-two divisions unchanged; the extensions fit in the same div word
+// and are valid only for the part which knows how to play them.
+func validStemAction(part, div uint64) bool {
+	option, value := (div>>8)&15, div&255
+	switch div >> 12 {
+	case 0:
+		return div != 0 && div <= 32 && div&(div-1) == 0
+	case 1: // AutoBuildUp: curve, space bit and beats
+		return part == 2 && option&7 <= 2 && (value == 4 || value == 8 || value == 16 || value == 32)
+	case 2: // Last Word: pitch, decay bit and quarter beats
+		return part == 0 && option&7 <= 4 && (value == 1 || value == 2 || value == 4 || value == 8 || value == 12 || value == 16)
+	case 3: // vocal Key Play: glide and semitones biased by twelve
+		return part == 0 && option <= 2 && value <= 24
+	}
+	return false
+}
+
 func parseStemRoll(raw string) (stemRollCommand, bool) {
 	var c stemRollCommand
 	if len(raw) > 256 {
@@ -56,14 +74,14 @@ func parseStemRoll(raw string) (stemRollCommand, bool) {
 	case "up", "keep":
 		return c, len(q) == 4
 	case "down":
-		div, err := strconv.ParseUint(q.Get("div"), 10, 8)
-		if len(q) != 6 || err != nil || div == 0 || div > 32 || div&(div-1) != 0 {
+		div, err := strconv.ParseUint(q.Get("div"), 10, 16)
+		if len(q) != 6 || err != nil || !validStemAction(part, div) {
 			return c, false
 		}
 		c.div, c.start = uint32(div), ^uint32(0)
 		if value := q.Get("start"); value != "-1" {
 			frame, err := strconv.ParseUint(value, 10, 32)
-			if err != nil || uint32(frame) == ^uint32(0) {
+			if err != nil || div>>12 == 3 || uint32(frame) == ^uint32(0) {
 				return c, false
 			}
 			c.start = uint32(frame)

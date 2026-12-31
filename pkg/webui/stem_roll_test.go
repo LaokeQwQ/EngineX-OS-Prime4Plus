@@ -288,3 +288,49 @@ func TestStemRollEarlyReleaseAndClock(t *testing.T) {
 	push("id=3&op=keep")
 	check(want)
 }
+
+func TestPerformancePadWireFormat(t *testing.T) {
+	// Every accepted high word must reach the reader unchanged. Also try
+	// valid parts with the other part's code and the unused option bits.
+	check := func(part, word int, start string, want bool) {
+		t.Helper()
+		q := fmt.Sprintf("deck=4&part=%d&id=100&op=down&div=%d&start=%s", part, word, start)
+		c, ok := parseStemRoll(q)
+		if ok != want || ok && (c.div != uint32(word) || c.slot != 6+part/2 || (start == "-1") != (c.start == ^uint32(0))) {
+			t.Fatalf("%s -> %+v, ok=%v, want %v", q, c, ok, want)
+		}
+	}
+	for option := 0; option < 16; option++ {
+		for _, n := range []int{1, 2, 3, 4, 8, 12, 16, 32, 33} {
+			b := 0x1000 + option*256 + n
+			check(2, b, "777", option&7 <= 2 && (n == 4 || n == 8 || n == 16 || n == 32))
+			check(0, b, "777", false)
+			w := 0x2000 + option*256 + n
+			check(0, w, "-1", option&7 <= 4 && (n == 1 || n == 2 || n == 4 || n == 8 || n == 12 || n == 16))
+			check(2, w, "-1", false)
+		}
+		for n := 0; n <= 25; n++ {
+			key := 0x3000 + option*256 + n
+			check(0, key, "-1", option <= 2 && n <= 24)
+			check(2, key, "-1", false)
+			check(0, key, "777", false)
+		}
+	}
+	for _, bad := range []int{0x104, 0x1000, 0x4004, 0x10004, 0x12004} {
+		check(0, bad, "-1", false)
+	}
+	now := uint64(700000)
+	f := testRollFeed(t, &now)
+	for i, c := range []struct{ part, word int }{{2, 0x1a20}, {0, 0x2c0c}, {0, 0x3218}} {
+		raw := fmt.Sprintf("deck=4&part=%d&id=%d&op=down&div=%d&start=-1", c.part, i+1, c.word)
+		r := httptest.NewRecorder()
+		f.post(r, testRollRequest(raw))
+		if r.Code != http.StatusOK {
+			t.Fatalf("%s -> %d", raw, r.Code)
+		}
+		slot := readRollSlot(t, f.path, 6+c.part/2)
+		if slot.div != uint32(c.word) || slot.start != ^uint32(0) || slot.id != uint64(i+1) {
+			t.Fatalf("%s: %+v", raw, slot)
+		}
+	}
+}

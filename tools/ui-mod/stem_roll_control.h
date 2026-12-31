@@ -1,4 +1,4 @@
-/* PRIME 4+ Custom pads: the command file for Vocal Roll and Drum Roll.
+/* PRIME 4+ stem pads: Roll, Auto Build Up, Last Word and Vocal Key Play.
  *
  * Settings opens this once. The output block already has CLOCK_MONOTONIC; it reads the eight slots once, without
  * waiting for the writer, and publishes only changes. Each deck sees a command, never the mapped file. No file
@@ -27,6 +27,29 @@
 #define SC_ROLL_TTL_NS UINT64_C(900000000)
 #define SC_ROLL_SLOTS 8u
 struct sc_roll_command { uint32_t serial, div, start; }; /* div=0: up. start=UINT32_MAX: do not quantise. */
+
+/* Keep the 32-byte ABI. The old low values of div are unchanged. The high
+ * nibble selects the new effect; the next nibble is a curve/pitch/glide
+ * option, and the low byte the length or transposition. Never reinterpret
+ * an unknown value or deliver an action to the wrong part. */
+enum {
+    SC_ROLL_FIXED = 1u, SC_ROLL_BUILD = 2u, SC_ROLL_WORD = 4u, SC_ROLL_KEY = 8u
+};
+static inline unsigned sc_roll_action(uint32_t div, unsigned drums)
+{
+    const uint32_t option = (div >> 8) & 15u, value = div & 255u;
+    switch (div >> 12) {
+    case 0: return div && div <= 32 && !(div & (div - 1)) ? SC_ROLL_FIXED : 0;
+    case 1: /* slope, bit 3: space; beats to maximum speed */
+        return drums && (option & 7u) <= 2 && (value == 4 || value == 8 || value == 16 || value == 32) ? SC_ROLL_BUILD : 0;
+    case 2: /* 0/+12/-12/+7/-5, bit 3: decay; length in quarter beats */
+        return !drums && (option & 7u) <= 4 &&
+               (value == 1 || value == 2 || value == 4 || value == 8 || value == 12 || value == 16) ? SC_ROLL_WORD : 0;
+    case 3: /* glide; signed semitones biased by twelve */
+        return !drums && option <= 2 && value <= 24 ? SC_ROLL_KEY : 0;
+    default: return 0;
+    }
+}
 
 /* stream-sync's little-endian wire format. seq is odd during a write; a keep changes only seq and posted_ns. */
 struct sc_roll_slot {
@@ -182,7 +205,7 @@ static inline int sc_roll_read(const struct sc_roll_slot *src, uint32_t known, s
 static inline int sc_roll_in_order(const struct sc_roll_slot *s, const struct sc_roll_history *h)
 {
     const struct sc_roll_slot *old = &h->last;
-    if (!s->seq || (s->div && !s->serial) || s->div > 32 || (s->div & (s->div - 1u)) ||
+    if (!s->seq || (s->div && !s->serial) ||
         !sc_roll_id(s) || sc_roll_id(s) > UINT64_C(9007199254740991)) return 0;
     if (!old->seq) return 1;
     if (s->seq - old->seq >= UINT32_C(0x80000000) || sc_roll_posted(s) < sc_roll_posted(old)) return 0;
@@ -202,7 +225,7 @@ static inline void sc_roll_step(unsigned i, uint32_t generation, uint64_t epoch,
     if (sc_roll_read(&sc_roll_control.feed[i], h->last.seq, &next)) {
         const uint64_t posted = sc_roll_posted(&next);
         if (posted >= epoch && posted && (!next.div || h->last.seq || next.serial != __atomic_load_n(&sc_roll_control.held_before[i], __ATOMIC_RELAXED)) &&
-            sc_roll_in_order(&next, h)) {
+            (!next.div || sc_roll_action(next.div, i & 1u)) && sc_roll_in_order(&next, h)) {
             if (posted <= now && now - posted < SC_ROLL_TTL_NS) {
                 if (!h->live || next.serial != h->last.serial || next.div != h->last.div)
                     sc_roll_publish(i, generation, (struct sc_roll_command){next.serial, next.div, next.start});

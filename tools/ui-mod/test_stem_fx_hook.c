@@ -1553,14 +1553,224 @@ static void test_roll(void) {
     puts("Roll: Vocal, Drums, both, release, grid, latency, Live Stems, pitch, lost context and Echo");
 }
 
+/* New stem pads use the existing feed and the same two render paths. Compare
+ * the COMPLETE stereo difference on a four-part synthetic signal. A whole-
+ * track key change or a mute of an unrelated part fails the comparison. */
+static uint32_t pad_action;
+static int pad_shared;
+enum { PAD_GRID = P + 777, PAD_END = P + 5 * BEAT };
+static void s_stem_action(unsigned d, struct song *s) {
+    if (pad_shared) live_deck(d);
+    const unsigned part_no = pad_action >> 12 == 1 ? DRUMS : VOCAL;
+    play(d, s, P, READ);
+    const uint32_t serial = ++roll_serial;
+    roll_cmd(d, part_no, serial, pad_action, AT + PAD_GRID);
+    play(d, s, PAD_END - P, READ);
+    roll_cmd(d, part_no, serial, 0, 0);
+    play(d, s, READ, READ);
+    CHECK(parts_on[d] == 0x01010101, "stem action %x changed a part switch", pad_action);
+}
+
+static void check_stem_action(uint32_t action, int shared) {
+    pad_action = action;
+    pad_shared = shared;
+    sfx_decks[1].single = 0;
+    both(s_stem_action);
+    const unsigned k = action >> 12 == 1 ? DRUMS : VOCAL;
+    CHECK(shared || !stems_a.back, "action %x read the track backwards", action);
+    CHECK(same(0, PAD_GRID) && same(PAD_END + 256, heard.n), "action %x leaked outside its hold", action);
+    if (action == 0x300c) {
+        CHECK(same(0, heard.n), "zero semitones must be dry");
+        return;
+    }
+    float error = 0.0f;
+    unsigned count = 0;
+    for (uint32_t i = PAD_GRID + SC_ROLL_FADE; i < PAD_END; ++i) {
+        const uint32_t age = i - PAD_GRID;
+        int64_t from;
+        if (k == DRUMS) {
+            if (age < BEAT / 2 + SC_ROLL_FADE) continue;
+            const uint32_t stage = age / BEAT, period = BEAT >> (1 + stage);
+            if (period - age % period <= SC_ROLL_FADE) continue;
+            from = AT + PAD_GRID + age % period;
+        } else if (action == 0x2002) {
+            const uint32_t period = BEAT / 2;
+            if (period - age % period <= SC_ROLL_FADE) continue;
+            from = AT + PAD_GRID - period + age % period;
+        } else {
+            /* 750 Hz, period 64. Both delayed heads are integer cycles
+             * apart, so +12 produces exactly 1500 Hz after the fade. */
+            from = AT + PAD_GRID + 2 * age;
+        }
+        for (unsigned c = 0; c < 2; ++c) {
+            const float want = part(k, c, from) - part(k, c, AT + i);
+            const float e = heard.x[2 * i + c] - stock.x[2 * i + c] - want;
+            error = !isfinite(e) ? 1000.0f : fmaxf(error, fabsf(e));
+        }
+        ++count;
+    }
+    CHECK(count > 3 * BEAT && error < (shared ? 0.00012f : 0.000003f) && most(PAD_GRID, PAD_END) > 0.05f,
+          "stem action %x shared %d direct %.1f: %u source frames, error %.7f", action, shared, single, count, error);
+}
+
+/* Vary the piece size independently of the beat. No forward source here:
+ * the only past samples available to the effect are its own two rings. */
+static void pad_feed(struct sc_roll_voice *v, struct sc_roll_storage *m, struct sc_roll_command cmd,
+                     uint32_t frames, double bpm, float *left) {
+    float right[509];
+    while (frames) {
+        const uint32_t n = frames < 509 ? frames : 509;
+        const uint32_t at = (uint32_t)v->next;
+        assert(at + n <= TRACK);
+        memset(left, 0, n * sizeof(float));
+        memset(right, 0, n * sizeof(float));
+        sc_roll_render(v, m, cmd, at, n, bpm, 48000.0, 1.0f, wave[VOCAL] + at, wave[BASS] + at, left, right);
+        frames -= n;
+        left += n;
+    }
+}
+
+static void test_stem_actions(void) {
+    CHECK(!sfx_word_banks, "Last Word storage allocated by fixed Roll");
+    stem_roll_settings(SC_ROLL_BUILD | SC_ROLL_KEY);
+    CHECK(!sfx_word_banks, "Last Word storage allocated by a different action");
+    stem_roll_settings(SC_ROLL_BUILD | SC_ROLL_WORD | SC_ROLL_KEY);
+    assert(sfx_word_banks);
+    make_noise(); /* arbitrary, non-periodic and therefore phase-sensitive */
+    struct sc_roll_storage *m = calloc(1, sizeof *m);
+    float *y = calloc(TRACK, sizeof *y);
+    assert(m && y);
+    const struct sc_roll_command off = {0};
+    const uint32_t quarter[] = {1, 2, 4, 8, 12, 16};
+    m->word = &sfx_word_banks[0];
+    for (unsigned j = 0; j < sizeof quarter / sizeof *quarter; j++) {
+        struct sc_roll_voice v = {0};
+        const uint32_t size = 12000 * quarter[j]; /* 60 BPM, up to 192000 frames */
+        const uint32_t begin = size + 2001, late = 1001;
+        const struct sc_roll_command word = {1, 0x2000 | quarter[j], begin};
+        pad_feed(&v, m, off, begin + late, 60.0, y);
+        pad_feed(&v, m, word, 3 * size, 60.0, y);
+        float err = 0.0f;
+        for (unsigned i = SC_ROLL_FADE; i < 3 * size; ++i) {
+            const uint32_t index = (late + i) % size;
+            if (size - index <= SC_ROLL_FADE) continue;
+            const float diff = y[i] - (wave[VOCAL][begin - size + index] - wave[VOCAL][begin + late + i]);
+            err = isfinite(diff) ? fmaxf(err, fabsf(diff)) : 1.0f;
+        }
+        CHECK(v.copied == size && err < 0.000003f, "Last Word %u/4 after ring wrap: %.6f", quarter[j], err);
+    }
+    struct sc_roll_voice v = {0};
+    pad_feed(&v, m, off, 2000, 120.0, y);
+    pad_feed(&v, m, (struct sc_roll_command){1, 0x2010, UINT32_MAX}, 100000, 120.0, y);
+    CHECK(!v.period && !v.wet && v.serial == 1 && v.next == 102000,
+          "a short history started later on the same press or discarded valid input");
+    pad_feed(&v, m, (struct sc_roll_command){2, 0x2010, UINT32_MAX}, 509, 40.0, y);
+    CHECK(!v.period && !v.wet, "Last Word shortened an oversized capture");
+    v = (struct sc_roll_voice){0};
+    pad_feed(&v, m, off, BEAT, 120.0, y);
+    pad_feed(&v, m, (struct sc_roll_command){3, 0x2801, UINT32_MAX}, 7 * BEAT / 4, 120.0, y);
+    for (unsigned loop = 0; loop <= 6; loop++) {
+        const unsigned i = loop * BEAT / 4 + 300;
+        const float want = loop == 6 ? 0.0f : (wave[VOCAL][BEAT * 3 / 4 + 300] - wave[VOCAL][BEAT + i]) / (float)(1u << loop);
+        CHECK(fabsf(y[i] - want) < 0.000003f, "Last Word decay at repeat %u", loop);
+    }
+    CHECK(!v.period && !v.wet, "Last Word decay failed to return to the running track");
+    for (unsigned pitch = 1; pitch <= 4; ++pitch) {
+        v = (struct sc_roll_voice){0};
+        pad_feed(&v, m, off, BEAT, 120.0, y);
+        pad_feed(&v, m, (struct sc_roll_command){1, 0x2002u | (pitch << 8), UINT32_MAX}, BEAT, 120.0, y);
+        float error = 0.0f, changed = 0.0f;
+        for (uint32_t j = SC_ROLL_FADE; j < BEAT / 2; ++j) {
+            const float first = y[j] + wave[VOCAL][BEAT + j];
+            const float second = y[j + BEAT / 2] + wave[VOCAL][BEAT + BEAT / 2 + j];
+            const float original = wave[VOCAL][BEAT / 2 + j];
+            error = isfinite(first) && isfinite(second) ? fmaxf(error, fabsf(first - second)) : 1.0f;
+            changed = fmaxf(changed, fabsf(first - original));
+        }
+        CHECK(error < 0.000003f && changed > 0.03f, "pitched Last Word %u: repeat error %.7f, changed %.5f", pitch, error, changed);
+    }
+    m->word = NULL;
+    const uint32_t cuts[][4] = {{2, 4, 6, 8}, {4, 6, 7, 8}, {1, 2, 4, 8}};
+    for (unsigned curve = 0; curve < 3; curve++) for (unsigned beats = 4; beats <= 32; beats *= 2) {
+        v = (struct sc_roll_voice){0};
+        const struct sc_roll_command build_up = {1, 0x1000u | (curve << 8) | beats, 0};
+        for (unsigned stage = 0; stage < 4; ++stage) {
+            const uint32_t change = 12000 * beats * cuts[curve][stage] / 8; /* 240 BPM */
+            pad_feed(&v, m, build_up, change - (uint32_t)v.next, 240.0, y);
+            CHECK(v.stage == stage && v.period == (6000u >> stage), "curve %u changed early at %u", curve, stage);
+            pad_feed(&v, m, build_up, 1, 240.0, y);
+            CHECK(v.stage == stage + 1 && v.period == (3000u >> stage), "curve %u missed change %u", curve, stage);
+        }
+        pad_feed(&v, m, build_up, 12000, 240.0, y);
+        CHECK(v.period == 375 && v.wet == SC_ROLL_FADE, "Build failed to hold 1/32");
+        pad_feed(&v, m, off, 128, 240.0, y);
+        CHECK(!v.period && !v.wet && y[127] == 0.0f, "Build did not return to dry");
+    }
+    /* Poison the room first: a trigger must not read an old tail. There
+     * must be early stereo reflections, without extra peak gain. */
+    struct sc_roll_space room;
+    for (unsigned c = 0; c < 2; ++c)
+        for (unsigned i = 0; i < SC_ROLL_ROOM; ++i) m->room[c][i] = 40.0f;
+    sc_roll_room_start(&room, 48000.0, 48000);
+    const struct sc_roll_pair one = {1.0f, 1.0f}, zero = {0};
+    struct sc_roll_pair sample = sc_roll_room(&room, m, 0, one);
+    CHECK(fabsf(sample.l - 0.8f) < 0.00001f && sample.l == sample.r, "Build Space did not start at -1.94 dB");
+    float stereo = 0.0f, peak = 0.0f;
+    for (unsigned i = 1; i <= 48000; ++i) {
+        const struct sc_roll_pair input = i < 24000 || i > 26000 ? one : zero;
+        sample = sc_roll_room(&room, m, i, input);
+        peak = fmaxf(peak, fmaxf(fabsf(sample.l), fabsf(sample.r)));
+        if (i > 24000 && i < 26000) stereo = fmaxf(stereo, fabsf(sample.l - sample.r));
+    }
+    CHECK(peak <= 1.000001f && stereo > 0.01f && sample.l == 1.0f && sample.r == 1.0f,
+          "Build Space peak %.5f, stereo %.5f, final gain %.5f", peak, stereo, sample.l);
+    v = (struct sc_roll_voice){0};
+    const struct sc_roll_command space = {1, 0x1a04, 0};
+    pad_feed(&v, m, space, 8000, 240.0, y);
+    CHECK(v.stage == 1 && v.space.written == 2000, "Build Space overrode the early curve or missed its entrance");
+    pad_feed(&v, m, space, 41000, 240.0, y);
+    CHECK(v.stage == 4 && !v.space.inv && v.period == 375, "Build Space did not return to the plain final roll");
+    v = (struct sc_roll_voice){0};
+    pad_feed(&v, m, off, 2048, 120.0, y);
+    pad_feed(&v, m, (struct sc_roll_command){1, 0x3118, UINT32_MAX}, 960, 120.0, y);
+    CHECK(v.pitch.glide == 960 && fabsf(v.pitch.speed - 0.5f) < 0.0001f, "short key glide");
+    pad_feed(&v, m, (struct sc_roll_command){2, 0x3200, UINT32_MAX}, 6720, 120.0, y);
+    CHECK(!v.pitch.glide && v.pitch.speed == -0.5f && v.wet == SC_ROLL_FADE, "long key glide");
+    free(m);
+    free(y);
+    for (unsigned i = 0; i < TRACK; ++i) wave[VOCAL][i] = (float)sin(2 * M_PI * (i & 63u) / 64.0);
+    live_make(4);
+    for (unsigned direct = 0; direct <= 1; ++direct) {
+        single = direct ? 1.0 : 0.0;
+        for (int shared = 0; shared <= 1; ++shared) {
+            check_stem_action(0x1004, shared);
+            check_stem_action(0x2002, shared);
+            check_stem_action(0x3018, shared);
+            check_stem_action(0x300c, shared);
+        }
+    }
+    single = 0;
+    make_track();
+    stem_roll_settings(0);
+    puts("Stem pads: Auto Build Up timing, Last Word history and decay, Vocal Key Play without changing the mix");
+}
+
 static void test_settings(void) {
     static char path[] = "/tmp/enginex-test-stemfx-conf", code[] = "/tmp/enginex-test-stemfx-board";
     FILE *b = fopen(code, "w");
     assert(b && fputs("JC11\n", b) >= 0 && !fclose(b));
     product_code_path = code;
-    const struct { const char *text; int on; } want[] = {{"stems_fx=0\n", 0}, {"stems_eq_mode=1\n", 0}, {"stems_fx=1\n", 1}, {"master_limiter=1\n", 0},
-        {"custom_pads=VOCAL_ROLL_4\nstems_fx=0\n", 0}, {"custom_pads=VOCAL_ROLL_8\nstems_fx=1\n", 1},
-        {"stems_fx=1\ncustom_pads=DRUM_ROLL_32\n", 1}, {"stems_fx=1\nauto_gain=1\n", 1}};
+    const struct { const char *text; int on; unsigned modes; } want[] = {
+        {"stems_fx=0\n", 0, 0}, {"stems_eq_mode=1\n", 0, 0}, {"stems_fx=1\n", 1, 0}, {"master_limiter=1\n", 0, 0},
+        {"custom_pads=VOCAL_ROLL_4\nstems_fx=0\n", 0, 0}, {"custom_pads=VOCAL_ROLL_8\nstems_fx=1\n", 1, SC_ROLL_FIXED},
+        {"stems_fx=1\ncustom_pads=DRUM_ROLL_32\n", 1, SC_ROLL_FIXED},
+        {"stems_fx=1\ncustom_pads=LAST_WORD_1/2,AUTO_BUILD_UP_16\n", 1, SC_ROLL_WORD | SC_ROLL_BUILD},
+        {"stems_fx=1\nkey_play_vocal=true\n", 1, SC_ROLL_KEY},
+        {"stems_fx=1\nkey_play_vocal=1\nkey_shift_pads=0\n", 1, 0},
+        {"stems_fx=0\nkey_play_vocal=1\n", 0, 0},
+        {"stems_fx=1\nkey_play_vocal=1\ncustom_pads=DRUM_ROLL_4,LAST_WORD_3\n", 1, SC_ROLL_FIXED | SC_ROLL_WORD | SC_ROLL_KEY},
+        {"stems_fx=1\nauto_gain=1\n", 1, 0}
+    };
     for (unsigned i = 0; i < sizeof want / sizeof *want; i++) {
         FILE *f = fopen(path, "w");
         assert(f && fputs(want[i].text, f) >= 0 && !fclose(f));
@@ -1568,7 +1778,7 @@ static void test_settings(void) {
         assert(!utimensat(AT_FDCWD, path, t, 0));
         four_deck_settings = path;
         lim_poll_once();
-        CHECK(sc_roll_ready() == (want[i].on && strstr(want[i].text, "_ROLL_")), "wrong Roll gate for %s", want[i].text);
+        CHECK(sc_roll_ready() == !!want[i].modes && sfx_roll_modes == want[i].modes, "wrong Roll gate for %s", want[i].text);
         CHECK(sfx_enabled == want[i].on, "\"%s\" gives %d", want[i].text, sfx_enabled);
     }
     unlink(path); unlink(code);
@@ -1729,6 +1939,7 @@ int main(int argc, char **argv) {
     test_without_the_count();
     test_watch();
     test_roll();
+    test_stem_actions();
     test_settings();
     for (int i = 1; i < argc; i++) test_site(argv[i]);
     if (argc < 2) puts("no Engine given: site test skipped");
