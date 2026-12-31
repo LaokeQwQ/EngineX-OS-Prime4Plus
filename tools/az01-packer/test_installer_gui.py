@@ -26,7 +26,7 @@ class InstallerGUI(unittest.TestCase):
     self.assertIsNotNone(url)
     dom=subprocess.check_output([CHROMIUM,'--headless=new','--no-sandbox','--disable-gpu','--dump-dom',url],text=True,timeout=20)
     for text in ('quitBtn','steps','Install / Update','Restore official','Uninstall','Streaming backend','Diagnostics'): self.assertIn(text,dom)
-    jar=http.cookiejar.CookieJar(); opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar)); bootstrap=json.loads(opener.open(url.replace('/?token=','/api/bootstrap?token='),timeout=10).read())
+    jar=http.cookiejar.CookieJar(); opener=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar)); opener.open(url,timeout=10).read(); bootstrap=json.loads(opener.open(url.split('/?token=')[0]+'/api/bootstrap',timeout=10).read())
     self.assertEqual(len(bootstrap['models']),16)
     self.assertIn('Denon DJ PRIME 4+',json.dumps(bootstrap,ensure_ascii=False)); self.assertIn('Denon DJ SC5000',json.dumps(bootstrap,ensure_ascii=False))
     if os.environ.get('INSTALLER_GUI_SHOTS'):
