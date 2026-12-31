@@ -54,9 +54,9 @@ func (s *Server) noteDeckPriority(decks []deckState, now time.Time) {
 	if s == nil || s.shadow == nil {
 		return
 	}
-	q := s.rbPriorityQueue()
 	anyActive, anyLoading := false, false
-	for _, d := range decks {
+	for i := range decks {
+		d := &decks[i]
 		if d.Playing || d.Cue || d.Scratch {
 			anyActive = true
 		}
@@ -64,13 +64,20 @@ func (s *Server) noteDeckPriority(decks []deckState, now time.Time) {
 			anyLoading = true
 		}
 	}
+	// One wake per idle -> foreground transition, before any queue I/O.
+	// A continuous cue, scratch or download must not wake per QML frame.
+	if (anyActive || anyLoading) && s.sched != nil && s.sched.wakeOnDeck.CompareAndSwap(true, false) {
+		s.sched.notify()
+	}
+	q := s.rbPriorityQueue()
 	q.UpdateDeckState(anyActive, anyLoading, now)
 
 	mediaRoot := s.shadow.mediaRoot
 	if mediaRoot == "" {
 		mediaRoot = s.mediaRoot()
 	}
-	for _, d := range decks {
+	for i := range decks {
+		d := &decks[i]
 		if d.Deck < 1 || d.Deck > 4 {
 			continue
 		}

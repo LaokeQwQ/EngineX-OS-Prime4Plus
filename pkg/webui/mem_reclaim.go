@@ -241,42 +241,51 @@ func (s *Server) audioActivityPath() string {
 //	(b) audio-activity is fresh and explicitly reports busy=0 (and QML telemetry
 //	    does not report any playing deck).
 //
+// Fresh local load/scratch activity also rules out idle, without counting as PLAY.
 // If neither source is fresh, confirmedIdle is false so drop_caches and live SD
 // rebinds never fire during unmonitored standalone playback.
 func (s *Server) playbackTelemetry() (playingDecks int, confirmedIdle bool) {
+	return s.samplePlayback(time.Now(), nil)
+}
+
+// Only a scheduler poll arms a wake. Do it under the same lock as the
+// screen snapshot: a new PLAY is either already visible here, or its
+// noteDeckPriority call will wake the worker without waiting for a tick.
+func (s *Server) samplePlayback(now time.Time, watch *autoScheduler) (playingDecks int, confirmedIdle bool) {
 	if s == nil {
 		return 0, false
 	}
-	now := time.Now()
 	playing := map[int]bool{}
-	qmlFresh := false
-	otherPlaying := false
+	qmlFresh, interacting, peerPlaying := false, false, false
 	if s.shadow != nil {
+		scan := func(decks []deckState, at time.Time) {
+			if at.IsZero() || now.Sub(at) > playingDeckFreshness {
+				return
+			}
+			for i := range decks {
+				d := &decks[i]
+				if d.Deck >= 1 && d.Deck <= 4 {
+					qmlFresh = true
+				}
+				if d.Playing || d.Cue {
+					playing[d.Deck] = true
+				}
+				// A loading or scratched deck isn't necessarily in PLAY, but
+				// it must not authorize a cache drop or the idle CPU quota.
+				interacting = interacting || d.Scratch || d.Loading || d.SongLoading
+			}
+		}
 		s.shadow.mu.Lock()
-		if !s.shadow.ownAt.IsZero() && now.Sub(s.shadow.ownAt) <= playingDeckFreshness {
-			for _, d := range s.shadow.own {
-				if d.Deck >= 1 && d.Deck <= 4 {
-					qmlFresh = true
-				}
-				if d.Playing || d.Cue {
-					playing[d.Deck] = true
-				}
-			}
-		}
-		if !s.shadow.clockAt.IsZero() && now.Sub(s.shadow.clockAt) <= playingDeckFreshness {
-			for _, d := range s.shadow.clockDecks {
-				if d.Deck >= 1 && d.Deck <= 4 {
-					qmlFresh = true
-				}
-				if d.Playing || d.Cue {
-					playing[d.Deck] = true
-				}
-			}
-		}
+		scan(s.shadow.own, s.shadow.ownAt)
+		scan(s.shadow.clockDecks, s.shadow.clockAt)
 		for _, p := range s.shadow.peerDecks {
-			if !p.Stale && now.Sub(p.at) <= playingDeckFreshness && p.Playing {
-				otherPlaying = true
+			if !p.Stale && now.Sub(p.at) <= playingDeckFreshness && (p.Playing || p.Cue) {
+				peerPlaying = true
+				break
 			}
+		}
+		if watch != nil {
+			watch.wakeOnDeck.Store(len(playing) == 0 && !interacting && !peerPlaying)
 		}
 		s.shadow.mu.Unlock()
 	}
@@ -294,26 +303,52 @@ func (s *Server) playbackTelemetry() (playingDecks int, confirmedIdle bool) {
 		}
 		s.remote.mu.Unlock()
 	}
+
+	// All numbered local reports have been combined. Neither the hook
+	// heartbeat nor Pro Link can add another numbered deck to that count.
+	if len(playing) > 0 {
+		return len(playing), false
+	}
+	if peerPlaying {
+		return 1, false
+	}
+	// For a scheduling decision a foreground load/scratch already rules
+	// out idle. Avoid file I/O precisely when the track reader needs it.
+	if watch != nil && interacting {
+		return 0, false
+	}
+	// Cache reclamation and SD rebind keep their last heartbeat check
+	// *after* the potentially slow Pro Link reads. The scheduler can
+	// short-circuit a busy standalone audio heartbeat before those reads.
+	if watch == nil && s.prolinkPlaybackBusy(now) {
+		return 1, false
+	}
+	audioBusy, audioFresh := readAudioActivity(s.audioActivityPath(), now)
+	if audioFresh && audioBusy {
+		return 1, false
+	}
+	if watch != nil {
+		if s.prolinkPlaybackBusy(now) {
+			return 1, false
+		}
+		// Don't relax the quota if a PLAY arrived during the file reads.
+		if s.shadow != nil && !watch.wakeOnDeck.Load() {
+			return 0, false
+		}
+	}
+	return 0, !interacting && (qmlFresh || audioFresh)
+}
+
+func (s *Server) prolinkPlaybackBusy(now time.Time) bool {
 	for _, dev := range s.mergedDevices() {
 		if dev.Number < 1 || dev.Number > 4 || strings.HasPrefix(dev.Name, "EngineX") || now.Sub(dev.LastSeen) >= 2*time.Second {
 			continue
 		}
 		if dev.Playing || dev.PlayState1 == cdjCuePlay {
-			otherPlaying = true
+			return true
 		}
 	}
-
-	audioBusy, audioFresh := readAudioActivity(s.audioActivityPath(), now)
-	qmlPlaying := len(playing) > 0 || otherPlaying
-	audioReportsBusy := audioFresh && audioBusy
-	audioReportsIdle := audioFresh && !audioBusy
-
-	playingDecks = len(playing)
-	if playingDecks == 0 && (otherPlaying || audioReportsBusy) {
-		playingDecks = 1
-	}
-	confirmedIdle = !qmlPlaying && !audioReportsBusy && (qmlFresh || audioReportsIdle)
-	return playingDecks, confirmedIdle
+	return false
 }
 
 // playingDeckCount counts currently playing decks across shadow, remote-load, and audio-activity telemetry.

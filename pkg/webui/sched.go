@@ -14,11 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	schedDefaultInterval   = 2500 * time.Millisecond
+	schedCPUMinWindow      = 250 * time.Millisecond // only CPU deltas; never gate playback, UI or thermal edges
+	schedCPUMinTicks       = 20                     // one tick can move the measured load by at most 5 percentage points
 	schedBoostHold         = 5 * time.Second
 	schedUIActivityWindow  = 2500 * time.Millisecond
 	schedThermalWarmLimitC = 82.0
@@ -58,10 +61,7 @@ type autoScheduler struct {
 	setSliceQuota  func(ctx context.Context, pct int) error
 
 	mu             sync.Mutex
-	hasPrevCPU     bool
-	prevBusy       uint64
-	prevTotal      uint64
-	cpuPct         int
+	cpu            schedCPUSample
 	tier           string
 	thermalStage   string
 	sliceQuota     int
@@ -71,11 +71,12 @@ type autoScheduler struct {
 	wroteSchedFile bool
 	changedQuota   bool
 
-	wake     chan struct{}
-	stop     chan struct{}
-	stopOnce sync.Once
-	wg       sync.WaitGroup
-	started  bool
+	wakeOnDeck atomic.Bool // armed while sampling idle, consumed once by a foreground deck report
+	wake       chan struct{}
+	stop       chan struct{}
+	stopOnce   sync.Once
+	wg         sync.WaitGroup
+	started    bool
 }
 
 func newAutoScheduler(s *Server) *autoScheduler {
@@ -211,6 +212,37 @@ func readProcStatCPUCounters(path string) (busy, total uint64, ok bool) {
 	return 0, 0, false
 }
 
+type schedCPUSample struct {
+	at          time.Time
+	busy, total uint64
+	pct         int
+}
+
+// A wake and the regular tick can be just one kernel tick apart. Keep
+// accumulating across short windows instead of interpreting 1/1 as a
+// sustained 100% load. A skipped reading must not renew a previous boost.
+func (prev schedCPUSample) sample(path string, now time.Time) (schedCPUSample, bool) {
+	elapsed := now.Sub(prev.at)
+	if !prev.at.IsZero() && elapsed >= 0 && elapsed < schedCPUMinWindow {
+		return prev, false
+	}
+	busy, total, ok := readProcStatCPUCounters(path)
+	if !ok {
+		return schedCPUSample{}, false
+	}
+	next := schedCPUSample{at: now, busy: busy, total: total}
+	if prev.at.IsZero() || elapsed < 0 || busy < prev.busy || total <= prev.total {
+		return next, false
+	}
+	used, ticks := busy-prev.busy, total-prev.total
+	if ticks < schedCPUMinTicks || used > ticks || used > ^uint64(0)/100 {
+		// A decreasing idle counter is a discontinuity, not saturation.
+		return next, false
+	}
+	next.pct = int(used * 100 / ticks)
+	return next, true
+}
+
 func uiActivityRecent(path string, now time.Time) bool {
 	if path == "" {
 		return false
@@ -330,7 +362,14 @@ func (sc *autoScheduler) step() {
 	sc.s.uiMu.Unlock()
 
 	safeMode := sc.s.inSafeMode()
-	playingDecks, confirmedIdle := sc.s.playbackTelemetry()
+	var playingDecks int
+	var confirmedIdle bool
+	if !safeMode && (ui.AutoSched || ui.PerfProfile != "balanced") {
+		playingDecks, confirmedIdle = sc.s.samplePlayback(time.Now(), sc)
+	}
+	if !confirmedIdle {
+		sc.wakeOnDeck.Store(false)
+	}
 	maxTemp, tempValid := sc.s.fan.schedulerTemp()
 
 	sc.mu.Lock()
@@ -338,8 +377,7 @@ func (sc *autoScheduler) step() {
 	statPath := sc.procStatPath
 	runDir := sc.runDir
 	uiActPath := sc.uiActivityPath
-	hasPrev := sc.hasPrevCPU
-	prevBusy, prevTotal := sc.prevBusy, sc.prevTotal
+	prevCPU := sc.cpu
 	prevTier := sc.tier
 	prevThermal := sc.thermalStage
 	prevQuota := sc.sliceQuota
@@ -353,26 +391,17 @@ func (sc *autoScheduler) step() {
 	// CPU and job activity matter only in automatic mode. Keep measuring
 	// temperature and playback in fixed profiles to protect the audio path.
 	automaticProfile := !safeMode && ui.AutoSched && ui.PerfProfile == "balanced"
-	var busy, total uint64
-	var ok bool
+	var cpu schedCPUSample
+	var hasCPU bool
 	if automaticProfile {
-		busy, total, ok = readProcStatCPUCounters(statPath)
-	}
-	cpuPct := 0
-	hasCPU := false
-	if ok && hasPrev && total > prevTotal && busy >= prevBusy {
-		cpuPct = int((busy - prevBusy) * 100 / (total - prevTotal))
-		if cpuPct > 100 {
-			cpuPct = 100
-		}
-		hasCPU = true
+		cpu, hasCPU = prevCPU.sample(statPath, now)
 	}
 
 	in := schedInputs{
 		autoSched:     ui.AutoSched,
 		perfProfile:   ui.PerfProfile,
 		safeMode:      safeMode,
-		cpuPct:        cpuPct,
+		cpuPct:        cpu.pct,
 		hasCPU:        hasCPU,
 		maxTempC:      maxTemp,
 		tempValid:     tempValid,
@@ -382,7 +411,7 @@ func (sc *autoScheduler) step() {
 	}
 	// These inputs request the same boost. A hot deck cannot boost, and a
 	// busy UI or high CPU load doesn't need to wait on the jobs mutex.
-	if automaticProfile && !(hasCPU && cpuPct >= schedCPUHighPct) &&
+	if automaticProfile && !(hasCPU && cpu.pct >= schedCPUHighPct) &&
 		nextThermalStage(tempValid, maxTemp, prevThermal) == "cool" {
 		in.uiBusy = sc.s.uiBusy() || uiActivityRecent(uiActPath, now)
 		in.activeJobs = !in.uiBusy && hasActiveBackgroundJobs(sc.s.jobs)
@@ -390,16 +419,7 @@ func (sc *autoScheduler) step() {
 	tier, nextThermal, nextBoost, sliceQuota := computeSchedTier(in, prevTier, boostUntil, now)
 
 	sc.mu.Lock()
-	sc.hasPrevCPU = ok
-	if ok {
-		sc.prevBusy = busy
-		sc.prevTotal = total
-	} else {
-		sc.cpuPct = 0
-	}
-	if hasCPU {
-		sc.cpuPct = cpuPct
-	}
+	sc.cpu = cpu
 	sc.tier = tier
 	sc.thermalStage = nextThermal
 	sc.boostUntil = nextBoost
@@ -583,7 +603,7 @@ func (sc *autoScheduler) snapshot(perfProfile string, autoSched, safeMode bool) 
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	cpuPct = sc.cpuPct
+	cpuPct = sc.cpu.pct
 	sliceQuota = sc.sliceQuota
 	if !sc.hasSliceQuota && sc.tier == "" {
 		sliceQuota = schedSliceIdlePct
