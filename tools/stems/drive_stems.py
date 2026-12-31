@@ -253,7 +253,7 @@ def on_drive(lib, path):
     return find_file(os.path.normpath(os.path.join(lib, *path.split('/'))) if not path.startswith('/') else path)
 
 
-def stems_there(lib):
+def stems_there(lib, *, sizes=None):
     """The names (lower case) of the library's Stems: {name: 'unit' | 'ours' | 'old'}, and what a computer's list says of ours: {name: (size, model)}."""
     there, made = {}, {}
     for where, d in (('old', OLD), ('ours', OURS), ('unit', 'Stems')):
@@ -265,8 +265,14 @@ def stems_there(lib):
             n = e.name[:-len('.enginex')] if where == 'old' and e.name.endswith('.enginex') else e.name
             if where == 'ours' and n.startswith('made') and n.endswith('.tsv'):
                 made.update(read_made(e.path))
-            elif n.lower().endswith('.stems') and n[:1] != '.' and e.is_file() and e.stat().st_size > 0:
-                there[n.lower()] = where
+            elif n.lower().endswith('.stems') and n[:1] != '.' and e.is_file():
+                size = e.stat().st_size
+                if size > 0:
+                    key = n.lower()
+                    there[key] = where
+                    if sizes is not None and where == 'ours':
+                        # Receipts are case-folded; the actual file on a Linux drive need not be.
+                        sizes[key] = size
     return there, made
 
 
@@ -317,22 +323,18 @@ def alone(lib):
         yield
 
 
-def is_high(lib, name, there, made):
-    """Did a computer make this one in High? Of a unit's own files the drive does not say it."""
-    if there.get(name) != 'ours' or made.get(name, (0, ''))[1] != 'htdemucs_ft':
-        return False
-    try:
-        return os.path.getsize(os.path.join(lib, OURS, name)) == made[name][0]
-    except OSError:
-        return False
-
-
 def wanted(songs, lib, better=False, part=(1, 1), rows=None):
     """What there is to do: songs without Stems first, then (better) those whose Stems are not High ones of a computer. rows: only these of the library."""
-    there, made = stems_there(lib)
+    sizes = {}
+    there, made = stems_there(lib, sizes=sizes)
+
+    def is_high(key):
+        # Keep existing High renders, including ones made before the optional radar hint.
+        return there.get(key) == 'ours' and made.get(key) == (sizes.get(key), 'htdemucs_ft')
+
     mine = [s for s in songs if (rows is None or s.rows & rows) and int(hashlib.sha256(s.name.lower().encode()).hexdigest(), 16) % part[1] == part[0] - 1]
     none = [s for s in mine if s.name.lower() not in there]
-    other = [s for s in mine if s.name.lower() in there and not is_high(lib, s.name.lower(), there, made)]
+    other = [s for s in mine if s.name.lower() in there and not is_high(s.name.lower())]
     return none, other if better else [], len(other)
 
 

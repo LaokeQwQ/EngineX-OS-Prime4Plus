@@ -812,13 +812,24 @@ func readLiveSegmentResponse(body io.Reader, q LiveSegmentRequest) (LiveSegmentR
 	for off := 0; off < n; {
 		size := min(block, n-off)
 		read := size
-		var wantErr error
 		if off+size == n {
 			read++
-			wantErr = io.ErrUnexpectedEOF
 		}
-		if got, err := io.ReadFull(body, buf[:read]); got != size || err != wantErr {
-			return empty, errors.New("invalid live response length")
+		// ReadFull would turn a clean EOF after the last sample into
+		// ErrUnexpectedEOF, indistinguishable from a truncated HTTP body.
+		got := 0
+		for got < read {
+			count, err := body.Read(buf[got:read])
+			got += count
+			if err != nil {
+				if err != io.EOF || off+got != n {
+					return empty, errLiveLength
+				}
+				break
+			}
+		}
+		if got != size {
+			return empty, errLiveLength
 		}
 		dst := pcm[off/2 : (off+size)/2]
 		for i := range dst {

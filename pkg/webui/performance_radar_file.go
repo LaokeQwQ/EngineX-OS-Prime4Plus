@@ -172,7 +172,8 @@ func radarFilename(ctx context.Context, lib, file string, k radarTrack) string {
 	if originID.Int64 > 0 && originUUID.String != "" {
 		k.id, uuid = originID.Int64, originUUID.String
 	}
-	name := fmt.Sprintf("%d %s.stems", k.id, strings.ToLower(strings.TrimSpace(uuid)))
+	// The desktop writer preserves originDatabaseUuid's case.
+	name := fmt.Sprintf("%d %s.stems", k.id, strings.TrimSpace(uuid))
 	if _, _, ok := stems.ParseStemFilename(name); !ok {
 		return ""
 	}
@@ -198,12 +199,27 @@ func (s *Server) loadVocalEnvelope(k radarTrack) *vocalEnvelope {
 	if name == "" || ctx.Err() != nil || s.onEjectingDrive(lib) {
 		return nil
 	}
+	return readRadarFile(lib, name)
+}
+
+func readRadarFile(lib, name string) *vocalEnvelope {
+	// Probe only the database spelling and the common normalized spellings.
+	// Avoid a directory scan on large drives. FAT may alias all of them.
+	names := []string{name}
+	if lower := strings.ToLower(name); lower != name {
+		names = append(names, lower)
+	}
+	if upper := strings.ToUpper(strings.TrimSuffix(name, ".stems")) + ".stems"; upper != name {
+		names = append(names, upper)
+	}
 	// Engine's native file takes precedence. Do not attribute the activity
 	// of an older, hidden EngineX render to that track.
 	native := stems.Dir(lib, false)
 	if err := stems.VerifyStemsDir(lib, native); err == nil {
-		if _, err := os.Lstat(filepath.Join(native, name)); !errors.Is(err, os.ErrNotExist) {
-			return nil
+		for _, candidate := range names {
+			if _, err := os.Lstat(filepath.Join(native, candidate)); !errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -212,8 +228,18 @@ func (s *Server) loadVocalEnvelope(k radarTrack) *vocalEnvelope {
 	if stems.VerifyStemsDir(lib, dir) != nil {
 		return nil
 	}
-	before, err := os.Lstat(filepath.Join(dir, name))
-	if err != nil || !before.Mode().IsRegular() {
+	var before os.FileInfo
+	for _, candidate := range names {
+		info, err := os.Lstat(filepath.Join(dir, candidate))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || (before != nil && !os.SameFile(before, info)) {
+			return nil // distinct case variants are ambiguous
+		}
+		name, before = candidate, info
+	}
+	if before == nil {
 		return nil
 	}
 	f, err := os.OpenInRoot(dir, name)

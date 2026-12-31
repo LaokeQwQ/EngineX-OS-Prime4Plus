@@ -82,6 +82,8 @@ func TestLiveSchedulerDecodeRejectsPartialOrStale(t *testing.T) {
 		"missing-last-byte":         bytes.NewReader(raw[:len(raw)-1]),
 		"trailing-byte":             io.MultiReader(bytes.NewReader(raw), bytes.NewReader([]byte{1})),
 		"read-error-instead-of-EOF": io.MultiReader(bytes.NewReader(raw), iotest.ErrReader(io.ErrClosedPipe)),
+		"unexpected-EOF-after-PCM":  io.MultiReader(bytes.NewReader(raw), iotest.ErrReader(io.ErrUnexpectedEOF)),
+		"unexpected-EOF-with-PCM":   iotest.DataErrReader(io.MultiReader(bytes.NewReader(raw), iotest.ErrReader(io.ErrUnexpectedEOF))),
 		"wrong-generation":          bytes.NewReader(stale),
 		"oversize":                  bytes.NewReader(oversize),
 	} {

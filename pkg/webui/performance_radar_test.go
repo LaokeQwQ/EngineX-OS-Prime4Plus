@@ -9,11 +9,14 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/Cd1s/EngineX-OS/internal/stems"
 	"github.com/Cd1s/EngineX-OS/internal/testsongs"
 )
 
@@ -71,6 +74,54 @@ func TestPerformanceRadarOrigin(t *testing.T) {
 	}
 	if match("", radarTrack{id: 7, uuid: smSDUUID}) != "" || match("", radarTrack{id: 9, uuid: smUSBUUID}) != "" {
 		t.Fatal("resolved a missing or mismatched identity")
+	}
+}
+
+func TestPerformanceRadarFilenameCase(t *testing.T) {
+	uuid := strings.Replace(smDesktop, "aaaa", "AAAA", 1)
+	native := smDrive(t, t.TempDir(), "USB", smUSBUUID,
+		"INSERT INTO Track(id,path,filename,originTrackId,originDatabaseUuid) VALUES (7,'../file.wav','file.wav',88,'"+uuid+"')")
+	lib := filepath.Dir(native)
+	name := radarFilename(context.Background(), lib, "", radarTrack{id: 7, uuid: smUSBUUID})
+	if name != "88 "+uuid+".stems" {
+		t.Fatalf("lost original UUID spelling: %q", name)
+	}
+	dir := stems.Dir(lib, true)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, radarFixture([]byte{0, 70}), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	upper := "88 " + strings.ToUpper(smDesktop) + ".stems"
+	for _, spelling := range []string{name, upper, smDeskStem} {
+		p := filepath.Join(dir, spelling)
+		write(p)
+		if got := readRadarFile(lib, name); got == nil || !bytes.Equal(got.levels, []byte{0, 70}) {
+			t.Fatalf("missing envelope for %q", spelling)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, smDeskStem))
+	shadow := filepath.Join(native, upper)
+	write(shadow)
+	if readRadarFile(lib, name) != nil {
+		t.Fatal("ignored a native file with a different UUID spelling")
+	}
+	if err := os.Remove(shadow); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, upper)
+	if _, err := os.Lstat(other); os.IsNotExist(err) { // case-sensitive filesystem
+		write(other)
+		if readRadarFile(lib, name) != nil {
+			t.Fatal("picked one of two distinct case variants")
+		}
 	}
 }
 

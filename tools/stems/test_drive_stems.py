@@ -295,6 +295,22 @@ class PlaylistTests(Drive):
 
 
 class BetterTests(Drive):
+    def test_high_preserves_the_file_even_when_the_uuid_case_differs(self):
+        self.song(1, origin=(DESK.upper(), 88))
+        self.song(2, origin=(DESK, 89))
+        names = ['88 %s.stems' % DESK.upper(), '89 %s.stems' % DESK.replace('aaaa', 'AAAA')]
+        for name in names:
+            self.stems('.enginex/stems', name, b'old high')
+        lines = ''.join('5\t8\thtdemucs\thtdemucs_ft\t%s\n' % n.lower() for n in names)
+        self.stems('.enginex/stems', 'made.tsv', lines.encode())
+        before = self.all_files()
+        self.assertEqual(self.run_it(better=True), (0, {}))
+        self.assertEqual(self.all_files(), before)
+        self.stems('.enginex/stems', names[0], b'changed')
+        songs, _ = d.songs_of(str(self.lib))
+        _, other, _ = d.wanted(songs, str(self.lib), better=True)
+        self.assertEqual([s.name for s in other], [names[0]], 'a stale receipt must not count as High')
+
     def test_better_ones_replace_the_others_and_nothing_is_lost(self):
         for i in (1, 2, 3, 4):
             self.song(i)
