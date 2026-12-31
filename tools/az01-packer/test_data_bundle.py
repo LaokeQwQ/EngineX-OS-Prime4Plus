@@ -3634,6 +3634,11 @@ esac
                                      input='\n', capture_output=True, text=True)
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertEqual(log.read_text().splitlines(), ['--restore-stock', *image_args])
+                gui = d / ('enginex-installer-gui.sh' if t.startswith('linux') else 'EngineX-Installer-GUI.command')
+                self.assertTrue(gui.is_file())
+                res = subprocess.run(['sh', str(gui), '--detect'], env={**env, 'ARGS_LOG': str(log)}, input='\n', capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(log.read_text().splitlines(), ['--gui', '--detect'])
         with zipfile.ZipFile(out_dir / 'EngineX-Installer-5.3.0.4-windows-amd64.zip') as z:
             bat = z.read('Install-EngineX.bat').decode()
             restore_bat = z.read('Restore-Official-Firmware.bat').decode()
@@ -3649,6 +3654,10 @@ esac
                 self.assertEqual(res.returncode, 0, f"windows-amd64 {helper}: {res.stderr}")
         self.assertIn('\r\nenginex-installer.exe %*\r\n', bat)
         self.assertIn('\r\nenginex-installer.exe --restore-stock %*\r\n', restore_bat)
+        with zipfile.ZipFile(out_dir / 'EngineX-Installer-5.3.0.4-windows-amd64.zip') as z:
+            gui_bat=z.read('EngineX-Installer-GUI.bat').decode()
+            self.assertIn('\r\nenginex-installer.exe --gui %*\r\n', gui_bat)
+            self.assertEqual(z.read('EngineX-Installer-GUI.bat').count(b'\n'), z.read('EngineX-Installer-GUI.bat').count(b'\r\n'))
 
     def test_pr439_data_bundle_ships_legacy_names_standalone_and_in_tarball(self):
         """build-data-bundle.py emits host-install-userdata.py both inside the tarball and
