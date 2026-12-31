@@ -1723,36 +1723,112 @@ const (
 	candidateIDChunk = 64
 )
 
-func queryDirtyByIDs(ctx context.Context, db *sql.DB, ids []int64, byID map[int64]*rbstate.Track, sess *CueSession, out *[]dbCandidate) error {
+// queryDirtyCandidates reads only the three scalar columns needed for the
+// dirty check. Engine timestamps have one-second resolution: a rating may
+// have changed even when the snapshot or the session has seen that second.
+func queryDirtyCandidates(ctx context.Context, db *sql.DB, byID map[int64]*rbstate.Track, sess *CueSession, out *[]dbCandidate) error {
+	var remaining map[int64]struct{}
+	query := func(filter string, args ...any) error {
+		rows, err := db.QueryContext(ctx, `SELECT id, COALESCE(lastEditTime,0), COALESCE(rating,0)
+			FROM Track WHERE path IS NOT NULL`+filter, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, edit int64
+			var rating int
+			if err := rows.Scan(&id, &edit, &rating); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			delete(remaining, id)
+			tr := byID[id]
+			if tr == nil || tr.Native {
+				continue
+			}
+			_, starsChanged := deckStars(rating, tr.Rating)
+			if tr.WriteBackPending == 0 && !starsChanged && (edit == tr.Edit || sess.has(tr.Key, edit)) {
+				continue
+			}
+			*out = append(*out, dbCandidate{engineID: id, key: tr.Key, track: tr, now: noted{edit: edit}})
+		}
+		return rows.Err()
+	}
+	var ids []int64
+	if len(byID) <= candidateIDChunk {
+		ids = slices.Sorted(maps.Keys(byID))
+	} else {
+		// Fresh imports usually share one (time, rating) pair. Find a possible
+		// majority without a histogram proportional to the number of edits.
+		type stamp struct {
+			edit   int64
+			rating int
+		}
+		stampOf := func(tr *rbstate.Track) stamp {
+			return stamp{tr.Edit, enginedb.EngineRating(tr.Rating)}
+		}
+		var common stamp
+		votes := 0
+		for _, tr := range byID {
+			if tr == nil || tr.Native {
+				continue
+			}
+			s := stampOf(tr)
+			if votes == 0 {
+				common = s
+			}
+			if s == common {
+				votes++
+			} else {
+				votes--
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// Never exclude a row that changed *to* the common pair (notably
+		// clearing stars), or one that still owes a library a write.
+		needsCheck := func(tr *rbstate.Track) bool {
+			return tr != nil && !tr.Native && (tr.WriteBackPending != 0 || stampOf(tr) != common)
+		}
+		exceptions := 0
+		for _, tr := range byID {
+			if needsCheck(tr) {
+				exceptions++
+			}
+		}
+		if exceptions*2 >= len(byID) {
+			// A mixed library is cheaper as one narrow scan than a large
+			// exception map and another series of indexed queries.
+			return query("")
+		}
+		if exceptions > 0 {
+			remaining = make(map[int64]struct{}, exceptions)
+			for id, tr := range byID {
+				if needsCheck(tr) {
+					remaining[id] = struct{}{}
+				}
+			}
+		}
+		if err := query(` AND (COALESCE(lastEditTime,0) != ? OR COALESCE(rating,0) != ?)`, common.edit, common.rating); err != nil {
+			return err
+		}
+		ids = slices.Sorted(maps.Keys(remaining))
+	}
 	for start := 0; start < len(ids); start += candidateIDChunk {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		chunk := ids[start:min(start+candidateIDChunk, len(ids))]
 		placeholders := strings.Repeat("?,", len(chunk))
-		placeholders = placeholders[:len(placeholders)-1]
 		args := make([]any, len(chunk))
 		for i, id := range chunk {
 			args[i] = id
 		}
-		q := `SELECT id, COALESCE(lastEditTime,0) FROM Track WHERE path IS NOT NULL AND id IN (` + placeholders + `)`
-		rows, err := db.QueryContext(ctx, q, args...)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id, edit int64
-			if err := rows.Scan(&id, &edit); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			tr := byID[id]
-			if tr == nil || tr.Native || tr.WriteBackPending == 0 && (edit == tr.Edit || sess.has(tr.Key, edit)) {
-				continue
-			}
-			*out = append(*out, dbCandidate{engineID: id, key: tr.Key, track: tr, now: noted{edit: edit}})
-		}
-		if err := rows.Close(); err != nil {
+		if err := query(` AND id IN (`+placeholders[:len(placeholders)-1]+`)`, args...); err != nil {
 			return err
 		}
 	}
@@ -1775,68 +1851,8 @@ func readCandidates(ctx context.Context, db *sql.DB, dbDir string, snap *rbstate
 		if writeBackDirtyScanHook != nil {
 			writeBackDirtyScanHook()
 		}
-		if len(byID) <= candidateIDChunk {
-			ids := make([]int64, 0, len(byID))
-			for id := range byID {
-				ids = append(ids, id)
-			}
-			slices.Sort(ids)
-			if err := queryDirtyByIDs(ctx, db, ids, byID, opts.Session, &dirtyReads); err != nil {
-				return out, err
-			}
-		} else {
-			editCounts := make(map[int64]int, 8)
-			var modeEdit int64
-			bestCount := -1
-			for _, tr := range byID {
-				cnt := editCounts[tr.Edit] + 1
-				editCounts[tr.Edit] = cnt
-				if cnt > bestCount {
-					bestCount = cnt
-					modeEdit = tr.Edit
-				}
-			}
-			handled := make(map[int64]bool)
-			qrows, err := db.QueryContext(ctx, `SELECT id, COALESCE(lastEditTime,0) FROM Track WHERE path IS NOT NULL AND COALESCE(lastEditTime,0) != ?`, modeEdit)
-			if err != nil {
-				return out, err
-			}
-			scanned := 0
-			for qrows.Next() {
-				if scanned&255 == 0 {
-					if err := ctx.Err(); err != nil {
-						_ = qrows.Close()
-						return out, err
-					}
-				}
-				scanned++
-				var id, edit int64
-				if err := qrows.Scan(&id, &edit); err != nil {
-					_ = qrows.Close()
-					return out, err
-				}
-				handled[id] = true
-				tr := byID[id]
-				if tr == nil || tr.Native || tr.WriteBackPending == 0 && (edit == tr.Edit || opts.Session.has(tr.Key, edit)) {
-					continue
-				}
-				dirtyReads = append(dirtyReads, dbCandidate{engineID: id, key: tr.Key, track: tr, now: noted{edit: edit}})
-			}
-			if err := qrows.Close(); err != nil {
-				return out, err
-			}
-			var remainingNonMode []int64
-			for id, tr := range byID {
-				if (tr.Edit != modeEdit || tr.WriteBackPending != 0) && !handled[id] {
-					remainingNonMode = append(remainingNonMode, id)
-				}
-			}
-			slices.Sort(remainingNonMode)
-			if len(remainingNonMode) > 0 {
-				if err := queryDirtyByIDs(ctx, db, remainingNonMode, byID, opts.Session, &dirtyReads); err != nil {
-					return out, err
-				}
-			}
+		if err := queryDirtyCandidates(ctx, db, byID, opts.Session, &dirtyReads); err != nil {
+			return out, err
 		}
 
 		maxDirty := opts.DirtyBatch

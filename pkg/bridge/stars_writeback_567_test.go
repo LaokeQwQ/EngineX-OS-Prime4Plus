@@ -328,11 +328,119 @@ func TestStarsGoBackToTheStick_567(t *testing.T) {
 	if got := unitRatings(t, mount); !reflect.DeepEqual(sorted(got), sorted([]string{"100", "0", "40", "80", "40"})) {
 		t.Errorf("after the next insert the unit has %v", got)
 	}
-	// And back to what it was: that is a change like any other.
+	// And back to what it was, in the same second as the previous edit.
+	// Force the collision so the test doesn't depend on the wall clock.
+	prev := query(t, mount, `SELECT lastEditTime FROM Track WHERE pdbImportKey IN (1,101)`)
+	if len(prev) != 1 {
+		t.Fatalf("expected one imported song, got %v", prev)
+	}
 	onUnit(t, mount, 1, 60)
-	writeBack(t, mount)
+	db := openStickDB(t, mount)
+	_, err = db.Exec(`UPDATE Track SET lastEditTime=? WHERE pdbImportKey IN (1,101)`, prev[0][0])
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := writeBack(t, mount); res.TracksChanged != 1 {
+		t.Fatalf("same-second edit: %+v", res)
+	}
 	if pdb, one := pdbStarsOf(t, mount), oneStarsOf(t, mount); pdb[0] != 3 || one[0] != 3 {
 		t.Errorf("back to three stars: export.pdb %d, exportLibrary.db %d", pdb[0], one[0])
+	}
+}
+
+// Exercise the direct ID lookup, majority filter (changes both from and
+// to the common rating) and mixed-library scan without any performance blobs.
+func TestDirtyCandidatesSameSecondRatings(t *testing.T) {
+	const many = 3*candidateIDChunk + 20
+	for _, tc := range []struct {
+		name         string
+		size, common int
+		mixed        bool
+	}{
+		{"small", 12, 0, false},
+		{"mostly unrated", many, 0, false},
+		{"mostly five stars", many, 5, false},
+		{"different edit times", many, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := sql.Open("sqlite", ":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			if _, err := db.Exec(`CREATE TABLE Track (id INTEGER PRIMARY KEY, path TEXT, lastEditTime INTEGER, rating INTEGER)`); err != nil {
+				t.Fatal(err)
+			}
+			byID := make(map[int64]*rbstate.Track, tc.size)
+			sess := &CueSession{}
+			want := []int64{1, 2, 3, 4, 5}
+			for i := 1; i <= tc.size; i++ {
+				id := int64(i)
+				tr := &rbstate.Track{Key: strconv.Itoa(i), EngineID: id, Edit: 88, Rating: tc.common}
+				if tc.mixed && i > 12 {
+					tr.Edit += id
+				}
+				byID[id] = tr
+				edit := tr.Edit
+				var rating any = tc.common * 20
+				var path any = "track"
+				switch i {
+				case 1:
+					rating = 60 // same second, new rating
+				case 2:
+					tr.Rating = 3 // back to the common rating
+				case 3:
+					tr.WriteBackPending = 1
+				case 4:
+					edit++ // a different edit
+				case 5, 6:
+					edit++
+					sess.add(map[string]noted{tr.Key: {edit: edit}})
+					if i == 5 {
+						rating = 40 // seen in this session, but stars changed
+					}
+				case 7:
+					rating = 3 // legacy row
+				case 8:
+					tr.Rating = -1
+				case 9:
+					tr.Native = true
+					rating = 60
+				case 10:
+					path = nil
+					rating = 60
+				case 11:
+					tr.Rating = 0
+					rating = nil
+				case 12:
+					tr.Rating = 4
+					rating = 80
+				default:
+					// More than one ID chunk of changes *to* the majority.
+					if i > many-candidateIDChunk-1 && !tc.mixed {
+						tr.Rating = 2
+						want = append(want, id)
+					}
+				}
+				if _, err := db.Exec(`INSERT INTO Track VALUES (?,?,?,?)`, id, path, edit, rating); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var candidates []dbCandidate
+			if err := queryDirtyCandidates(context.Background(), db, byID, sess, &candidates); err != nil {
+				t.Fatal(err)
+			}
+			var got []int64
+			for _, c := range candidates {
+				got = append(got, c.engineID)
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("dirty IDs = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
