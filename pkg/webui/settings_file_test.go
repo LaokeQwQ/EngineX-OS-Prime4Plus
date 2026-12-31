@@ -191,3 +191,24 @@ func TestUnreadableSettingsAreNotExportedAsEmpty(t *testing.T) {
 		t.Fatalf("unreadable settings export: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestSettingsFileRequiresPayload(t *testing.T) {
+	s, do, read := settingsUnit(t, "SCLIVE4", "lang=es\nwaveform=rgb\n")
+	before := read()
+	for _, body := range []string{
+		`{"enginex":"settings","version":1,"model":"SCLIVE4"}`,
+		`{"enginex":"settings","version":1,"model":"SCLIVE4","settings":null}`,
+	} {
+		for _, q := range []string{"?look=1", ""} {
+			if w := do("POST", "/api/settings-file"+q, body); w.Code != http.StatusBadRequest {
+				t.Fatalf("incomplete settings %s: %d %s", q, w.Code, w.Body)
+			}
+		}
+	}
+	if got := read(); got != before {
+		t.Fatalf("incomplete backup changed settings: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(s.copyDir(), settingsFileUndo)); !os.IsNotExist(err) {
+		t.Fatalf("incomplete backup must not create undo: %v", err)
+	}
+}

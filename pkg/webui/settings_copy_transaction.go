@@ -78,7 +78,24 @@ func (s *Server) writeCopyJSON(name string, value any) error {
 	return restoreCopyFile(filepath.Join(s.copyDir(), name), copyFileSnapshot{Present: true, Mode: 0o600, Bytes: b})
 }
 
+// Undo records the exact persistent settings.conf, not the guard's volatile
+// fallback. Do not replace live settings that this transaction cannot restore.
+var errCopyUnsaved = errors.New("settings are only in temporary storage; free space and save settings before copying or restoring")
+
+func (s *Server) nextCopyUILocked(values map[string]json.RawMessage) (uiSettings, error) {
+	cur := s.loadUI()
+	if cur.SettingsUnsaved {
+		return uiSettings{}, errCopyUnsaved
+	}
+	next, _, err := copyUIMerge(cur, values, imagePrefix(deviceCompatible()))
+	return next, err
+}
+
 func (s *Server) copySnapshot(profile []byte, includeNative bool) (copyUndo, error) {
+	cur := s.loadUI()
+	if cur.SettingsUnsaved {
+		return copyUndo{}, errCopyUnsaved
+	}
 	settings, err := snapshotCopyFile(filepath.Join(s.uiDir(), "settings.conf"))
 	if err != nil {
 		return copyUndo{}, err
@@ -94,7 +111,6 @@ func (s *Server) copySnapshot(profile []byte, includeNative bool) (copyUndo, err
 			return copyUndo{}, err
 		}
 	}
-	cur := s.loadUI()
 	return copyUndo{
 		AppliedSettings:    copyPrivateUIHash(cur),
 		AppliedCorePrivate: copyPrivateUIHashCore(cur),
@@ -120,13 +136,17 @@ func (s *Server) restoreCopySnapshot(snap copyUndo) (bool, error) {
 			}
 		}
 	}
+	cur := s.loadUI()
+	if cur.SettingsUnsaved {
+		return false, errCopyUnsaved
+	}
 	var uiErr error
 	wroteUI := true
-	if snap.AppliedSourcesHash != "" && copySourcesHash(s.loadUI()) != snap.AppliedSourcesHash && len(snap.BeforeUI) > 0 {
+	if snap.AppliedSourcesHash != "" && copySourcesHash(cur) != snap.AppliedSourcesHash && len(snap.BeforeUI) > 0 {
 		// Unrelated source switches or deck share changed sources/webdav/nas after #205:
 		// restore only #205 EngineX preferences while preserving current source switches.
 		var restored uiSettings
-		restored, _, uiErr = copyUIMerge(s.loadUI(), snap.BeforeUI, imagePrefix(deviceCompatible()))
+		restored, _, uiErr = copyUIMerge(cur, snap.BeforeUI, imagePrefix(deviceCompatible()))
 		if uiErr == nil {
 			uiErr = s.saveUI(restored)
 		}
@@ -136,7 +156,16 @@ func (s *Server) restoreCopySnapshot(snap copyUndo) (bool, error) {
 			_, err := os.Lstat(path)
 			wroteUI = !errors.Is(err, os.ErrNotExist)
 		}
-		uiErr = restoreCopyFile(path, snap.Settings)
+		if wroteUI {
+			// Preserve unknown lines, mode and absence, while publishing the
+			// same live state and UI revision as a successful saveUI.
+			endMut := s.beginUIMutation()
+			uiErr = restoreCopyFile(path, snap.Settings)
+			if uiErr == nil {
+				s.publishUIChange(cur, s.loadUI())
+			}
+			endMut(uiErr == nil)
+		}
 	}
 	return wroteUI && uiErr == nil, errors.Join(
 		s.restoreCopyNative(snap.Native),
@@ -224,7 +253,7 @@ func (s *Server) prepareCopy(bundle copyBundle, in copyControl) error {
 		return err
 	}
 	s.uiMu.Lock()
-	_, _, err = copyUIMerge(s.loadUI(), bundle.UI, imagePrefix(deviceCompatible()))
+	_, err = s.nextCopyUILocked(bundle.UI)
 	s.uiMu.Unlock()
 	if err != nil {
 		return err
@@ -270,6 +299,9 @@ func (s *Server) prepareCopyUndo(in copyControl, failedImport bool) error {
 	s.uiMu.Lock()
 	current := s.loadUI()
 	s.uiMu.Unlock()
+	if current.SettingsUnsaved {
+		return errCopyUnsaved
+	}
 	if !failedImport && copyPrivateUIChanged(current, snap) {
 		return errors.New("local role or account settings changed after the copy; undo is unavailable")
 	}
@@ -344,7 +376,7 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				var next uiSettings
 				var views []byte
-				if next, _, err = copyUIMerge(s.loadUI(), op.UI, imagePrefix(deviceCompatible())); err == nil {
+				if next, err = s.nextCopyUILocked(op.UI); err == nil {
 					views, err = s.planCopyViewsLocked(next, op.UI, op.Views)
 				}
 				if err == nil {
@@ -358,7 +390,7 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			var next uiSettings
 			var views []byte
-			next, _, err = copyUIMerge(s.loadUI(), op.UI, imagePrefix(deviceCompatible()))
+			next, err = s.nextCopyUILocked(op.UI)
 			if err == nil {
 				views, err = s.planCopyViewsLocked(next, op.UI, op.Views)
 			}
@@ -459,7 +491,7 @@ func (s *Server) finishCopy(in copyControl) error {
 	}
 	if op.Operation == "usb" && (len(op.UI) > 0 || len(op.Views) > 0) {
 		s.uiMu.Lock()
-		next, _, err := copyUIMerge(s.loadUI(), op.UI, imagePrefix(deviceCompatible()))
+		next, err := s.nextCopyUILocked(op.UI)
 		wroteUI := false
 		if err == nil && len(op.UI) > 0 {
 			err = s.saveUI(next)

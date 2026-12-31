@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -75,6 +76,37 @@ func TestPerformanceSceneIdleGate(t *testing.T) {
 			}
 			checkSceneGuard(t, s, "POST", "/api/ui?applyScene=1&keyPlayHold=0", "PRIME4PLUS", "", want)
 		})
+	}
+}
+
+// Inject a PLAY at uiUpdate's first cancellation checkpoint under uiMu.
+// No sleeps, scheduler races or hook in the production settings path.
+type scenePlayDuringWrite struct {
+	context.Context
+	s       *Server
+	started bool
+}
+
+func (c *scenePlayDuringWrite) Err() error {
+	if !c.started {
+		c.s.shadow.mu.Lock()
+		c.s.shadow.own[0].Playing = true
+		c.s.shadow.ownAt = time.Now()
+		c.s.shadow.mu.Unlock()
+		c.started = true
+	}
+	return c.Context.Err()
+}
+
+func TestPerformanceSceneRechecksBeforeSave(t *testing.T) {
+	bjBoard(t, "jc11s")
+	s := sceneGuardFixture(t, "busy=0", deckState{Deck: 1})
+	r := httptest.NewRequest(http.MethodPost, "/api/ui?applyScene=1&keyPlayHold=1", nil)
+	ctx := &scenePlayDuringWrite{Context: r.Context(), s: s}
+	w := httptest.NewRecorder()
+	s.uiUpdate(w, r.WithContext(ctx))
+	if !ctx.started || w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), errPerformanceBusy.Error()) || s.loadUI().KeyPlayHold {
+		t.Fatalf("started=%t HTTP %d: %s", ctx.started, w.Code, w.Body.String())
 	}
 }
 

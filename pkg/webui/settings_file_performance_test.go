@@ -103,18 +103,40 @@ func TestPerformanceSettingsFile(t *testing.T) {
 func TestPerformanceCopySyncAfterPrestartRestoreAndUSB(t *testing.T) {
 	s, check := performanceSettingsUnit(t)
 	op := copyRecord{ID: "perf-copy", Phase: "restart", Operation: "copy", Expires: time.Now().Add(time.Minute),
-		Before: []byte("before"), After: []byte("after"), UI: map[string]json.RawMessage{"streamStemsAuto": json.RawMessage("true")}}
+		Before: []byte("before"), After: []byte("after"), UI: map[string]json.RawMessage{
+			"streamStemsAuto": json.RawMessage("true"),
+			"fanMode":         json.RawMessage(`"cool"`),
+			"perfProfile":     json.RawMessage(`"cool"`),
+		}}
+	path := filepath.Join(s.uiDir(), "settings.conf")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	run := func() {
 		t.Helper()
 		if err := s.writeCopyJSON("operation.json", op); err != nil {
 			t.Fatal(err)
 		}
 		if op.Operation != "usb" {
+			rev := s.currentUIRev()
 			w := copyTestRequest(s, http.MethodPost, "/v1/enginex/settings-copy/prestart", "{}", "127.0.0.1:1234", "")
 			if w.Code != 200 {
 				t.Fatalf("prestart %s: %d %s", op.Operation, w.Code, w.Body.String())
 			}
 			check(op.Operation == "copy")
+			if s.currentUIRev() <= rev {
+				t.Fatalf("%s did not publish the UI revision", op.Operation)
+			}
+			// Neither worker runs on a test unit. Drain both after each step
+			// so a notification from the copy cannot mask a missed undo.
+			for name, wake := range map[string]<-chan struct{}{"fan": s.fan.wake, "scheduler": s.sched.wake} {
+				select {
+				case <-wake:
+				default:
+					t.Errorf("%s did not notify %s", op.Operation, name)
+				}
+			}
 		}
 		if err := s.finishCopy(copyControl{ID: op.ID}); err != nil {
 			t.Fatal(err)
@@ -123,10 +145,75 @@ func TestPerformanceCopySyncAfterPrestartRestoreAndUSB(t *testing.T) {
 	run()
 	op.ID, op.Operation, op.Phase = "perf-undo", "undo", "undo-restart"
 	run()
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(before) {
+		t.Fatalf("undo did not restore the original bytes: %q (%v)", got, err)
+	}
 	op.ID, op.Operation, op.Phase = "perf-usb", "usb", "usb-load"
 	if err := s.writeCopyJSON("candidate-undo.json", copyUndo{OpID: op.ID}); err != nil {
 		t.Fatal(err)
 	}
 	run()
 	check(true)
+}
+
+func TestSettingsFileFirstImportUndo(t *testing.T) {
+	s, check := performanceSettingsUnit(t)
+	if err := os.Remove(filepath.Join(s.uiDir(), "settings.conf")); err != nil {
+		t.Fatal(err)
+	}
+	s.syncStreamStemsAuto()
+	check(true)
+	w := copyTestRequest(s, http.MethodGet, "/api/settings-file", "", "192.0.2.10:1234", "Bearer TEST-CODE")
+	var f settingsFile
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &f) != nil {
+		t.Fatalf("export on a fresh unit: %d %s", w.Code, w.Body)
+	}
+	v := s.loadUI()
+	for _, p := range v.performanceSettings() {
+		if !strings.Contains("\n"+f.Settings, "\n"+p.disk+"="+p.initial+"\n") {
+			t.Errorf("missing default %s=%s", p.disk, p.initial)
+		}
+	}
+	body := `{"enginex":"settings","version":1,"model":"PRIME4PLUS","settings":"key_play_scale=minor\nstream_stems_auto=0\n"}`
+	post := func(q, data string) {
+		t.Helper()
+		settingsSaid(t, copyTestRequest(s, http.MethodPost, "/api/settings-file"+q, data, "192.0.2.10:1234", "Bearer TEST-CODE"))
+	}
+	post("?look=1", body)
+	check(true)
+	post("", body)
+	check(false)
+	post("?undo=1", "")
+	check(true)
+	if got := s.loadUI().KeyPlayScale; got != v.KeyPlayScale {
+		t.Fatalf("first import undo: scale=%q, want %q", got, v.KeyPlayScale)
+	}
+}
+
+func TestSettingsCopyRequiresPersistentSettings(t *testing.T) {
+	run := t.TempDir()
+	t.Setenv("ENGINEX_GUARD_RUN_DIR", run)
+	s, _ := performanceSettingsUnit(t)
+	if err := os.Remove(filepath.Join(s.uiDir(), "settings.conf")); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.copySnapshot(nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(run, "settings.conf")
+	const pending = "fan_mode=quiet\n"
+	if err := os.WriteFile(path, []byte(pending), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rev := s.currentUIRev()
+	if _, err := s.copySnapshot(nil, false); err != errCopyUnsaved {
+		t.Fatalf("snapshotted a missing primary instead of live settings: %v", err)
+	}
+	if wrote, err := s.restoreCopySnapshot(snap); wrote || err != errCopyUnsaved {
+		t.Fatalf("restore over unsaved settings: wrote=%v err=%v", wrote, err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != pending || s.currentUIRev() != rev {
+		t.Fatalf("unsaved settings or revision changed: %q (%v)", got, err)
+	}
 }

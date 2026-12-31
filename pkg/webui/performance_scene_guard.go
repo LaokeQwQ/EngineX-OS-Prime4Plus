@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+var errPerformanceBusy = errors.New("performance scene requires confirmed idle")
+
 // Scene files stay in the browser. Only a single, bounded settings patch
 // reaches uiUpdate. Check the raw request before uiUpdate handles special
 // settings such as restart or takes uiMu (failUI reads the current revision).
@@ -27,8 +29,8 @@ func (s *Server) guardPerformanceSceneForBoard(w http.ResponseWriter, r *http.Re
 	}
 	// Remapping a held pad can lose its release. A lack of telemetry is not
 	// silence: require a fresh idle report from QML or the DSP heartbeat.
-	if playing, idle := s.playbackTelemetry(); playing != 0 || !idle {
-		s.failUI(w, http.StatusConflict, errors.New("performance scene requires confirmed idle"))
+	if s.anyDeckPlaying() {
+		s.failUI(w, http.StatusConflict, errPerformanceBusy)
 		return false
 	}
 	return true

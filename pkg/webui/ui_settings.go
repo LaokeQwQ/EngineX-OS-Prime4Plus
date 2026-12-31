@@ -1655,40 +1655,47 @@ func parseUISources(val string) ([]string, error) {
 	return list, nil
 }
 
+// publishUIChange updates the live services after a successful settings write.
+// A settings-copy undo restores raw bytes, so it cannot go through saveUI.
+// Call with uiMu held, before committing the UI revision.
+func (s *Server) publishUIChange(prev, v uiSettings) {
+	s.cloudExtras.Store(cloudExtraMask(v))
+	s.prolinkShareOn.Store(v.ProlinkShare)
+	s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
+	s.stageLinqRelayOn.Store(v.StageLinqRelay)
+	s.applyShadowFlags(v)
+	s.syncSpotifyMDNS(v)
+	s.wakeProlinkExport()
+	if prev.ProlinkShare != v.ProlinkShare {
+		s.notifyProlinkChange(v.ProlinkShare)
+		if !v.ProlinkShare {
+			s.ClearEmbeddedProlink()
+		}
+	}
+	for _, oldSrc := range prev.Sources {
+		if !slices.Contains(v.Sources, oldSrc) {
+			s.releaseBrowseCaches()
+			break
+		}
+	}
+	if prev.UiTheme != v.UiTheme || prev.BootAnim != v.BootAnim {
+		s.notifyThemeWatchers()
+	}
+	// Includes settings-copy prestart and imports, not just /api/ui.
+	if prev.FanMode != v.FanMode {
+		s.notifyFanMode()
+	}
+	if prev.PerfProfile != v.PerfProfile || prev.AutoSched != v.AutoSched {
+		s.triggerPerfTuneAsync()
+	}
+}
+
 func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	prev := s.loadUI()
 	endMut := s.beginUIMutation()
 	defer func() {
 		if err == nil {
-			s.cloudExtras.Store(cloudExtraMask(v))
-			s.prolinkShareOn.Store(v.ProlinkShare)
-			s.imeFuzzyDisabled.Store(!v.ImeFuzzy)
-			s.stageLinqRelayOn.Store(v.StageLinqRelay)
-			s.applyShadowFlags(v)
-			s.syncSpotifyMDNS(v)
-			s.wakeProlinkExport()
-			if prev.ProlinkShare != v.ProlinkShare {
-				s.notifyProlinkChange(v.ProlinkShare)
-				if !v.ProlinkShare {
-					s.ClearEmbeddedProlink()
-				}
-			}
-			for _, oldSrc := range prev.Sources {
-				if !slices.Contains(v.Sources, oldSrc) {
-					s.releaseBrowseCaches()
-					break
-				}
-			}
-			if prev.UiTheme != v.UiTheme || prev.BootAnim != v.BootAnim {
-				s.notifyThemeWatchers()
-			}
-			// Includes settings-copy prestart and imports, not just /api/ui.
-			if prev.FanMode != v.FanMode {
-				s.notifyFanMode()
-			}
-			if prev.PerfProfile != v.PerfProfile || prev.AutoSched != v.AutoSched {
-				s.triggerPerfTuneAsync()
-			}
+			s.publishUIChange(prev, v)
 		} else {
 			s.prolinkShareOn.Store(prev.ProlinkShare)
 			s.imeFuzzyDisabled.Store(!prev.ImeFuzzy)
@@ -4036,6 +4043,13 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Context().Err() != nil {
 		s.uiMu.Unlock()
+		return
+	}
+	// A scene may have waited for a copy/import or other settings write.
+	// Do not trust the idle snapshot taken before acquiring uiMu.
+	if q.Has("applyScene") && s.anyDeckPlaying() {
+		s.uiMu.Unlock()
+		s.failUI(w, http.StatusConflict, errPerformanceBusy)
 		return
 	}
 	// Relay settings are written only once every field is known to be valid (#9).

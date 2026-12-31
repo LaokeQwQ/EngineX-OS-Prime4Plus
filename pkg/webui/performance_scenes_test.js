@@ -167,11 +167,18 @@ async function main() {
  assert(get('apply').disabled);
  env.conflict = false;
  await click('preview');
+ const before = clone(device), club = (await read()).settings;
  await Promise.all([click('apply'),click('apply')]); // double tap
  assert.equal(posts.length,2);
  assert.equal(posts[1].get('guideA'),'1');
  assert.equal(posts[1].get('guideB'),'2');
- assert(!posts[1].has('keyPlayGlide')); // unchanged
+ assert.equal(posts[1].get('keyPlayGlide'),'short'); // Club differs from Off
+ for (const [key,value] of Object.entries(club)) {
+  // Guide decks travel together; other settings must be a minimal patch.
+  if (key !== 'guideA' && key !== 'guideB')
+   assert.equal(posts[1].has(key),JSON.stringify(before[key]) !== JSON.stringify(value),key);
+  assert.deepEqual(device[key],value,key);
+ }
  assert.equal(posts[1].get('keyPlayVocal'),'0');
  assert.equal(posts[1].get('customPads').split(',').length,16);
  assert.equal(device.volume,deck.volume);

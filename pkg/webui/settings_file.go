@@ -102,6 +102,11 @@ func (s *Server) settingsFileNowResult() (settingsFile, error) {
 	var current uiSettings
 	s.uiMu.Lock()
 	b, _, err := readSettingsSource(s.uiDir())
+	// A fresh unit without either settings file runs with defaults. It must
+	// still be possible to export those defaults and undo the first import.
+	if errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
 	if err == nil && board == "PRIME4PLUS" {
 		current = s.loadUI()
 	}
@@ -252,16 +257,33 @@ func (s *Server) settingsFileGet(w http.ResponseWriter, r *http.Request) {
 
 // settingsFilePost: ?look=1 says what a file would change, ?undo=1 takes the last one back, without either the file is loaded.
 func (s *Server) settingsFilePost(w http.ResponseWriter, r *http.Request) {
-	var f settingsFile
+	// An explicit empty string means defaults. A missing or null payload
+	// is an incomplete backup, not permission to reset the unit.
+	var in struct {
+		settingsFile
+		Settings *string `json:"settings"`
+	}
 	look, undo := r.URL.Query().Get("look") == "1", r.URL.Query().Get("undo") == "1"
+	if !undo && !inputBounded(w, r, &in, settingsFileLimit) {
+		return
+	}
+	// Read and consume the same undo snapshot, even with two phones.
+	if !look || undo {
+		s.copyMu.Lock()
+		defer s.copyMu.Unlock()
+	}
 	if undo {
-		if err := s.readCopyJSON(settingsFileUndo, &f); err != nil {
+		if err := s.readCopyJSON(settingsFileUndo, &in); err != nil {
 			fail(w, http.StatusConflict, errors.New("there is nothing to undo"))
 			return
 		}
-	} else if !inputBounded(w, r, &f, settingsFileLimit) {
+	}
+	if in.Settings == nil {
+		fail(w, http.StatusBadRequest, errors.New("missing settings in backup"))
 		return
 	}
+	f := in.settingsFile
+	f.Settings = *in.Settings
 	var p settingsPlan
 	var err error
 	if look {
@@ -269,9 +291,7 @@ func (s *Server) settingsFilePost(w http.ResponseWriter, r *http.Request) {
 		p, err = s.planSettingsFileLocked(f)
 		s.uiMu.Unlock()
 	} else {
-		s.copyMu.Lock()
 		p, err = s.loadSettingsFile(f, undo)
-		s.copyMu.Unlock()
 	}
 	if err != nil {
 		fail(w, http.StatusBadRequest, err)
