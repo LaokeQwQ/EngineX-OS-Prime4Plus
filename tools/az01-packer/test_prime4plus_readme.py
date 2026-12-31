@@ -29,8 +29,13 @@ class EditionReadme(unittest.TestCase):
             with self.subTest(name=name):
                 page = (ROOT / name).read_text(encoding="utf-8").split(CATALOG)[0]
                 for term in (LATEST, "Key Shift", "Drum Roll", "Vocal Roll", "DreamSkin",
-                             "StageLinQ", "ARMv7", "Output EQ", "SHA256SUMS.txt.sig"):
+                             "StageLinQ", "ARMv7", "Output EQ", "SHA256SUMS.txt.sig",
+                             "AutoBuildUp", "Last Word", "Stem Relay", "Key Play",
+                             "Vocal Radar", "Mix Memory", "Next Track"):
                     self.assertIn(term, page)
+                guide = "PRIME4PLUS-performance." + ("zh-CN" if name == "README.md" else "en") + ".md"
+                self.assertIn(f"](./{guide})", page)
+                self.assertTrue((ROOT / guide).is_file(), guide)
                 pictures = set(re.findall(r"\]\(\./(docs/assets/prime4plus-[\w-]+\.jpg)\)", page))
                 self.assertGreaterEqual(len(pictures), 6)
                 for path in pictures:

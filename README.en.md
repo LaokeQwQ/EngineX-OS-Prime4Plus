@@ -16,7 +16,7 @@
 
 **[简体中文](./README.md)** · **[English](./README.en.md)** · [中文快速指南](./PRIME4PLUS.zh-CN.md)
 
-[Latest release](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest) · [All releases](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases)
+[Latest release](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest) · [Performance guide](./PRIME4PLUS-performance.en.md) · [All releases](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases)
 
 **[Showcase](#showcase)** · **[What's new](#current)** · **[5.4.0.5-r14](#r14)** · **[Highlights](#features)** · **[Bug Fixes](#fixes)** · **[Install & OTA](#install)** · **[Safe Mode & Restore](#recovery)** · **[Build from Source](#build)** · **[Credits](#credits)**
 
@@ -68,6 +68,7 @@ These controls are for **`v5.4.0.6-r1`**, not the unnumbered `v5.4.0.6` baseline
 - **Double Drop Guide and Vocal Radar:** Opt in to hints in the existing Cue slot. Vocal predictions require an EngineX stem file with activity data from the updated desktop tool; older files show no prediction.
 - **Mix Memory and gig history:** Transitions are recorded automatically. Small artwork markers flag repeats. Next Track suggests local tracks only. Preview and apply saved performance scenes while stopped.
 - **Playback first:** With Instant Stems enabled and a paired computer, eligible personal streams are queued asynchronously after caching. You can turn this off. Background work yields on playback or load; live decoding uses smaller blocks.
+- **rekordbox drives:** Changing or clearing a star rating twice in one second no longer causes write-back to miss the final rating.
 
 > Check quantization, pad releases and two-deck behavior with a backed-up library before a show. CI and emulation do not replace on-unit listening tests.
 
