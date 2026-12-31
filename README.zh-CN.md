@@ -10,7 +10,7 @@
 
 <sub>下方是上游的多机型说明，并非本专版的支持机型列表。</sub>
 
-[English](./README.md#upstream-catalog) · **简体中文** · [繁體中文](./README.zh-TW.md)
+[专版首页](./README.md) · [演出指南](./PRIME4PLUS-performance.zh-CN.md) · [English](./README.md#upstream-catalog) · **简体中文** · [繁體中文](./README.zh-TW.md)
 
 ### 用你手上的设备，玩转时间码唱机、Stems 分轨、流媒体和 rekordbox U 盘。
 

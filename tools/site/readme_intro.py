@@ -87,9 +87,13 @@ class Intro:
     def readme(self):
         d, t, w = self.d, self.t, self.w
         langs = (("README.md#upstream-catalog", "English", "e"), ("README.zh-CN.md", "简体中文", "s"), ("README.zh-TW.md", "繁體中文", "t"))
+        navigation = " · ".join(f"**{n}**" if k == self.lang else f"[{n}](./{f})" for f, n, k in langs)
+        if self.lang in ("s", "t"):
+            home, guide = ("专版首页", "演出指南") if self.lang == "s" else ("專版首頁", "演出指南（簡中）")
+            navigation = f"[{home}](./README.md) · [{guide}](./PRIME4PLUS-performance.zh-CN.md) · {navigation}"
         o = ['<div align="center">', f'<img src="./{d["banner"]}" alt="EngineX OS {self.v}" width="100%">', "",
              *self.edition(), f"<sub>{t(d['prime4plus_edition']['upstream'])}</sub>", "",
-             " · ".join(f"**{n}**" if k == self.lang else f"[{n}](./{f})" for f, n, k in langs), "",
+             navigation, "",
              f"### {self.plain(d['tagline'])}", "",
              f"[{w['features']}](#features) · [{w['models']}](#models) · [{w['news']}](#whats-new) · **[{w['install']}](#install)** · [{w['site']}]({self.url('')}) · [{w['mods']}]({self.url('#mods')})", "",
              f'<a href="{self.url("#support")}"><img src="./docs/assets/support/button-{"en" if self.lang == "e" else "zh"}.png" height="42" alt="{html.escape(t(d["support"]["give"]["title"]))}"></a>',

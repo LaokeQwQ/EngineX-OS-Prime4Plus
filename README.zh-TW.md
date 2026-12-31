@@ -10,7 +10,7 @@
 
 <sub>下方為上游的多機型說明，並非本專版的支援機型清單。</sub>
 
-[English](./README.md#upstream-catalog) · [简体中文](./README.zh-CN.md) · **繁體中文**
+[專版首頁](./README.md) · [演出指南（簡中）](./PRIME4PLUS-performance.zh-CN.md) · [English](./README.md#upstream-catalog) · [简体中文](./README.zh-CN.md) · **繁體中文**
 
 ### 用你手上的設備，玩轉時間碼唱盤、Stems 分軌、串流和 rekordbox 隨身碟。
 

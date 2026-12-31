@@ -23,6 +23,8 @@ class EditionReadme(unittest.TestCase):
         for lang in ("zh-CN", "zh-TW"):
             catalog = (ROOT / f"README.{lang}.md").read_text(encoding="utf-8")
             self.assertIn("](./README.md#upstream-catalog)", catalog)
+            self.assertIn("](./README.md)", catalog[:1200])
+            self.assertIn("](./PRIME4PLUS-performance.zh-CN.md)", catalog[:1200])
 
     def test_current_controls_and_original_edition_gallery(self):
         for name in ("README.md", "README.en.md"):

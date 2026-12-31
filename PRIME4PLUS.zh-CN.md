@@ -1,6 +1,6 @@
 # EngineX OS 5.4.0.6 — Denon DJ PRIME 4+ 专版
 
-**简体中文** · [English](./README.en.md) · [最新发布](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest) · [全部版本](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases)
+**简体中文** · [专版首页](./README.md) · [English](./README.en.md) · [最新发布](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest) · [全部版本](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases)
 
 **仅适用于 Denon DJ PRIME 4+**（`JC11S` / `inmusic,jc11s`，32 位 ARM `armhf`）。请勿将本专版安装到 PRIME 4、PRIME 4 G2 或其他机型上。
 
