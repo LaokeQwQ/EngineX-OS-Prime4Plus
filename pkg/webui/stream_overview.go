@@ -1025,6 +1025,11 @@ func (s *Server) enqueueStreamOverviewStep(id int64, provider, audioPath, uri, s
 	if s == nil {
 		return
 	}
+	// A completed gateway transfer can make an already cued song eligible.
+	// Never pass a path supplied by the display or wait for the renderer here.
+	if id > 0 && audioPath != "" && (step == "manifest" || step == "streamurl" || step == "stream") {
+		s.notifyStreamStems(id)
+	}
 	job := streamOverviewJob{id: id, provider: provider, path: audioPath, uri: uri, step: step}
 	if provider == rekordboxScope || provider == localProvider {
 		log.Printf("stream-sync: stream-overview track=%d provider=%s step=%s result=skip reason=excluded-provider",

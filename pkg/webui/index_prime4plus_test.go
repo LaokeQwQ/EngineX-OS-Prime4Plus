@@ -68,7 +68,7 @@ ctx.fetch=async(url,opts={})=>{
  for(const script of page.matchAll(/<script(?: [^>]*)?>([\s\S]*?)<\/script>/g))run(script[1]);
  await new Promise(r=>setImmediate(r));
  assert(!calls.some(c=>c.includes('/update')),'opening the console must not start an update check');
- for(const [section,k] of [['s-deck','thermal'],['s-deck','theme'],['s-deck','network'],['s-help','updates']]){
+ for(const [section,k] of [['s-deck','thermal'],['s-deck','performance'],['s-deck','theme'],['s-deck','network'],['s-help','updates']]){
   const part=html.split('<section class="sec'+(section==='s-help'?' hp':'')+'" id="'+section+'">')[1].split('<section class="sec')[0];
   assert(part.includes('data-go="'+section+'.'+k+'"')&&part.includes('data-pg="'+k+'"'),k);
  }
@@ -125,6 +125,30 @@ ctx.fetch=async(url,opts={})=>{
  assert(el('cfUrlRow').hidden&&el('tsLink').hidden);
  run("Object.assign(wpCrop,{img:{},nw:2000,nh:800,ox:-5000,oy:200});wpCropClamp()");
  assert.equal(run('wpCrop.ox'),-720);assert.equal(run('wpCrop.oy'),0);
+ // Opening or editing the panel never enables a performance pad, Drop Guide or Radar.
+ for(const k of ['keyPlayHold','keyPlayVocal','buildSpace','wordDecay','relayLatch','dropGuide','vocalRadar'])assert.equal(toggle(k).checked,false,k);
+ for(const k of ['mixMemory','gigMemory','streamStemsAuto'])assert.equal(toggle(k).checked,true,k);
+ for(const [k,v] of Object.entries({keyPlayScale:'chromatic',keyPlayGlide:'off',buildCurve:'even',wordPitch:'0',guideA:'1',guideB:'2',guideCueA:'1',guideCueB:'1',radarBars:'16'})){
+  assert.equal(el(k).value,v,k);assert.equal(typeof el(k).onchange,'function',k);
+ }
+ assert(!el('keyPlayScaleRow').hidden&&!el('performancePanel').hidden&&!el('performanceScenes').hidden);
+ assert(el('guideCueARow').hidden&&el('guideCueBRow').hidden&&el('radarBarsRow').hidden);
+ assert(html.includes('<script defer src="/performance_panel.js"></script>')&&html.includes('<script defer src="/performance_scenes.js"></script>'));
+ const paintPrefs=()=>run('showUI('+JSON.stringify(ui)+')');
+ Object.assign(ui,{dropGuide:true,vocalRadar:true,keyShiftPads:false,keyPlayVocal:true,mixMemory:false,gigMemory:false,streamStemsAuto:false});paintPrefs();
+ assert(el('keyPlayScaleRow').hidden&&!el('guideCueARow').hidden&&!el('guideCueBRow').hidden&&!el('radarBarsRow').hidden);
+ for(const k of ['mixMemory','gigMemory','streamStemsAuto'])assert.equal(toggle(k).checked,false,k);
+ ui.keyShiftPads=true;paintPrefs();
+ assert.equal(el('keyPlayVocalHint').textContent,run("t('cpNoFx')"));
+ for(const [k,v,query] of [['guideA','2','guideA=2&guideB=1'],['guideB','1','guideA=2&guideB=1'],['guideB','4','guideA=1&guideB=4'],
+                            ['keyPlayScale','minor'],['keyPlayGlide','long'],['buildCurve','early'],['wordPitch','-12'],['guideCueA','8'],['guideCueB','5'],['radarBars','32']]){
+  calls.length=0;el(k).value=v;await el(k).onchange();
+  assert(calls.includes('POST /api/ui?'+(query||k+'='+v)),k);
+ }
+ for(const k of ['keyPlayHold','keyPlayVocal','buildSpace','wordDecay','relayLatch','dropGuide','vocalRadar','mixMemory','gigMemory','streamStemsAuto']){
+  calls.length=0;const button=toggle(k),next=!button.checked;button.checked=next;await button.onchange();
+  assert(calls.includes('POST /api/ui?'+k+'='+(next?1:0)),k);
+ }
  // The Custom editor posts one action on the selected side. Its two stem
  // rolls have all six lengths irrespective of the regular Roll triplet bank.
  document.createElement=id=>{
@@ -156,6 +180,31 @@ ctx.fetch=async(url,opts={})=>{
  await choose(picker[2].children[5],3,'DRUM_ROLL_1');
  assert.equal(pads[10],'VOCAL_ROLL_1/32');
  assert.equal(run("padDark('ROLL_1/4T')"),'cpNoRoll');
+ // Performance pads are independent, including their right-hand assignments.
+ assert(el('buildCurveRow').hidden&&el('buildSpaceRow').hidden&&el('wordPitchRow').hidden&&el('wordDecayRow').hidden&&el('relaySettings').hidden);
+ await choose(pick('cpBuildUp'),3,'AUTO_BUILD_UP_8');
+ assert.deepEqual(lengths(),['4','8','16','32']);
+ assert(!el('buildCurveRow').hidden&&!el('buildSpaceRow').hidden);
+ await choose(picker[2].children[3],3,'AUTO_BUILD_UP_32');
+ select(11);await choose(pick('cpLastWord'),11,'LAST_WORD_1');
+ assert.deepEqual(lengths(),['1/4','1/2','1','2','3','4']);
+ assert(!el('wordPitchRow').hidden&&!el('wordDecayRow').hidden);
+ await choose(picker[2].children[0],11,'LAST_WORD_1/4');
+ select(15);await choose(pick('cpRelay'),15,'STEM_RELAY_VOCAL');
+ assert.deepEqual(lengths(),['cpVocal','cpDrums','cpBass','cpMelody','cpMashup'].map(k=>run("t('"+k+"')")));
+ assert(!el('relaySettings').hidden);
+ await choose(picker[2].children[4],15,'STEM_RELAY_MASHUP');
+ assert.equal(picker[3].textContent,run("t('cpMashupHint')"));
+ ui.customPadsSplit=false;select(3);
+ assert(!el('buildCurveRow').hidden&&el('wordPitchRow').hidden&&el('relaySettings').hidden);
+ ui.customPadsSplit=true;ui.stemsFx=false;select(3);
+ const assigned=[pads[3],pads[11],pads[15]];
+ for(const id of assigned)assert.equal(run("padDark('"+id+"')"),'cpNoFx',id);
+ ui.stemsFx=true;ui.featuresOff=['dsp-guards'];select(3);
+ for(const id of assigned)assert.equal(run("padDark('"+id+"')"),'cpStemRollDsp',id);
+ assert.equal(el('keyPlayVocalHint').textContent,run("t('cpStemRollDsp')"));
+ assert.equal(pads[10],'VOCAL_ROLL_1/32');
+ pads[3]='DRUM_ROLL_1';
  // Stem rolls need the main output clock. Neither a stock Roll nor Echo does.
  ui.featuresOff=['dsp-guards'];select(3);
  assert.equal(picker[3].textContent,run("t('cpStemRollDsp')"));
@@ -169,6 +218,8 @@ ctx.fetch=async(url,opts={})=>{
  ui.featuresOff=['stems'];select(3);
  assert.equal(picker[3].textContent,run("t('cpStemRollOff')"));
  ui.board='PRIME4';select(3);
+ assert(!pick('cpBuildUp')&&!pick('cpLastWord')&&!pick('cpRelay'));
+ assert(el('performancePanel').hidden&&el('performanceScenes').hidden&&el('keyPlayHoldRow').hidden&&el('streamStemsAutoRow').hidden);
  assert(!pick('cpDrumRoll')&&!pick('cpVocalRoll')&&pick('cpRoll')&&pick('cpFx'));
  assert.equal(picker[3].textContent,run("t('cpStemRollModel')"));
  assert.deepEqual(lengths(),[]);

@@ -14,6 +14,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pack_delta
 import page_history
+import performance_mark
+from performance_guide_slot import performance_guide_slot
 
 
 # Qt 6.7 (5.4.0's Engine) never lets go of a request that came to nothing: QQmlXMLHttpRequest::send() takes a lasting reference to its own
@@ -80,7 +82,7 @@ WAITING = (
 )
 AT_ONCE = ("analyzer/deck-state", "art/gen", "automix/fade", "bluetooth", "boot", "boot/ready", "console-qr", "debug/shadow", "decks/alive", "dvs/status",
            "load-row", "login/qr", "media/prompt/reply", "media/read-only", "mic-fx/tempo", "rekordbox/list", "rekordbox/nav", "remote-load", "shadow/display",
-           "shadow/position-feed", "stem-roll", "stems/requests/result", "trackgain/status", "ui", "ui-busy", "views")
+           "shadow/position-feed", "performance/mix/feed", "performance/radar", "stem-roll", "stems/requests/result", "trackgain/status", "ui", "ui-busy", "views")
 SERVICE = "http://127.0.0.1:8080/v1/enginex/"
 OWN_ADDRESS = {path: f"http://127.0.1.{n}:8080/v1/enginex/" for n, kind in enumerate(WAITING, 1) for path in kind}
 
@@ -1109,6 +1111,9 @@ FX_JOG_TARGET = r'''
 
 HERE = Path(__file__).resolve().parent
 SETTINGS_COPY_MAIN = (HERE / "settings_copy.qml").read_text(encoding="utf-8")
+KEY_PLAY_CONTROL = (HERE / "performance_key_controller.qml").read_text(encoding="utf-8")
+PERFORMANCE_CONTROL = (HERE / "performance_controller.qml").read_text(encoding="utf-8")
+RELAY_CONTROL = (HERE / "performance_relay.qml").read_text(encoding="utf-8")
 AUTO_MIX_MAIN = (HERE / "auto_mix.qml").read_text(encoding="utf-8")  # #578
 # The deck skin of the official 5.4.0 base (main checks the qrc has it).
 ROOT = "Skins/Embedded/"
@@ -4417,6 +4422,12 @@ SERVICES_MAIN = """
 		c.dirty = false
 		c.net = tr ? String(tr.string || "") : ""
 		const uri = root.scTr("/Engine/Deck" + d + "/Track/TrackUri") // a streamed song has no path
+		// Two streamed songs can have the same length and no network path.
+		// Watch the URI itself, once per deck, without polling it on every tick.
+		if (uri && uri !== tr && uri.stateChanged && !c.uriWatched) {
+			c.uriWatched = true
+			uri.stateChanged.connect(function() { if (scDeckClockNetCache[d]) scDeckClockNetCache[d].dirty = true })
+		}
 		c.uri = uri ? String(uri.string || "") : ""
 		return c.net
 	}
@@ -7571,27 +7582,27 @@ SERVICES_MAIN = """
 		function onValueChanged() { root.scReadKeyShiftBanksFromState() }
 	}
 	Connections {
-		target: root.scIsKeyShiftDeck(1) && root.scGetKeyShiftBank(1) === 3 ? root.scTr("/Engine/Deck1/Track/CueAction") : null
+		target: root.scIsKeyShiftDeck(1) && (root.scGetKeyShiftBank(1) === 3 || root.scKeyPlayScale === "major" || root.scKeyPlayScale === "minor") ? root.scTr("/Engine/Deck1/Track/CueAction") : null
 		ignoreUnknownSignals: true
 		function onValueChanged() { root.scKeyShiftNativeCue(1, target) }
 	}
 	Connections {
-		target: root.scIsKeyShiftDeck(2) && root.scGetKeyShiftBank(2) === 3 ? root.scTr("/Engine/Deck2/Track/CueAction") : null
+		target: root.scIsKeyShiftDeck(2) && (root.scGetKeyShiftBank(2) === 3 || root.scKeyPlayScale === "major" || root.scKeyPlayScale === "minor") ? root.scTr("/Engine/Deck2/Track/CueAction") : null
 		ignoreUnknownSignals: true
 		function onValueChanged() { root.scKeyShiftNativeCue(2, target) }
 	}
 	Connections {
-		target: root.scIsKeyShiftDeck(3) && root.scGetKeyShiftBank(3) === 3 ? root.scTr("/Engine/Deck3/Track/CueAction") : null
+		target: root.scIsKeyShiftDeck(3) && (root.scGetKeyShiftBank(3) === 3 || root.scKeyPlayScale === "major" || root.scKeyPlayScale === "minor") ? root.scTr("/Engine/Deck3/Track/CueAction") : null
 		ignoreUnknownSignals: true
 		function onValueChanged() { root.scKeyShiftNativeCue(3, target) }
 	}
 	Connections {
-		target: root.scIsKeyShiftDeck(4) && root.scGetKeyShiftBank(4) === 3 ? root.scTr("/Engine/Deck4/Track/CueAction") : null
+		target: root.scIsKeyShiftDeck(4) && (root.scGetKeyShiftBank(4) === 3 || root.scKeyPlayScale === "major" || root.scKeyPlayScale === "minor") ? root.scTr("/Engine/Deck4/Track/CueAction") : null
 		ignoreUnknownSignals: true
 		function onValueChanged() { root.scKeyShiftNativeCue(4, target) }
 	}
 	Timer {
-		interval: 250; running: root.scUiLoaded && (!root.scKeyShiftPadsSynced || !root.scKeyShiftCueSynced); repeat: true; triggeredOnStart: true
+		interval: 250; running: root.scUiLoaded && (!root.scKeyShiftPadsSynced || !root.scKeyShiftCueSynced || (root.scBoard === "JC11S" && !root.scPerformanceSynced)); repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncKeyShiftSettings()
 	}
 	property bool scRestoreBpmOnUnsync: false
@@ -7723,7 +7734,7 @@ SERVICES_MAIN = """
 	readonly property var scPadModeSlotAll: ["Default", "CUES", "LOOPS", "AUTO", "ROLL", "SLICER", "FIXED", "SAMPLER", "STEMS", "BEAT_JUMP", "CUSTOM"]
 	// #573, the pad mode "Custom": one job per pad (PAD_JOBS), 8 for the left deck and 8 for the right one, chosen in the Web Console. Without
 	// scCustomPadsSplit the right deck has the left one's. Four-pad decks have 1-4 and, on their second page, 5-8.
-	readonly property var scPadJobAll: [].concat(["NONE"], [1, 2, 3, 4, 5, 6, 7, 8].map(n => "CUE" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "LOOP_" + n), ["1/32", "1/16", "1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2", "4"].map(n => "ROLL_" + n), ["JUMP_BACK", "JUMP_FWD"], ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_BACK_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_FWD_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS", "ACAPELLA", "INSTRUMENTAL"].map(n => "STEM_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS"].map(n => "STEMFX_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1"].map(n => "VOCAL_ROLL_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1"].map(n => "DRUM_ROLL_" + n))
+	readonly property var scPadJobAll: [].concat(["NONE"], [1, 2, 3, 4, 5, 6, 7, 8].map(n => "CUE" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "LOOP_" + n), ["1/32", "1/16", "1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2", "4"].map(n => "ROLL_" + n), ["JUMP_BACK", "JUMP_FWD"], ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_BACK_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_FWD_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS", "ACAPELLA", "INSTRUMENTAL"].map(n => "STEM_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS"].map(n => "STEMFX_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1"].map(n => "VOCAL_ROLL_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1"].map(n => "DRUM_ROLL_" + n), ["4", "8", "16", "32"].map(n => "AUTO_BUILD_UP_" + n), ["1/4", "1/2", "1", "2", "3", "4"].map(n => "LAST_WORD_" + n), ["VOCAL", "DRUMS", "BASS", "MELODY", "MASHUP"].map(n => "STEM_RELAY_" + n))
 	readonly property var scCustomPadsDefault: ["CUE1", "LOOP_4", "STEM_DRUMS", "STEM_VOCAL", "CUE2", "ROLL_1/2", "JUMP_BACK", "JUMP_FWD", "CUE1", "LOOP_4", "STEM_DRUMS", "STEM_VOCAL", "CUE2", "ROLL_1/2", "JUMP_BACK", "JUMP_FWD"]
 	property var scCustomPads: scCustomPadsDefault
 	property bool scCustomPadsSplit: false
@@ -9815,6 +9826,11 @@ SERVICES_MAIN = """
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "keyShiftPads") scKeyShiftPads = on
 			else if (key === "keyShiftCue") { const c = val === "off" ? 0 : parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
+			else if (typeof scReadPerformance === "function" && /^(?:keyPlayHold|keyPlayScale|keyPlayGlide|keyPlayVocal|buildCurve|buildSpace|wordPitch|wordDecay|relayLatch|mixMemory|gigMemory|dropGuide|vocalRadar|guideA|guideB|guideCueA|guideCueB|radarBars)$/.test(key)) {
+				const patch = {}
+				patch[key] = val
+				scReadPerformance(patch, false)
+			}
 			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
 			else if (key === "fineTempoMode") scFineTempoMode = on
 			else if (key === "fineTempoRange") { const r = parseInt(val); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) scFineTempoRange = r }
@@ -10530,6 +10546,7 @@ SERVICES_MAIN = """
 			else if (v.key_shift_pads !== undefined) scKeyShiftPads = v.key_shift_pads !== "0" && v.key_shift_pads !== 0 && v.key_shift_pads !== false
 			if (v.keyShiftCue !== undefined) { const c = parseInt(v.keyShiftCue); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
 			else if (v.key_shift_cue !== undefined) { const c = parseInt(v.key_shift_cue); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
+			if (typeof scReadPerformance === "function") scReadPerformance(v, false)
 			if (v.pitchBendBeatJump !== undefined) scPitchBendBeatJump = !!v.pitchBendBeatJump
 			else if (v.pitch_bend_beat_jump !== undefined) scPitchBendBeatJump = v.pitch_bend_beat_jump === "1" || v.pitch_bend_beat_jump === 1 || v.pitch_bend_beat_jump === true
 			if (v.fineTempoMode !== undefined) scFineTempoMode = !!v.fineTempoMode
@@ -10721,6 +10738,7 @@ SERVICES_MAIN = """
 		return n <= 4294967295 ? Math.max(10, Math.min(4000, n)) : 500
 	}
 	function scParseSettingsConf(text) {
+		const performanceFields = {}
 		let fxMode = "beats", fxMs = 500
 		let legacyCfx = null
 		root.scColorFxSlot = "all"
@@ -10846,6 +10864,7 @@ SERVICES_MAIN = """
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "key_shift_pads") root.scKeyShiftPads = val !== "0" && val !== "false"
 			else if (key === "key_shift_cue") { const c = parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) root.scKeyShiftCue = c }
+			else if (/^(?:key_play_hold|key_play_scale|key_play_glide|key_play_vocal|build_curve|build_space|word_pitch|word_decay|relay_latch|mix_memory|gig_memory|drop_guide|vocal_radar|guide_a|guide_b|guide_cue_a|guide_cue_b|radar_bars)$/.test(key)) performanceFields[key] = val
 			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
 			else if (key === "fine_tempo_mode") root.scFineTempoMode = val === "1" || val === "true"
 			else if (key === "fine_tempo_range") { const r = parseInt(val); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) root.scFineTempoRange = r }
@@ -10902,6 +10921,7 @@ SERVICES_MAIN = """
 				if (sf.length > 0) searchFields = sf
 			}
 		}
+		if (typeof scReadPerformance === "function") scReadPerformance(performanceFields, true)
 		if (legacyCfx && root.scColorFxSlot !== "per_sweep" && legacyCfx.some(s => s !== "stock")) root.scImportColorFxSlots(legacyCfx)
 		root.scRestoreBpmOnUnsync = restoreBpm
 		root.scGlideToOriginal = glide
@@ -14257,6 +14277,7 @@ SERVICES_MAIN = """
 		}
 		pp.translator.value = scKeyShiftPads ? 1.0 : 0.5
 		pc.translator.value = (Math.max(0, Math.min(8, scKeyShiftCue)) + 1) / 16.0
+		if (typeof scPublishPerformance === "function") scPublishPerformance()
 		if (!scKeyShiftPads) scSetKeyShiftDeckMask(0)
 		scKeyShiftPadsSynced = true
 		scKeyShiftCueSynced = true
@@ -14311,6 +14332,7 @@ SERVICES_MAIN = """
 	}
 
 	function scStepKeyShiftBank(d, dir) {
+		if (typeof scKeyPlayScale !== "undefined" && (scKeyPlayScale === "major" || scKeyPlayScale === "minor")) return
 		if (d < 1 || d > 4) return
 		const order = [1, 0, 2, 3]
 		const cur = scGetKeyShiftBank(d)
@@ -14326,11 +14348,17 @@ SERVICES_MAIN = """
 	}
 
 	function scKeyShiftSemitones(bank) {
+		if (typeof scKeyPlayScale !== "undefined" && scKeyPlayScale === "major") return [0, 2, 4, 5, 7, 9, 11, 12]
+		if (typeof scKeyPlayScale !== "undefined" && scKeyPlayScale === "minor") return [0, 2, 3, 5, 7, 8, 10, 12]
 		return bank === 3 ? [1, 2, 3, 4, 5, 6, 7, 8] : bank === 1 ? [-7, -6, -5, -4, -3, -2, -1, 0] : (bank === 2 ? [0, 1, 2, 3, 4, 5, 6, 7] : [-3, -2, -1, 0, 1, 2, 3, 4])
 	}
 
 	function scApplyDeckKeySemitone(d, target) {
 		if (d < 1 || d > 4) return
+		if (typeof scKeyPlayActive !== "undefined" && scKeyPlayActive) {
+			if (target === 0) scKeyPlayTouchReset(d)
+			return
+		}
 		const pKl = Planck.getProperty("/Engine/Deck%1/Track/KeyLock".arg(d))
 		if (pKl && pKl.translator && pKl.translator.editable !== false && !pKl.translator.state) pKl.translator.state = true
 		const pOff = Planck.getProperty("/Engine/Deck%1/Track/KeyOffset".arg(d))
@@ -14354,9 +14382,10 @@ SERVICES_MAIN = """
 		}
 	}
 
-	// Bank 3 delegates the ninth pitch (0) to native CUE. Do not interfere with its transport or touch a Hot Cue.
+	// Native CUE resets Bank 3 and Scale mode to the root. Do not interfere with its transport or touch a Hot Cue.
 	function scKeyShiftNativeCue(d, action) {
-		if (action && action.value > 0 && scIsKeyShiftDeck(d) && scGetKeyShiftBank(d) === 3)
+		if (action && action.value > 0 && scIsKeyShiftDeck(d) && (scGetKeyShiftBank(d) === 3 ||
+		    (typeof scKeyPlayScale !== "undefined" && (scKeyPlayScale === "major" || scKeyPlayScale === "minor"))))
 			scApplyDeckKeySemitone(d, 0)
 	}
 
@@ -14372,6 +14401,10 @@ SERVICES_MAIN = """
 	}
 
 """
+SERVICES_MAIN += (HERE / "performance_key_screen.qml").read_text(encoding="utf-8")
+SERVICES_MAIN += (HERE / "performance_settings.qml").read_text(encoding="utf-8")
+PRIME_PERFORMANCE = "".join((HERE / f"performance_{part}.qml").read_text(encoding="utf-8") + "\n"
+                            for part in ("mix", "guide", "relay_main"))
 # Perf wave 2: the deck-side default of the Web Console switch "Rest hidden waveforms"; keep equal to
 # uiPauseHiddenWaveformsDefault in pkg/webui/ui_settings.go (PauseHiddenWaveformsDefaultTest checks it).
 PAUSE_HIDDEN_WAVEFORMS_DEFAULT = True
@@ -17027,7 +17060,10 @@ PAD_STEM_ROLLS = ("1/32", "1/16", "1/8", "1/4", "1/2", "1")
 PAD_JOBS = (("NONE",) + tuple(f"CUE{n}" for n in range(1, 9)) + tuple("LOOP_" + n for n in PAD_LENGTHS) + tuple("ROLL_" + n for n in PAD_ROLLS)
             + ("JUMP_BACK", "JUMP_FWD") + tuple("JUMP_BACK_" + n for n in PAD_LENGTHS) + tuple("JUMP_FWD_" + n for n in PAD_LENGTHS)
             + tuple("STEM_" + n for n in PAD_PARTS + ("ACAPELLA", "INSTRUMENTAL")) + tuple("STEMFX_" + n for n in PAD_PARTS)
-            + tuple(part + "_ROLL_" + n for part in ("VOCAL", "DRUM") for n in PAD_STEM_ROLLS))
+            + tuple(part + "_ROLL_" + n for part in ("VOCAL", "DRUM") for n in PAD_STEM_ROLLS)
+            + tuple("AUTO_BUILD_UP_" + n for n in ("4", "8", "16", "32"))
+            + tuple("LAST_WORD_" + n for n in ("1/4", "1/2", "1", "2", "3", "4"))
+            + tuple("STEM_RELAY_" + n for n in ("VOCAL", "DRUMS", "BASS", "MELODY", "MASHUP")))
 
 
 STEM_ROLL_CONTROL = r'''
@@ -17097,10 +17133,11 @@ STEM_ROLL_CONTROL = r'''
         // One word per deck: the two active pad lengths, for the on-screen tiles.
         const d = slot >> 1, p = scPadTranslator("/GUI/Scripted/EngineXStemRollHeld" + (d + 1))
         const v = holds[2 * d], r = holds[2 * d + 1]
-        if (p) p.value = ((v ? v.div : 0) + 64 * (r ? r.div : 0)) / 4096
+        if (p) p.value = ((v ? v.lamp : 0) + 64 * (r ? r.lamp : 0)) / 4096
     }
     function scStemRollDown(job, path, out) {
         if (!scStemsFx || scGlobalConfig.shift || scGlobalConfig.leftParameter || out.scRoll) return false
+        if (typeof scRelayBusy === "function" && scRelayBusy(path, job.part)) return false
         const d = scDeckSlotFromPath(path), part = scPadTranslator(job.state), playing = scPadTranslator(path + "PlayState")
         const active = scPadTranslator(path + "Stems/" + (job.part === 0 ? "Vocal" : "Drums") + "BackgroundActive")
         const gate = scPadTranslator("/GUI/Scripted/EngineXStemRollEnabled")
@@ -17108,7 +17145,8 @@ STEM_ROLL_CONTROL = r'''
         const slot = 2 * d + job.part / 2
         scStemRollSerial = Math.max(scStemRollSerial + 1, Date.now())
         const h = {id: scStemRollSerial, slot: slot, path: path, deck: d + 1, part: job.part, div: job.div,
-                   playing: playing, ready: part, active: active, gate: gate, start: scStemRollStart(path)}
+                   playing: playing, ready: part, active: active, gate: gate, keyPlay: !!job.keyPlay,
+                   lamp: job.keyPlay ? 0 : (job.lamp || job.div), start: job.keyPlay ? -1 : scStemRollStart(path)}
         if (!scStemRollSend(h, "down")) return false
         out.scRoll = h
         scStemRollSet(slot, h) // same deck and same part: last pad wins
@@ -17125,7 +17163,7 @@ STEM_ROLL_CONTROL = r'''
         for (let i = 0; i < held.length; ++i) {
             const h = held[i]
             if (!h) continue
-            if (cancel || !scStemsFx || !scIsCustomPads(h.path) || !h.playing.state || !h.ready.state || !h.active.state || !h.gate.state) scStemRollUp(h)
+            if (cancel || !scStemsFx || !(h.keyPlay ? scIsKeyShift(h.path) : scIsCustomPads(h.path)) || !h.playing.state || !h.ready.state || !h.active.state || !h.gate.state) scStemRollUp(h)
             else if (renew) scStemRollSend(h, "keep")
         }
     }
@@ -17133,8 +17171,8 @@ STEM_ROLL_CONTROL = r'''
         interval: 200; repeat: true; running: scGlobalConfig.scStemRollCount > 0
         onTriggered: scGlobalConfig.scStemRollTick(false, true)
     }
-    onScStemsFxChanged: if (!scStemsFx && scStemRollCount) scStemRollTick(true, false)
-    onScCustomPadsChanged: if (scStemRollCount) scStemRollTick(true, false)
+    onScStemsFxChanged: if (!scStemsFx) { if (scStemRollCount) scStemRollTick(true, false); if (typeof scRelayCancel === "function") scRelayCancel() }
+    onScCustomPadsChanged: { if (scStemRollCount) scStemRollTick(true, false); if (typeof scRelayCancel === "function") scRelayCancel() }
 '''
 
 
@@ -21450,6 +21488,7 @@ def cue_capsule(ind: str, deck_expr: str, h: int, px: int, compact: bool = False
     }}
 {badge_item if badge else ''}}}
 """
+    q = performance_guide_slot(q, deck_expr)
     return "".join(ind + l + "\n" if l else "\n" for l in q.splitlines())
 
 
@@ -24882,6 +24921,8 @@ def edits(dev: bool, *, board: str = "JC11S"):
                      .replace("@TIDAL_PAIRING@", TIDAL_PAIRING_530)
                      .replace("@TIDAL_LOGIN_PENDING@", "\tproperty bool scTidalLoginPending: false")
                      .replace("@SERVER_INPUT@", SERVER_INPUT))
+    if board == "JC11S":
+        services_main += PRIME_PERFORMANCE
     services = (services_main + FX_CONTROLLER + SETTINGS_COPY_MAIN + AUTO_MIX_MAIN).replace("@ICONS@", "Skins/UIKit/Icons") \
         .replace("@ART_PLACEHOLDER@", ART_PLACEHOLDER_53) + SMART_SYNC_MAIN
     out = PatchDict({
@@ -27353,10 +27394,20 @@ def edits(dev: bool, *, board: str = "JC11S"):
             return {text: (vocal ? "VOCAL ROLL " : "DRUM ROLL ") + what, on: deck + "Stems/" + (vocal ? "VocalState" : "DrumsState"),
                     light: vocal ? "#db63f5" : "#20c9c4", fx: true, out: !!root.scStemRollLit && root.scStemRollLit(deckIndex, vocal, div)}
         }
+        if (job.indexOf("AUTO_BUILD_UP_") === 0 || job.indexOf("LAST_WORD_") === 0) {
+            if (!root.scStemsFxOn || root.scStemRollEnabled === false || root.scBoard !== "JC11S") return { text: "" }
+            const vocal = job.indexOf("LAST_WORD_") === 0
+            const k = (vocal ? ["1/4", "1/2", "1", "2", "3", "4"] : ["4", "8", "16", "32"]).indexOf(what)
+            if (k < 0) return { text: "" }
+            return {text: (vocal ? "Last Word " : "AutoBuildUp ") + what, on: deck + "Stems/" + (vocal ? "VocalState" : "DrumsState"),
+                    light: vocal ? "#ef85cb" : "#ff9b42", fx: true,
+                    out: !!root.scStemRollLit && root.scStemRollLit(deckIndex, vocal, (vocal ? 37 : 33) + k)}
+        }
         if (job.indexOf("JUMP_") === 0) {
             const back = job.indexOf("JUMP_BACK") === 0, own = job === "JUMP_BACK" || job === "JUMP_FWD"
             return { text: t(back ? "Jump −" : "Jump +") + (own ? "" : " " + what), light: back ? "#4b88e1" : "#47c957" }
         }
+        if (job.indexOf("STEM_RELAY_") === 0) return root.scRelayTile ? root.scRelayTile(deckIndex, what) : { text: "" }
         if (job === "STEM_ACAPELLA" || job === "STEM_INSTRUMENTAL")
             return { text: t(what === "ACAPELLA" ? "Vocal only" : "No vocal"), on: deck + "Stems/VocalState", active: deck + "Stems/" + (what === "ACAPELLA" ? "Acapella" : "Instrumental") + "State", light: "#1571e2" }
         if (job.indexOf("STEM") === 0) {
@@ -27598,6 +27649,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '    onScKeyShiftDecksSignalChanged: scSyncKeyShiftFromState()\n'
         '    onScKeyShiftBanksSignalChanged: scSyncKeyShiftFromState()\n'
         '    onScKeyShiftDecksChanged: {\n'
+        "        if (scKeyPlayInterval) scKeyPlayTick()\n"
         '        const mask = scKeyShiftDecks\n'
         '        if (!mask) return\n'
         '        if (scBeatJumpDecks & mask) scBeatJumpDecks &= ~mask\n'
@@ -27636,6 +27688,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '        return b\n'
         '    }\n'
         '    function scStepKeyShiftBank(deckPath, dir) {\n'
+        "        if (typeof scKeyPlayScale !== \"undefined\" && (scKeyPlayScale === \"major\" || scKeyPlayScale === \"minor\")) return\n"
         '        const slot = scDeckSlotFromPath(deckPath)\n'
         '        if (slot < 0) return\n'
         '        const order = [1, 0, 2, 3]\n'
@@ -27650,10 +27703,14 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '        if (scGlobalConfig.pKeyShiftBanks && scGlobalConfig.pKeyShiftBanks.translator)\n'
         '            scGlobalConfig.pKeyShiftBanks.translator.value = next / 256.0\n'
         '    }\n'
+        + PERFORMANCE_CONTROL + KEY_PLAY_CONTROL +
         '    function scKeyShiftSemitones(bank) {\n'
+        "        if (typeof scKeyPlayScale !== \"undefined\" && scKeyPlayScale === \"major\") return [0, 2, 4, 5, 7, 9, 11, 12]\n"
+        "        if (typeof scKeyPlayScale !== \"undefined\" && scKeyPlayScale === \"minor\") return [0, 2, 3, 5, 7, 8, 10, 12]\n"
         '        return bank === 3 ? [1, 2, 3, 4, 5, 6, 7, 8] : bank === 1 ? [-7, -6, -5, -4, -3, -2, -1, 0] : (bank === 2 ? [0, 1, 2, 3, 4, 5, 6, 7] : [-3, -2, -1, 0, 1, 2, 3, 4])\n'
         '    }\n'
         '    function scSyncKeyShiftFromState() {\n'
+        "        if (typeof scGlobalConfig.scBindPerformance === \"function\") scGlobalConfig.scBindPerformance()\n"
         '        if (!scGlobalConfig.pKeyShiftPads || !scGlobalConfig.pKeyShiftPads.translator)\n'
         '            scGlobalConfig.pKeyShiftPads = Planck.getProperty("/GUI/Scripted/EngineXKeyShiftPads")\n'
         '        if (!scGlobalConfig.pKeyShiftCue || !scGlobalConfig.pKeyShiftCue.translator)\n'
@@ -27788,13 +27845,13 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '    // #573, the pad mode "Custom". Engine\'s pads are only names for commands of the deck: pad 3 of the Hot Cue mode is Track/QuickCue3, with Shift\n'
         '    // Track/DeleteQuickCue3. A pad of this mode is one for the commands and the lights its job has in the job\'s own mode (scPadJobOf). The deck\n'
         '    // stays in Engine\'s Hot Cue mode meanwhile; on four pads Engine\'s page (Pads/IndexOffset) is the page of pads 1-4 and 5-8.\n'
-        '    readonly property var scPadJobAll: [].concat(["NONE"], [1, 2, 3, 4, 5, 6, 7, 8].map(n => "CUE" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "LOOP_" + n), ["1/32", "1/16", "1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2", "4"].map(n => "ROLL_" + n), ["JUMP_BACK", "JUMP_FWD"], ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_BACK_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_FWD_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS", "ACAPELLA", "INSTRUMENTAL"].map(n => "STEM_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS"].map(n => "STEMFX_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1"].map(n => "VOCAL_ROLL_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1"].map(n => "DRUM_ROLL_" + n))\n'
+        '    readonly property var scPadJobAll: [].concat(["NONE"], [1, 2, 3, 4, 5, 6, 7, 8].map(n => "CUE" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "LOOP_" + n), ["1/32", "1/16", "1/8", "1/4T", "1/4", "1/2T", "1/2", "1T", "1", "2", "4"].map(n => "ROLL_" + n), ["JUMP_BACK", "JUMP_FWD"], ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_BACK_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1", "2", "4", "8", "16", "32", "64"].map(n => "JUMP_FWD_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS", "ACAPELLA", "INSTRUMENTAL"].map(n => "STEM_" + n), ["VOCAL", "MELODY", "BASS", "DRUMS"].map(n => "STEMFX_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1"].map(n => "VOCAL_ROLL_" + n), ["1/32", "1/16", "1/8", "1/4", "1/2", "1"].map(n => "DRUM_ROLL_" + n), ["4", "8", "16", "32"].map(n => "AUTO_BUILD_UP_" + n), ["1/4", "1/2", "1", "2", "3", "4"].map(n => "LAST_WORD_" + n), ["VOCAL", "DRUMS", "BASS", "MELODY", "MASHUP"].map(n => "STEM_RELAY_" + n))\n'
         '    property var scCustomPads: [] // 8 jobs of the left deck and 8 of the right one\n'
         '    property var pCustomPads: []\n'
         '    property int scCustomPadDecks: 0 // bit n: deck n is in the mode\n'
         '    readonly property bool scHasCustomPads: !!scPadModeSlots && scPadModeSlots.indexOf("CUSTOM") >= 0\n'
         '    onScHasCustomPadsChanged: { if (scHasCustomPads) scSyncCustomPadsFromState(); else scCustomPadDecks = 0 }\n'
-        '    onScCustomPadDecksChanged: { scBeatJumpShow(); if (scStemRollCount) scStemRollTick(false, false) }\n'
+        '    onScCustomPadDecksChanged: { scBeatJumpShow(); if (scStemRollCount) scStemRollTick(false, false); if (typeof scRelayModeChanged === "function") scRelayModeChanged() }\n'
         '    function scIsCustomPads(deckPath) { return scCustomPadDecks !== 0 && (scCustomPadDecks & scBeatJumpBit(deckPath)) !== 0 }\n'
         '    function scSetCustomPads(deckPath, on) {\n'
         '        const bit = scBeatJumpBit(deckPath)\n'
@@ -27841,6 +27898,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '    function scPadJobOf(token, deckPath) {\n'
         '        const track = deckPath + "Track/", at = token.lastIndexOf("_"), kind = at < 0 ? token : token.slice(0, at), what = token.slice(at + 1)\n'
         '        const job = { mode: "NONE", slot: 0, action: "", shift: "", state: "", color: "", active: "", label: "", enabled: "", jump: "", length: 0, fx: false, shiftFx: false, part: 0, light: "", text: "" }\n'
+        '        if (kind === "STEM_RELAY") return typeof scRelayJob === "function" ? scRelayJob(job, what, deckPath) : job\n'
         '        if (token.indexOf("CUE") === 0) {\n'
         '            const cue = track + "QuickCue" + token.slice(3)\n'
         '            job.mode = "CUES"\n'
@@ -27876,6 +27934,20 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '            job.state = deckPath + "Stems/" + (vocal ? "VocalState" : "DrumsState")\n'
         '            job.light = vocal ? "#db63f5" : "#20c9c4"\n'
         '            job.text = (vocal ? "VOCAL ROLL " : "DRUM ROLL ") + what\n'
+        '        } else if (kind === "AUTO_BUILD_UP" || kind === "LAST_WORD") {\n'
+        '            if (!scStemsFx || !Config.device || Config.device.name !== "JC11S" || scGlobalConfig.scPerformanceReady === false) return job\n'
+        '            const vocal = kind === "LAST_WORD"\n'
+        '            const k = (vocal ? ["1/4", "1/2", "1", "2", "3", "4"] : ["4", "8", "16", "32"]).indexOf(what)\n'
+        '            if (k < 0) return job\n'
+        '            const option = vocal ? [0, 12, -12, 7, -5].indexOf(scGlobalConfig.scWordPitch) : ["even", "late", "early"].indexOf(scGlobalConfig.scBuildCurve)\n'
+        '            const extra = vocal ? scGlobalConfig.scWordDecay : scGlobalConfig.scBuildSpace\n'
+        '            job.mode = "STEM_ROLL"\n'
+        '            job.part = vocal ? 0 : 2\n'
+        '            job.div = (vocal ? 0x2000 : 0x1000) + (Math.max(0, option) + (extra ? 8 : 0)) * 256 + (vocal ? [1, 2, 4, 8, 12, 16][k] : Number(what))\n'
+        '            job.lamp = (vocal ? 37 : 33) + k\n'
+        '            job.state = deckPath + "Stems/" + (vocal ? "VocalState" : "DrumsState")\n'
+        '            job.light = vocal ? "#ef85cb" : "#ff9b42"\n'
+        '            job.text = (vocal ? "Last Word " : "AutoBuildUp ") + what\n'
         '        } else if (token.indexOf("JUMP_") === 0) {\n'
         '            job.mode = "JUMP"\n'
         '            job.jump = token.indexOf("JUMP_BACK") === 0 ? "JumpBack" : "JumpForward"\n'
@@ -27914,11 +27986,12 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '        const p = path ? Planck.getProperty(path) : null\n'
         '        return p && p.translator ? p.translator : null\n'
         '    }\n'
-        + STEM_ROLL_CONTROL +
+        + STEM_ROLL_CONTROL + RELAY_CONTROL +
         '    // A press on a pad of this mode. `out` is the pad\'s own ActionOutput, which finds what it holds again when the pad comes up, whatever the mode,\n'
         '    // the layer or the song is by then. True: there is something to let go.\n'
         '    function scPadJobPress(job, deckPath, out, channel, value, timestamp) {\n'
         '        if (job.mode === "STEM_ROLL") return scStemRollDown(job, deckPath, out)\n'
+        '        if (job.mode === "STEM_RELAY") return scRelayDown(job, deckPath, out)\n'
         '        const enabled = scPadTranslator(job.enabled)\n'
         '        if (enabled && !enabled.state) return false\n'
         '        let path = scGlobalConfig.shift ? job.shift : job.action, fxPart = 0\n'
@@ -27950,6 +28023,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '        return true\n'
         '    }\n'
         '    function scPadJobRelease(out, channel, assignmentEnabled, timestamp) {\n'
+        '        if (out.scRelay) { scRelayUp(out.scRelay); out.scRelay = null; return }\n'
         '        if (out.scRoll) {\n'
         '            scStemRollUp(out.scRoll)\n'
         '            out.scRoll = null\n'
@@ -28758,7 +28832,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         "    readonly property bool scBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && !!globalConfig.scBeatJumpPads && (globalConfig.scBeatJumpDecks & globalConfig.scBeatJumpBit(deckConfig.activeDeckPath)) !== 0\n"
         "    readonly property bool scKeyShiftOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath)\n"
         "    readonly property var scPKeyOffset: scKeyShiftOn ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"KeyOffset\") : null\n"
-        "    readonly property int scKeyCurOff: scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
+        "    readonly property int scKeyCurOff: scKeyShiftOn && globalConfig.scKeyPlayVocal ? globalConfig.scKeyPlayCurrent(deckConfig.activeDeckPath) : scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
         "    readonly property bool scCustomBeatJumpOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsCustomBeatJump === \"function\" && globalConfig.scIsCustomBeatJump(deckConfig.activeDeckPath)\n"
         "    function scBeatJumpPress(padIndex) {\n"
         "        const action = [\"JumpBack\", \"JumpForward\"][padIndex - 1]\n"
@@ -28772,6 +28846,13 @@ def edits(dev: bool, *, board: str = "JC11S"):
         "        const t = p && p.translator\n"
         "        if (t && t.editable !== false) t.state = true\n"
         "    }\n"
+        "    property string scPreviousKeyDeck: \"\"\n"
+        "    readonly property string scKeyDeck: deckConfig.activeDeckPath || \"\"\n"
+        "    onScKeyShiftOnChanged: if (scKeyShiftOn && !scPreviousKeyDeck) scPreviousKeyDeck = scKeyDeck\n"
+        "    onScKeyDeckChanged: {\n"
+        "        if (scPreviousKeyDeck && typeof globalConfig !== \"undefined\" && globalConfig && globalConfig.scKeyPlayStop) globalConfig.scKeyPlayStop(scPreviousKeyDeck)\n"
+        "        scPreviousKeyDeck = scKeyDeck\n"
+        "    }\n"
         "    function scKeyShiftTargetSemi(padIndex) {\n"
         "        const bank = typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scGetKeyShiftBank === \"function\"\n"
         "            ? globalConfig.scGetKeyShiftBank(deckConfig.activeDeckPath) : 0\n"
@@ -28780,6 +28861,11 @@ def edits(dev: bool, *, board: str = "JC11S"):
         "        return arr[Math.max(0, Math.min(7, padIndex - 1))]\n"
         "    }\n"
         "    function scKeyShiftPadPress(padIndex, shiftHeld) {\n"
+        '        if (globalConfig.scPerformanceRequired && !globalConfig.scPerformanceReady) return false\n'
+        "        if (globalConfig.scKeyPlayActive) {\n"
+        "            const path = deckConfig.activeDeckPath\n"
+        "            return shiftHeld ? globalConfig.scKeyPlayReset(path) : globalConfig.scKeyPlayDown(path, scKeyShiftTargetSemi(padIndex), 0)\n"
+        "        }\n"
         "        const base = deckConfig.activeDeckTrackPath\n"
         "        const pReset = Planck.getProperty(base + \"KeyReset\")\n"
         "        if (shiftHeld) {\n"
@@ -28822,6 +28908,10 @@ def edits(dev: bool, *, board: str = "JC11S"):
         "        return true\n"
         "    }\n"
         "    function scKeyShiftPadRelease(cue) {\n"
+        "        if (cue && cue.scKeyPlay) {\n"
+        "            globalConfig.scKeyPlayUp(cue)\n"
+        "            return\n"
+        "        }\n"
         "        // true: a key-only press (including Shift+Pad), with no cue to release.\n"
         "        if (cue && cue !== true) cue.value = 0.0\n"
         "    }\n"
@@ -28875,6 +28965,11 @@ def edits(dev: bool, *, board: str = "JC11S"):
         "                        property var scRoll: null\n"
         "                        readonly property string scRollDeck: scRoll ? deckConfig.activeDeckPath : \"\"\n"
         "                        onScRollDeckChanged: if (scRoll && scRollDeck !== scRoll.path) globalConfig.scStemRollUp(scRoll)\n"
+        "                        property var scRelay: null\n"
+        "                        property string scRelayPath: \"\"\n"
+        "                        readonly property bool scRelayAway: scRelayPath !== \"\" && scRelayPath !== deckConfig.activeDeckPath\n"
+        "                        onScRelayAwayChanged: if (scRelayAway) globalConfig.scRelayCancel(scJobOutput)\n"
+        "                        Component.onDestruction: if (scRelayPath && globalConfig) globalConfig.scRelayCancel(scJobOutput)\n"
         "                        property QtObject press: ActionOutput { target: PropertyTarget { path: scJobOutput.path } }\n"
         "                    }\n"
         "                    property bool scJobHeld: false\n"
@@ -28989,7 +29084,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
     ), (
         "                    invertDisplay: (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state)\n",
-        "                    invertDisplay: module.scKeyShiftOn ? module.scKeyCurOff === scPitch : !module.scBeatJumpOn && !module.scCustomBeatJumpOn && (scJob && scJob.mode === \"STEM_ROLL\" ? globalConfig.scStemRollHeld(deckConfig.activeDeckPath, scJob) : scFxPart ? globalConfig.scStemsFxIsOut(deckConfig.activeDeckPath, scFxPart) : scJob\n"
+        "                    invertDisplay: module.scKeyShiftOn ? module.scKeyCurOff === scPitch : !module.scBeatJumpOn && !module.scCustomBeatJumpOn && (scJob && scJob.mode === \"STEM_RELAY\" ? globalConfig.scRelayHeld(deckConfig.activeDeckPath, scJob) : scJob && scJob.mode === \"STEM_ROLL\" ? globalConfig.scStemRollHeld(deckConfig.activeDeckPath, scJob) : scFxPart ? globalConfig.scStemsFxIsOut(deckConfig.activeDeckPath, scFxPart) : scJob\n"
         "                        ? !!(pScJobAction && pScJobAction.translator && pScJobAction.translator.state) || !!(pScJobActive && pScJobActive.translator && pScJobActive.translator.state) :\n"
         "                        (pFlash && pFlash.translator && pFlash.translator.state) ||\n"
         "                        (pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state))\n",
@@ -29039,6 +29134,11 @@ def edits(dev: bool, *, board: str = "JC11S"):
         "                property var scRoll: null\n"
         "                readonly property string scRollDeck: scRoll ? deckConfig.activeDeckPath : \"\"\n"
         "                onScRollDeckChanged: if (scRoll && scRollDeck !== scRoll.path) globalConfig.scStemRollUp(scRoll)\n"
+        "                property var scRelay: null\n"
+        "                property string scRelayPath: \"\"\n"
+        "                readonly property bool scRelayAway: scRelayPath !== \"\" && scRelayPath !== deckConfig.activeDeckPath\n"
+        "                onScRelayAwayChanged: if (scRelayAway) globalConfig.scRelayCancel(scJobOutput)\n"
+        "                Component.onDestruction: if (scRelayPath && globalConfig) globalConfig.scRelayCancel(scJobOutput)\n"
         "                property QtObject press: ActionOutput { target: PropertyTarget { path: scJobOutput.path } }\n"
         "            }\n"
         "            property bool scJobHeld: false\n"
@@ -30316,7 +30416,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "    readonly property int padIndex: index + 1\n"
          "    readonly property bool scKeyShiftOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath)\n"
          "    readonly property var scPKeyOffset: scKeyShiftOn ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"KeyOffset\") : null\n"
-         "    readonly property int scKeyCurOff: scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
+         "    readonly property int scKeyCurOff: scKeyShiftOn && globalConfig.scKeyPlayVocal ? globalConfig.scKeyPlayCurrent(deckConfig.activeDeckPath) : scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
          "    readonly property int scKeySemi: scKeyShiftOn ? globalConfig.scKeyShiftSemitones(globalConfig.scGetKeyShiftBank(deckConfig.activeDeckPath))[index] : 0\n"
          "    readonly property color scKeyShiftColor: !deckConfig.padsEnabled ? globalConfig.padDisabledColor\n"
          "        : scKeyCurOff === scKeySemi ? globalConfig.systemWhiteLedColor\n"
@@ -30349,7 +30449,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "    pColor: !scBeatJumpOn && !scKeyShiftOn && !scFxPart && scPadsEnabled && !colorOverride && !deckConfig.padsModeIsSlicer\n"
          "        ? scPadProp(scJob && scJob.color, \"Color\")\n"),
         ("    onColor: {\n        if (deckConfig.padsEnabled) {\n",
-         "    onColor: {\n        if (typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn) {\n            scKeyShiftColor\n        } else if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (scJob && scJob.mode === \"STEM_ROLL\") {\n            !scPadsEnabled ? globalConfig.padDisabledColor : globalConfig.scStemRollHeld(deckConfig.activeDeckPath, scJob) ? scJob.light : Qt.darker(scJob.light, 2.1)\n        } else if (scJob && scJob.light) {\n            pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state ? scJob.light : Qt.darker(scJob.light)\n        } else if (scFxPart && scPadsEnabled) {\n            scFxOut ? globalConfig.scStemsFxColor : Qt.darker(globalConfig.scStemsFxColor, 2.1)\n        } else if (scPadsEnabled) {\n"),
+         "    onColor: {\n        if (typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn) {\n            scKeyShiftColor\n        } else if (scBeatJumpOn) {\n            scBeatJumpColor\n        } else if (scJob && scJob.mode === \"STEM_RELAY\") {\n            !scPadsEnabled ? globalConfig.padDisabledColor : globalConfig.scRelayHeld(deckConfig.activeDeckPath, scJob) ? scJob.light : Qt.darker(scJob.light, 2.1)\n        } else if (scJob && scJob.mode === \"STEM_ROLL\") {\n            !scPadsEnabled ? globalConfig.padDisabledColor : globalConfig.scStemRollHeld(deckConfig.activeDeckPath, scJob) ? scJob.light : Qt.darker(scJob.light, 2.1)\n        } else if (scJob && scJob.light) {\n            pBackgroundActive && pBackgroundActive.translator && pBackgroundActive.translator.state ? scJob.light : Qt.darker(scJob.light)\n        } else if (scFxPart && scPadsEnabled) {\n            scFxOut ? globalConfig.scStemsFxColor : Qt.darker(globalConfig.scStemsFxColor, 2.1)\n        } else if (scPadsEnabled) {\n"),
         ("    offColor: {\n        if (deckConfig.padsEnabled) {\n            deckConfig.padsModeIsAutoLoop\n", "    offColor: {\n        if (scPadsEnabled) {\n            scPadsMode === \"AUTO\"\n"),
         ("                : deckConfig.padsModeIsStems\n", "                : scPadsMode === \"STEMS\"\n"),
         ("        if ((deckConfig.padsModeIsLoop && colorOverride) || (deckConfig.padsModeIsAutoLoop && padState)) {\n"
@@ -30380,7 +30480,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "    readonly property int padIndex: index + 1\n"
          "    readonly property bool scKeyShiftOn: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scIsKeyShift === \"function\" && globalConfig.scIsKeyShift(deckConfig.activeDeckPath)\n"
          "    readonly property var scPKeyOffset: scKeyShiftOn ? Planck.getProperty(deckConfig.activeDeckTrackPath + \"KeyOffset\") : null\n"
-         "    readonly property int scKeyCurOff: scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
+         "    readonly property int scKeyCurOff: scKeyShiftOn && globalConfig.scKeyPlayVocal ? globalConfig.scKeyPlayCurrent(deckConfig.activeDeckPath) : scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
          "    readonly property int scKeySemi: scKeyShiftOn ? globalConfig.scKeyShiftSemitones(globalConfig.scGetKeyShiftBank(deckConfig.activeDeckPath))[index] : 0\n"
          "    readonly property var scJob: typeof globalConfig !== \"undefined\" && !!globalConfig && typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, padIndex) : null\n"
          + stems_fx_state +
@@ -30409,7 +30509,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "        return Math.abs(pQp.translator.value - pLp.translator.value) <= 512\n"
          "    }\n"),
         ("    readonly property int ledValue: {\n        if (deckConfig.padsEnabled) {\n",
-         "    readonly property int ledValue: {\n        if (typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn) {\n            !deckConfig.padsEnabled ? 0 : scKeyCurOff === scKeySemi ? 127 : 1\n        } else if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (scCustomBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 3 ? 127 : 0\n        } else if (scPadsMode === \"STEM_ROLL\") {\n            !scPadsEnabled ? 0 : globalConfig.scStemRollHeld(deckConfig.activeDeckPath, scJob) ? 127 : 1\n        } else if (scPadsMode === \"JUMP\") {\n            scPadsEnabled ? 127 : 0\n        } else if (scPadsEnabled) {\n"),
+         "    readonly property int ledValue: {\n        if (typeof scKeyShiftOn !== \"undefined\" && scKeyShiftOn) {\n            !deckConfig.padsEnabled ? 0 : scKeyCurOff === scKeySemi ? 127 : 1\n        } else if (scBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 1 ? 127 : 0\n        } else if (scCustomBeatJumpOn) {\n            deckConfig.padsEnabled && index <= 3 ? 127 : 0\n        } else if (scPadsMode === \"STEM_RELAY\") {\n            !scPadsEnabled ? 0 : globalConfig.scRelayHeld(deckConfig.activeDeckPath, scJob) ? 127 : 1\n        } else if (scPadsMode === \"STEM_ROLL\") {\n            !scPadsEnabled ? 0 : globalConfig.scStemRollHeld(deckConfig.activeDeckPath, scJob) ? 127 : 1\n        } else if (scPadsMode === \"JUMP\") {\n            scPadsEnabled ? 127 : 0\n        } else if (scPadsEnabled) {\n"),
         ("            switch (deckConfig.padsMode) {\n", "            switch (scPadsMode) {\n"),
         ("                        backgroundActive ? 127 : 1\n", "                        (scFxPart ? scFxOut : backgroundActive) ? 127 : 1\n"),
         ("    readonly property QObjProperty pAction: Planck.getProperty(padPath + \"Action\")\n", "    readonly property QObjProperty pAction: scPadProp(scJob && scJob.action, \"Action\")\n"),
@@ -30878,12 +30978,14 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "    readonly property bool isPadLayoutMirrored: !Config.ui.hasFixedPadLayout && deckIndex % 2 == 1\n"
          "    readonly property bool scKeyShiftOn: typeof root !== \"undefined\" && !!root && typeof root.scIsKeyShiftDeck === \"function\" && root.scIsKeyShiftDeck(pads.deckIndex)\n"
          "    property bool scCuePickerOpen: false\n"
+         "    readonly property string scKeyScale: scKeyShiftOn && root.scKeyPlayScale === \"major\" ? \"Maj\" : scKeyShiftOn && root.scKeyPlayScale === \"minor\" ? \"Min\" : \"\"\n"
+         "    readonly property bool scVocalKey: scKeyShiftOn && !!root.scKeyPlayVocal\n"
          "    readonly property int scKeyShiftBank: typeof root !== \"undefined\" && !!root && typeof root.scGetKeyShiftBank === \"function\" ? root.scGetKeyShiftBank(pads.deckIndex) : 0\n"
          "    readonly property var scKeyShiftSemis: typeof root !== \"undefined\" && !!root && typeof root.scKeyShiftSemitones === \"function\" ? root.scKeyShiftSemitones(scKeyShiftBank) : [-3, -2, -1, 0, 1, 2, 3, 4]\n"
          "    readonly property var scPKeyOffset: pads.deckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + pads.deckIndex + \"/Track/KeyOffset\") : null\n"
-         "    readonly property int scKeyOffsetVal: scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
+         "    readonly property int scKeyOffsetVal: scVocalKey ? root.scKeyPlayCurrent(pads.deckIndex) : scPKeyOffset && scPKeyOffset.translator ? Math.round(scPKeyOffset.translator.unnormalized) : 0\n"
          "    readonly property var scPCurrentKey: pads.deckIndex > 0 ? Planck.getProperty(\"/Engine/Deck\" + pads.deckIndex + \"/Track/CurrentKey\") : null\n"
-         "    readonly property string scCurrentKeyStr: scPCurrentKey && scPCurrentKey.translator ? String(scPCurrentKey.translator.string || \"\") : \"\"\n"
+         "    readonly property string scCurrentKeyStr: !scVocalKey && scPCurrentKey && scPCurrentKey.translator ? String(scPCurrentKey.translator.string || \"\") : \"\"\n"
          "    onVisibleChanged: if (!visible && padViewDeckModeSelect && padViewDeckModeSelect.visible) padViewDeckModeSelect.hide()\n"
          "    Connections {\n"
          "        target: pads.padViewDeckModeSelect\n"
@@ -30916,7 +31018,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "                Text {\n"
          "                    id: scKeyShiftHeaderText\n"
          "                    objectName: \"EngineX_KeyShiftHeader_\" + pads.deckIndex\n"
-         "                    text: (typeof root !== \"undefined\" && root && root.scT ? root.scT(\"Key Shift\") : \"Key Shift\") + \" · \" + (pads.scKeyOffsetVal > 0 ? (\"+\" + pads.scKeyOffsetVal) : String(pads.scKeyOffsetVal)) + (pads.scCurrentKeyStr ? (\" (\" + pads.scCurrentKeyStr + \")\") : \"\")\n"
+         "                    text: (pads.scVocalKey ? \"Vocal\" : typeof root !== \"undefined\" && root && root.scT ? root.scT(\"Key Shift\") : \"Key Shift\") + \" · \" + (pads.scKeyOffsetVal > 0 ? (\"+\" + pads.scKeyOffsetVal) : String(pads.scKeyOffsetVal)) + (pads.scCurrentKeyStr ? (\" (\" + pads.scCurrentKeyStr + \")\") : \"\")\n"
          "                    color: Style.active01Color\n"
          "                    font.pixelSize: 13\n"
          "                    font.bold: true\n"
@@ -30947,6 +31049,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "                    }\n"
          "                }\n"
          "                Rectangle {\n"
+         "                    visible: !pads.scKeyScale\n"
          "                    implicitWidth: 22\n"
          "                    implicitHeight: 22\n"
          "                    radius: 4\n"
@@ -30955,12 +31058,13 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "                    MouseArea { anchors.fill: parent; onClicked: if (typeof root !== \"undefined\" && root) root.scStepKeyShiftBank(pads.deckIndex, -1) }\n"
          "                }\n"
          "                Text {\n"
-         "                    text: pads.scKeyShiftBank === 3 ? \"0..+8\" : pads.scKeyShiftBank === 1 ? \"-7..0\" : (pads.scKeyShiftBank === 2 ? \"0..+7\" : \"-3..+4\")\n"
+         "                    text: pads.scKeyScale ? pads.scKeyScale : pads.scKeyShiftBank === 3 ? \"0..+8\" : pads.scKeyShiftBank === 1 ? \"-7..0\" : (pads.scKeyShiftBank === 2 ? \"0..+7\" : \"-3..+4\")\n"
          "                    color: Style.font01Color\n"
          "                    font.pixelSize: 11\n"
          "                    font.bold: true\n"
          "                }\n"
          "                Rectangle {\n"
+         "                    visible: !pads.scKeyScale\n"
          "                    implicitWidth: 22\n"
          "                    implicitHeight: 22\n"
          "                    radius: 4\n"
@@ -30977,7 +31081,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "                    Text {\n"
          "                        id: scKeyResetTxt\n"
          "                        anchors.centerIn: parent\n"
-         "                        text: pads.scKeyShiftBank === 3 ? \"CUE 0\" : typeof root !== \"undefined\" && root && root.scT ? root.scT(\"Key 0\") : \"Key 0\"\n"
+         "                        text: pads.scKeyScale || pads.scKeyShiftBank === 3 ? \"CUE 0\" : typeof root !== \"undefined\" && root && root.scT ? root.scT(\"Key 0\") : \"Key 0\"\n"
          "                        color: Style.font02Color\n"
          "                        font.pixelSize: 11\n"
          "                        font.bold: true\n"
@@ -31036,13 +31140,23 @@ def edits(dev: bool, *, board: str = "JC11S"):
          "                            id: scPadMa\n"
          "                            anchors.fill: parent\n"
          "                            property var scHeldCue: null\n"
+         "                            property var scHeldTouch: null\n"
+         "                            readonly property int scTouchDeck: pads.deckIndex\n"
+         "                            onScTouchDeckChanged: if (scHeldTouch && scHeldTouch.deck !== scTouchDeck) scReleaseCue()\n"
+         "                            onVisibleChanged: if (!visible && scHeldTouch) scReleaseCue()\n"
          "                            function scReleaseCue() {\n"
+         "                                if (scHeldTouch && typeof root !== \"undefined\" && root) root.scKeyPlayTouchUp(scHeldTouch)\n"
+         "                                scHeldTouch = null\n"
          "                                if (scHeldCue) scHeldCue.value = 0\n"
          "                                scHeldCue = null\n"
          "                            }\n"
          "                            Component.onDestruction: scReleaseCue()\n"
          "                            onPressed: {\n"
          "                                if (typeof root !== \"undefined\" && root) {\n"
+         "                                    if (root.scKeyPlayActive) {\n"
+         "                                        scHeldTouch = root.scKeyPlayTouchDown(pads.deckIndex, parent.index, parent.semi)\n"
+         "                                        return\n"
+         "                                    }\n"
          "                                    root.scApplyDeckKeySemitone(pads.deckIndex, parent.semi)\n"
          "                                    scHeldCue = root.scTriggerKeyShiftCue(pads.deckIndex)\n"
          "                                }\n"
@@ -32967,6 +33081,8 @@ def edits(dev: bool, *, board: str = "JC11S"):
     ]
     out[v + "DriveSelect/EjectDialog.qml"] = list(EJECT_DIALOG)
     out[ROOT + "Items/MessageBoxes/Utility/RecordingQuitHandler.qml"] = list(RECORDING_QUIT_HANDLER)
+    if board == "JC11S":
+        performance_mark.apply(out)
     return out
 
 

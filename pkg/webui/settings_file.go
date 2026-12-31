@@ -49,6 +49,48 @@ func settingsFileLines(b []byte) string {
 	return strings.Join(out, "\n") + "\n"
 }
 
+// Settings.conf normally omits defaults. In a portable backup write all
+// performance preferences explicitly, so that an older backup without them
+// can leave this unit's current choices alone. Never accept a deck pair in
+// two steps: a single import may swap A and B.
+func settingsFileWithPerformance(b []byte, model string, v uiSettings, importing bool) (string, error) {
+	prefs := v.performanceSettings()
+	byDisk := make(map[string]performanceSetting, len(prefs))
+	for _, p := range prefs {
+		byDisk[p.disk] = p
+	}
+	var out strings.Builder
+	seen := make(map[string]bool)
+	for line := range strings.SplitSeq(settingsFileLines(b), "\n") {
+		key, raw, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		if p, performance := byDisk[key]; performance {
+			if importing && model == "PRIME4PLUS" && copyPerformanceKey(p.name) {
+				if seen[key] || !p.assign(raw) {
+					return "", fmt.Errorf("invalid setting: %s", p.name)
+				}
+				seen[key] = true
+			}
+			continue
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	if model == "PRIME4PLUS" {
+		if v.GuideA == v.GuideB {
+			return "", errors.New("invalid performance deck pair")
+		}
+		for _, p := range prefs {
+			if copyPerformanceKey(p.name) {
+				out.WriteString(p.disk + "=" + p.value() + "\n")
+			}
+		}
+	}
+	return out.String(), nil
+}
+
 // settingsFileNow is the unit as it is. uiMu is not held.
 func (s *Server) settingsFileNow() settingsFile {
 	f, _ := s.settingsFileNowResult()
@@ -56,14 +98,23 @@ func (s *Server) settingsFileNow() settingsFile {
 }
 
 func (s *Server) settingsFileNowResult() (settingsFile, error) {
+	board := s.modelPrefix()
+	var current uiSettings
 	s.uiMu.Lock()
 	b, _, err := readSettingsSource(s.uiDir())
+	if err == nil && board == "PRIME4PLUS" {
+		current = s.loadUI()
+	}
 	s.uiMu.Unlock()
 	if err != nil {
 		return settingsFile{}, err
 	}
+	lines, err := settingsFileWithPerformance(b, board, current, false)
+	if err != nil {
+		return settingsFile{}, err
+	}
 	return settingsFile{EngineX: settingsFileKind, Version: 1, Saved: time.Now().UTC().Format(time.RFC3339), Release: s.installedRelease(),
-		Model: s.modelPrefix(), Settings: settingsFileLines(b), Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}, nil
+		Model: board, Settings: lines, Views: s.exportCopyViews(), Midi: s.exportCopyMidi()}, nil
 }
 
 // settingsFromLines reads the lines as the unit reads its own settings file at every start: what it does not know, or a value that is
@@ -96,7 +147,11 @@ func (s *Server) planSettingsFileLocked(f settingsFile) (settingsPlan, error) {
 		return p, errors.New("this is not a file with EngineX settings")
 	}
 	now := s.loadUI()
-	theirs, err := settingsFromLines(settingsFileLines([]byte(f.Settings)))
+	lines, err := settingsFileWithPerformance([]byte(f.Settings), f.Model, now, true)
+	if err != nil {
+		return p, err
+	}
+	theirs, err := settingsFromLines(lines)
 	if err != nil {
 		return p, err
 	}
@@ -153,8 +208,10 @@ func (s *Server) loadSettingsFile(f settingsFile, undo bool) (settingsPlan, erro
 	if err == nil && !undo {
 		err = s.writeCopyJSON(settingsFileUndo, before)
 	}
+	wroteUI := false
 	if err == nil {
 		err = s.saveUI(p.next)
+		wroteUI = err == nil
 	}
 	if err == nil && len(p.extras.views) > 0 {
 		var views []byte
@@ -163,6 +220,10 @@ func (s *Server) loadSettingsFile(f settingsFile, undo bool) (settingsPlan, erro
 		}
 	}
 	s.uiMu.Unlock()
+	// A view or MIDI error does not undo a settings write.
+	if wroteUI {
+		s.syncStreamStemsAuto()
+	}
 	if err == nil {
 		err = s.applyCopyMidi(p.extras.midi)
 	}

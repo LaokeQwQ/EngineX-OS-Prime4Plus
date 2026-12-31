@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 )
 
 var copyUIBools = []string{
@@ -64,9 +65,22 @@ var copyUINumbers = map[string]func(float64) bool{
 	"fineTempoRange": func(n float64) bool { return n == float64(int(n)) && slices.Contains(uiFineTempoRanges, int(n)) },
 }
 
+// PRIME 4+ preferences shared by settings copies and settings.conf backups.
+// Only the Mix/Gig switches belong here, never the local performance journal.
+func copyPerformanceKey(key string) bool {
+	switch key {
+	case "keyPlayHold", "keyPlayScale", "keyPlayGlide", "keyPlayVocal",
+		"buildCurve", "buildSpace", "wordPitch", "wordDecay", "relayLatch",
+		"streamStemsAuto", "mixMemory", "gigMemory", "dropGuide", "vocalRadar",
+		"guideA", "guideB", "guideCueA", "guideCueB", "radarBars":
+		return true
+	}
+	return false
+}
+
 func copyUIAllowed(key string) bool {
 	_, list := copyUILists[key]
-	return slices.Contains(copyUIBools, key) || copyUIEnums[key] != nil || copyUINumbers[key] != nil || list
+	return copyPerformanceKey(key) || slices.Contains(copyUIBools, key) || copyUIEnums[key] != nil || copyUINumbers[key] != nil || list
 }
 
 func copyUIExport(v uiSettings) map[string]json.RawMessage {
@@ -87,6 +101,13 @@ func copyUIExport(v uiSettings) map[string]json.RawMessage {
 	for key := range copyUIEnums {
 		if string(all[key]) == `""` {
 			delete(all, key)
+		}
+	}
+	// An uninitialized snapshot can lack a scale or a valid deck number.
+	// Omit those values instead of breaking an otherwise usable old copy.
+	for _, p := range v.performanceSettings() {
+		if !p.assign(p.value()) {
+			delete(all, p.name)
 		}
 	}
 	if string(all["fineTempoRange"]) == "0" {
@@ -182,7 +203,7 @@ func copyUIPrime4PlusOnly(key string) bool {
 	case "fanMode", "perfProfile", "autoGc", "autoSched", "githubMirror", "keyShiftPads", "keyShiftCue", "colorFxSlots":
 		return true
 	}
-	return false
+	return copyPerformanceKey(key)
 }
 
 func copyUISupported(key, board string) bool {
@@ -242,12 +263,23 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	var merged map[string]json.RawMessage
 	_ = json.Unmarshal(b, &merged)
 	var skipped []string
+	// A typed scratch field rejects strings for numbers and numbers for
+	// booleans. assign also enforces the deck's enums and discrete ranges.
+	var checked uiSettings
+	performance := checked.performanceSettings()
 	for key, raw := range values {
 		if !copyUIAllowed(key) {
 			return current, nil, fmt.Errorf("setting is not transferable: %s", key)
 		}
 		valid := false
-		if slices.Contains(copyUIBools, key) {
+		if copyPerformanceKey(key) {
+			for _, p := range performance {
+				if p.name == key {
+					valid = strings.TrimSpace(string(raw)) != "null" && json.Unmarshal(raw, p.field) == nil && p.assign(p.value())
+					break
+				}
+			}
+		} else if slices.Contains(copyUIBools, key) {
 			var v any
 			if json.Unmarshal(raw, &v) == nil {
 				_, valid = v.(bool)
@@ -319,6 +351,12 @@ func copyUIMerge(current uiSettings, values map[string]json.RawMessage, board st
 	}
 	result.PairedView = false
 	if board == "PRIME4PLUS" {
+		// Either side can be copied alone, or both sides swapped in one import.
+		// Validate the final pair, not an intermediate map iteration.
+		if (values["guideA"] != nil || values["guideB"] != nil) &&
+			(result.GuideA == result.GuideB || result.GuideA < 1 || result.GuideA > 4 || result.GuideB < 1 || result.GuideB > 4) {
+			return current, nil, errors.New("invalid performance deck pair")
+		}
 		// Only a per-sweep choice in this copy outranks an old four-button matrix;
 		// the destination might already have per-sweep selected.
 		explicitSweep := values["colorFxSlot"] != nil && result.ColorFxSlot == "per_sweep"

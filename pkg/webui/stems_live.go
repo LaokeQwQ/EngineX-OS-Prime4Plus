@@ -86,6 +86,7 @@ type LiveStemsController struct {
 	appliedValid   bool
 	active         [4]string // request spelling: optional witness against a stale event
 	pending        [4]*liveStemsPending
+	automatic      [4]*liveFeedOwner // unique per telemetry load; nil for manual loads
 }
 
 type liveStemsPending struct{ cancel context.CancelFunc }
@@ -210,6 +211,7 @@ func (c *LiveStemsController) renderer() LiveStemsRenderer {
 }
 
 func (c *LiveStemsController) unload(deck int) {
+	c.automatic[deck-1] = nil
 	if p := c.pending[deck-1]; p != nil {
 		p.cancel()
 		c.pending[deck-1] = nil
@@ -222,6 +224,7 @@ func (c *LiveStemsController) unload(deck int) {
 
 func (c *LiveStemsController) clear() {
 	c.clearEpoch.Add(1)
+	c.automatic = [4]*liveFeedOwner{}
 	for idx, path := range c.active {
 		if path != "" || c.pending[idx] != nil {
 			c.unload(idx + 1)
@@ -269,6 +272,7 @@ func (c *LiveStemsController) syncRenderer(s LiveStemsRenderer) bool {
 				c.pending[i] = nil
 			}
 			c.active[i] = ""
+			c.automatic[i] = nil
 		}
 		c.activeFlag.Store(false)
 		return false
@@ -519,6 +523,10 @@ func (c *LiveStemsController) replyEventResult(w http.ResponseWriter, err error)
 // external-compute-only and path-resolution gates. Passing TotalFrames=0 and
 // SampleRate=0 lets OpenSliceReader establish authoritative track geometry.
 func (c *LiveStemsController) FeedLoad(ctx context.Context, deck int, rawPath string, frame int64) error {
+	return c.feedLoad(ctx, deck, rawPath, frame, nil)
+}
+
+func (c *LiveStemsController) feedLoad(ctx context.Context, deck int, rawPath string, frame int64, auto *liveFeedOwner) error {
 	if deck < 1 || deck > 4 {
 		return errors.New("invalid live deck")
 	}
@@ -540,7 +548,18 @@ func (c *LiveStemsController) FeedLoad(ctx context.Context, deck int, rawPath st
 		c.mu.Unlock()
 		return errors.New("instant_stems_disabled")
 	}
+	// A manual load can claim the deck after telemetry queues a local
+	// or streamed file. Never replace that pending or active user load.
+	if auto != nil && (auto.epoch != c.ClearEpoch() || c.pending[idx] != nil || c.active[idx] != "" ||
+		auto.claimed && c.automatic[idx] != auto) {
+		c.mu.Unlock()
+		return context.Canceled
+	}
 	c.unload(deck)
+	c.automatic[idx] = auto
+	if auto != nil {
+		auto.claimed = true
+	}
 	if c.opts.ResolveTrack == nil || path == "" {
 		c.mu.Unlock()
 		return errors.New("invalid_track")

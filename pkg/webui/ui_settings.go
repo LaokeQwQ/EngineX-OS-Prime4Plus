@@ -551,6 +551,9 @@ func customPadJobs() []string {
 	// The two stem rolls have fixed lengths, independent of the deck's Roll page.
 	with("VOCAL_ROLL_", uiPadStemRolls)
 	with("DRUM_ROLL_", uiPadStemRolls)
+	with("AUTO_BUILD_UP_", []string{"4", "8", "16", "32"})
+	with("LAST_WORD_", []string{"1/4", "1/2", "1", "2", "3", "4"})
+	with("STEM_RELAY_", []string{"VOCAL", "DRUMS", "BASS", "MELODY", "MASHUP"})
 	return jobs
 }
 
@@ -796,6 +799,25 @@ type uiSettings struct {
 	StemsFX              bool     `json:"stemsFx"`      // #511: Stems echo-outs and PRIME 4+ Custom stem rolls (stems_fx=1, stem_fx.h; off by default)
 	KeyShiftPads         bool     `json:"keyShiftPads"` // Shift + HOT CUE enters Pioneer Key Shift pad mode (default true; key_shift_pads=0 disables)
 	KeyShiftCue          int      `json:"keyShiftCue"`  // designated Hot Cue 1..8 (or 0 = Off / key-only) triggered by Key Shift pads (default 1)
+	KeyPlayHold          bool     `json:"keyPlayHold"`
+	KeyPlayScale         string   `json:"keyPlayScale"`
+	KeyPlayGlide         string   `json:"keyPlayGlide"`
+	KeyPlayVocal         bool     `json:"keyPlayVocal"`
+	BuildCurve           string   `json:"buildCurve"`
+	BuildSpace           bool     `json:"buildSpace"`
+	WordPitch            int      `json:"wordPitch"`
+	WordDecay            bool     `json:"wordDecay"`
+	RelayLatch           bool     `json:"relayLatch"`
+	StreamStemsAuto      bool     `json:"streamStemsAuto"`
+	MixMemory            bool     `json:"mixMemory"`
+	GigMemory            bool     `json:"gigMemory"`
+	DropGuide            bool     `json:"dropGuide"`
+	VocalRadar           bool     `json:"vocalRadar"`
+	GuideA               int      `json:"guideA"`
+	GuideB               int      `json:"guideB"`
+	GuideCueA            int      `json:"guideCueA"`
+	GuideCueB            int      `json:"guideCueB"`
+	RadarBars            int      `json:"radarBars"`
 	BeatJumpPads         bool     `json:"beatJumpPads"`
 	PitchBendBeatJump    bool     `json:"pitchBendBeatJump"`
 	FineTempoMode        bool     `json:"fineTempoMode"`
@@ -1015,6 +1037,10 @@ func (s *Server) loadUI() uiSettings {
 		StagelinqTimeout: 5,
 		// BeatJumpPads is off by default on every board, the four players' Shift + LOOP pad mode included (they have
 		// physical Beat Jump buttons): only beat_jump_pads=1 turns it on.
+	}
+	performance := v.performanceSettings()
+	for _, pref := range performance {
+		pref.assign(pref.initial)
 	}
 	v.KeyboardLayouts = s.availableKeyboardLayouts()
 	v.CloudAvailable = []string{}
@@ -1507,7 +1533,17 @@ func (s *Server) loadUI() uiSettings {
 			if val == "0" || val == "1" {
 				v.NASSwitch = val
 			}
+		default:
+			for _, pref := range performance {
+				if key == pref.disk {
+					pref.assign(val)
+					break
+				}
+			}
 		}
+	}
+	if v.GuideA == v.GuideB {
+		v.GuideA, v.GuideB = 1, 2
 	}
 	// A legacy scope-only file is an explicit selection. Never resurrect a source
 	// that the owner has explicitly disabled with a sources= line.
@@ -1956,6 +1992,7 @@ func (s *Server) saveUI(v uiSettings, exportRequested ...bool) (err error) {
 	if v.KeyShiftCue != 1 {
 		text += "key_shift_cue=" + strconv.Itoa(v.KeyShiftCue) + "\n"
 	}
+	text += v.performanceConfig()
 	if v.RestoreBpmOnUnsync {
 		text += "restore_bpm_on_unsync=1\n"
 	}
@@ -2719,6 +2756,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if q.Has("applyScene") && !s.guardPerformanceScene(w, r) {
+		return
+	}
 	// A sort menu names its fields its own way (canonicalStreamSortRole), and asc/desc in either case.
 	if q.Has("streamSortRole") {
 		if role, ok := canonicalStreamSortRole(q.Get("streamSortRole")); ok {
@@ -2806,7 +2846,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
 	}
-	if bad("fanMode", q.Get("fanMode"), uiFanModes) || bad("perfProfile", q.Get("perfProfile"), uiPerfProfiles) ||
+	if !v.updatePerformanceSettings(q) || bad("fanMode", q.Get("fanMode"), uiFanModes) || bad("perfProfile", q.Get("perfProfile"), uiPerfProfiles) ||
 		!s.updateLegacyColorFxSlots(&v, q) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))
@@ -4072,6 +4112,9 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.failUI(w, 500, err)
 		return
+	}
+	if q.Has("streamStemsAuto") || q.Has("stream_stems_auto") || v.PerformanceMode != prevPerfMode {
+		s.syncStreamStemsAuto()
 	}
 	if q.Has("webdav") || q.Has("nas") {
 		s.notifySharePeers()

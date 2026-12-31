@@ -108,17 +108,20 @@ func (s *Server) copySnapshot(profile []byte, includeNative bool) (copyUndo, err
 	}, nil
 }
 
-func (s *Server) restoreCopySnapshot(snap copyUndo) error {
+// The result tracks the settings write independently of the other files:
+// a later profile failure must not leave the live stream worker out of sync.
+func (s *Server) restoreCopySnapshot(snap copyUndo) (bool, error) {
 	// These are fixed application-owned paths, never paths from the wire.
 	if snap.Native != nil {
 		for _, path := range copyNativePaths() {
 			file, ok := snap.Native[path]
 			if !ok || (file.Present && strings.HasSuffix(path, ".json") && !json.Valid(file.Bytes)) {
-				return errors.New("native undo snapshot is incomplete or invalid")
+				return false, errors.New("native undo snapshot is incomplete or invalid")
 			}
 		}
 	}
 	var uiErr error
+	wroteUI := true
 	if snap.AppliedSourcesHash != "" && copySourcesHash(s.loadUI()) != snap.AppliedSourcesHash && len(snap.BeforeUI) > 0 {
 		// Unrelated source switches or deck share changed sources/webdav/nas after #205:
 		// restore only #205 EngineX preferences while preserving current source switches.
@@ -128,9 +131,14 @@ func (s *Server) restoreCopySnapshot(snap copyUndo) error {
 			uiErr = s.saveUI(restored)
 		}
 	} else {
-		uiErr = restoreCopyFile(filepath.Join(s.uiDir(), "settings.conf"), snap.Settings)
+		path := filepath.Join(s.uiDir(), "settings.conf")
+		if !snap.Settings.Present {
+			_, err := os.Lstat(path)
+			wroteUI = !errors.Is(err, os.ErrNotExist)
+		}
+		uiErr = restoreCopyFile(path, snap.Settings)
 	}
-	return errors.Join(
+	return wroteUI && uiErr == nil, errors.Join(
 		s.restoreCopyNative(snap.Native),
 		uiErr,
 		s.restoreCopyExtras(snap),
@@ -317,7 +325,15 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.uiMu.Lock()
-	defer s.uiMu.Unlock()
+	wroteUI := false
+	defer func() {
+		s.uiMu.Unlock()
+		// An import and its rollback can both write settings. Re-read only
+		// the final state, outside uiMu, including on partial failures.
+		if wroteUI {
+			s.syncStreamStemsAuto()
+		}
+	}()
 	var snap copyUndo
 	var err error
 	if op.Phase == "restart" {
@@ -348,6 +364,7 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 			}
 			if err == nil {
 				err = s.saveUI(next)
+				wroteUI = err == nil
 			}
 			if err == nil && views != nil {
 				err = writeAtomic(s.uiDir(), viewsFile, views)
@@ -376,7 +393,7 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 			err = s.writeCopyJSON("operation.json", op)
 		}
 		if err == nil {
-			err = s.restoreCopySnapshot(snap)
+			wroteUI, err = s.restoreCopySnapshot(snap)
 		}
 	}
 	if err == nil {
@@ -390,7 +407,9 @@ func (s *Server) settingsCopyPrestart(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var rollbackErr error
 		if snap.Profile.Present {
-			rollbackErr = s.restoreCopySnapshot(snap)
+			var restored bool
+			restored, rollbackErr = s.restoreCopySnapshot(snap)
+			wroteUI = wroteUI || restored
 		}
 		op.Phase, op.Error = "failed", "could not apply settings"
 		if rollbackErr != nil {
@@ -441,8 +460,10 @@ func (s *Server) finishCopy(in copyControl) error {
 	if op.Operation == "usb" && (len(op.UI) > 0 || len(op.Views) > 0) {
 		s.uiMu.Lock()
 		next, _, err := copyUIMerge(s.loadUI(), op.UI, imagePrefix(deviceCompatible()))
+		wroteUI := false
 		if err == nil && len(op.UI) > 0 {
 			err = s.saveUI(next)
+			wroteUI = err == nil
 		}
 		// Engine runs: without copied views its own autosave follows the new settings; with them it reads views.json again.
 		if err == nil && len(op.Views) > 0 {
@@ -452,6 +473,9 @@ func (s *Server) finishCopy(in copyControl) error {
 			}
 		}
 		s.uiMu.Unlock()
+		if wroteUI {
+			s.syncStreamStemsAuto()
+		}
 		if err != nil {
 			return err
 		}

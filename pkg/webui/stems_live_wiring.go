@@ -25,13 +25,21 @@ type instantStemsState struct {
 	Enabled bool `json:"enabled"`
 }
 
+// Path equality is not ownership: a manual load may reopen the same file.
+// Give each telemetry load its own token, even within one renderer epoch.
+type liveFeedOwner struct {
+	epoch   uint64
+	claimed bool // controller.mu: subsequent attempts must still own the deck
+}
+
 type liveDeckFeed struct {
 	path       string
 	lastFrame  int64
 	loop       stems.FrameRange
 	rate       int
-	epoch      uint64
+	owner      *liveFeedOwner
 	loadCancel context.CancelFunc
+	stream     *streamStemsLoad
 }
 
 type liveStemsService struct {
@@ -48,6 +56,7 @@ type liveStemsService struct {
 
 func (s *Server) registerLiveStems() {
 	s.liveStems = &liveStemsService{}
+	s.streamStems.notify = make(chan struct{}, 1)
 	for _, mux := range []*http.ServeMux{s.mux, func() *http.ServeMux {
 		if s.tidal != nil {
 			return s.tidal.mux
@@ -200,7 +209,23 @@ func (s *Server) liveStemsActiveMask() uint32 {
 	return ctrl.ActiveDeckMask()
 }
 
+func liveDeckStreamURI(d deckState) string {
+	const prefix = "streaming://"
+	// /clock may supply an explicit streamUri alongside a local net
+	// path. A non-streaming candidate must not mask the original source.
+	for _, candidate := range []string{d.StreamURI, d.streamURI, d.rawNet, d.Net} {
+		uri := strings.TrimSpace(candidate)
+		if len(uri) >= len(prefix) && strings.EqualFold(uri[:len(prefix)], prefix) {
+			return uri
+		}
+	}
+	return ""
+}
+
 func (s *Server) resolveDeckAudioPath(d deckState) string {
+	if liveDeckStreamURI(d) != "" {
+		return "" // only the async gateway worker may resolve this
+	}
 	// /decks can populate Path with a shadow-display guess: a file on
 	// another volume, a stripped display suffix or a cache basename.
 	// For mixing, resolve only the reported volume and file. When that
@@ -216,30 +241,34 @@ func (s *Server) resolveDeckAudioPath(d deckState) string {
 		}
 		return ""
 	}
-	if p := strings.TrimSpace(d.Path); p != "" {
-		return p
-	}
-	if d.Net != "" {
-		if s.tidal != nil {
-			if p := s.tidal.streamedFile(d.Net); p != "" {
-				return p
-			}
-		}
-		if s.shadow != nil && strings.HasPrefix(d.Net, "streaming://") {
-			if st := s.shadow.streamingDownload(context.Background(), d.Net); st.path != "" {
-				return st.path
-			}
-		}
-	}
-	return ""
+	return strings.TrimSpace(d.Path)
 }
 
 func (s *Server) resetLiveFeedsLocked(svc *liveStemsService) {
 	for i := range svc.feeds {
-		if svc.feeds[i].loadCancel != nil {
-			svc.feeds[i].loadCancel()
+		s.dropLiveFeedLocked(i)
+	}
+}
+
+// The caller holds svc.mu. Cancel the old telemetry job, but only unload
+// its ring if a newer manual load has not already taken possession.
+func (s *Server) dropLiveFeedLocked(i int) {
+	svc := s.liveStems
+	f := &svc.feeds[i]
+	if f.stream != nil {
+		s.streamStems.watching[i].Store(nil)
+	}
+	if f.loadCancel != nil {
+		f.loadCancel()
+	}
+	owner := f.owner
+	*f = liveDeckFeed{}
+	if c := svc.ctrl; c != nil && owner != nil {
+		c.mu.Lock()
+		if c.automatic[i] == owner {
+			c.unload(i + 1)
 		}
-		svc.feeds[i] = liveDeckFeed{}
+		c.mu.Unlock()
 	}
 }
 
@@ -256,6 +285,7 @@ func (s *Server) feedLiveStemsDecks(decks []deckState) {
 	var resolved [4]struct {
 		have bool
 		d    deckState
+		uri  string
 		path string
 	}
 	for _, d := range decks {
@@ -269,7 +299,12 @@ func (s *Server) feedLiveStemsDecks(decks []deckState) {
 		resolved[idx].have = true
 		resolved[idx].d = d
 		if !d.SongLoading && !d.Loading {
-			resolved[idx].path = s.resolveDeckAudioPath(d)
+			// Path on a streaming deck may be a partial download or a
+			// display-only guess. Only the gateway can name its final file.
+			resolved[idx].uri = liveDeckStreamURI(d)
+			if resolved[idx].uri == "" {
+				resolved[idx].path = s.resolveDeckAudioPath(d)
+			}
 		}
 	}
 
@@ -289,21 +324,19 @@ func (s *Server) feedLiveStemsDecks(decks []deckState) {
 		deck := d.Deck
 		path := resolved[idx].path
 		prev := &svc.feeds[idx]
-		if prev.path != "" && prev.epoch != clearEpoch {
-			if prev.loadCancel != nil {
-				prev.loadCancel()
+		uri := resolved[idx].uri
+		id, streaming := gatewayTrackID(uri)
+		streaming = streaming && s.streamStems.enabled
+		if prev.owner != nil {
+			same := !streaming && path != "" && prev.stream == nil && prev.path == path
+			if streaming {
+				same = prev.stream != nil && prev.stream.uri == uri
 			}
-			*prev = liveDeckFeed{}
+			if !same || prev.owner.epoch != clearEpoch {
+				s.dropLiveFeedLocked(idx)
+			}
 		}
-		if path == "" || d.SongLoading || d.Loading {
-			if prev.loadCancel != nil {
-				prev.loadCancel()
-				prev.loadCancel = nil
-			}
-			if prev.path != "" {
-				*prev = liveDeckFeed{}
-				svc.ctrl.FeedUnload(deck)
-			}
+		if !streaming && path == "" {
 			continue
 		}
 		rate := d.SampleRate
@@ -325,40 +358,94 @@ func (s *Server) feedLiveStemsDecks(decks []deckState) {
 		if frame < 0 {
 			frame = 0
 		}
-		if path != prev.path {
-			if prev.loadCancel != nil {
-				prev.loadCancel()
-			}
+		if streaming {
+			s.feedStreamLocked(idx, d, uri, id, clearEpoch, rate, frame)
+			continue
+		}
+		if prev.owner == nil {
 			loadCtx, loadCancel := context.WithCancel(svc.ctx)
-			*prev = liveDeckFeed{path: path, lastFrame: frame, rate: rate, epoch: clearEpoch, loadCancel: loadCancel}
+			owner := &liveFeedOwner{epoch: clearEpoch}
+			*prev = liveDeckFeed{path: path, lastFrame: frame, rate: rate, owner: owner, loadCancel: loadCancel}
 			ctrl := svc.ctrl
 			svc.wg.Add(1)
-			go func(ctx context.Context, cancel context.CancelFunc, c *LiveStemsController, deck int, p string, fr int64) {
+			go func() {
 				defer svc.wg.Done()
-				defer cancel()
-				_ = c.FeedLoad(ctx, deck, p, fr)
-			}(loadCtx, loadCancel, ctrl, deck, path, frame)
+				defer loadCancel()
+				_ = ctrl.feedLoad(loadCtx, deck, path, frame, owner)
+			}()
 			continue
 		}
 		prev.rate = rate
-		loop := liveStemsLoop(d, rate)
-		// An IN at the first frame has the same coordinates as no loop.
-		if !d.Loop && d.LoopStatus != nil && *d.LoopStatus == 1 && d.LoopIn == 0 {
-			loop.EndFrame = -1
-		}
-		if loop != prev.loop && svc.ctrl.FeedLoop(deck, path, loop) {
-			prev.loop = loop
-		}
-		if d.Scratch || frame < prev.lastFrame || frame-prev.lastFrame > int64(rate)*2 {
-			if err := svc.ctrl.FeedSlide(deck, path, frame); err == nil {
-				prev.lastFrame = frame
-			}
-		} else if frame != prev.lastFrame {
-			if svc.ctrl.FeedPlayhead(deck, path, frame) {
-				prev.lastFrame = frame
-			}
-		}
+		svc.ctrl.advanceLiveFeed(idx, prev, d, frame)
 	}
+}
+
+// Check a streamed ring at most once per second of incoming telemetry,
+// including on a stationary cue. A local slice error detaches just the ring;
+// an attached ring that is still warming is not a failure.
+func (c *LiveStemsController) checkStreamRing(i int, f *liveDeckFeed, now time.Time) bool {
+	if !c.mu.TryLock() {
+		return false
+	}
+	defer c.mu.Unlock()
+	a := f.stream
+	if c.automatic[i] != f.owner || c.active[i] != f.path || !c.Active() || c.ClearEpoch() != a.epoch {
+		a.stopped = true
+		return false
+	}
+	if c.ActiveDeckMask()&(1<<i) != 0 {
+		a.checkAt = now.Add(time.Second)
+		a.delay = 0
+		return true
+	}
+	// Retain the ownership token, not the stale path. An explicit unload
+	// during backoff revokes that token and must win over the retry.
+	c.active[i] = ""
+	f.path, f.lastFrame, f.loop = "", 0, stems.FrameRange{}
+	a.backoff(now, false)
+	return false
+}
+
+// Apply positions only to the matching feed, never to a manual load of
+// the same file. Stream telemetry yields to busy control operations; the
+// renderer watcher invalidates its owner when the configuration changes.
+func (c *LiveStemsController) advanceLiveFeed(i int, f *liveDeckFeed, d deckState, frame int64) {
+	loop := liveFeedLoop(d, f.rate)
+	if !d.Scratch && frame == f.lastFrame && loop == f.loop {
+		return
+	}
+	if f.stream == nil {
+		c.mu.Lock()
+	} else if !c.mu.TryLock() {
+		return
+	}
+	defer c.mu.Unlock()
+	if c.automatic[i] != f.owner || c.active[i] != f.path || !c.Active() {
+		return
+	}
+	if f.stream == nil && (!c.syncRenderer(c.renderer()) || c.automatic[i] != f.owner) {
+		return
+	}
+	sched := c.opts.Scheduler
+	if loop != f.loop && sched.OnLoop(i+1, loop) {
+		f.loop = loop
+	}
+	if d.Scratch || frame < f.lastFrame || frame-f.lastFrame > int64(f.rate)*2 {
+		if sched.OnSeekOrSlide(i+1, frame) != nil {
+			return
+		}
+	} else if frame != f.lastFrame {
+		sched.OnPlayheadAdvance(i+1, frame)
+	}
+	f.lastFrame = frame
+}
+
+// An IN at the first frame has the same coordinates as no loop.
+func liveFeedLoop(d deckState, rate int) stems.FrameRange {
+	if !d.Loop && d.LoopStatus != nil && *d.LoopStatus == 1 && d.LoopIn == 0 {
+		return stems.FrameRange{EndFrame: -1}
+	}
+	return liveStemsLoop(d, rate)
 }
 
 // liveStemsLoop is the loop a deck is in, in frames. While its IN is pressed and its OUT still to come it has no end.

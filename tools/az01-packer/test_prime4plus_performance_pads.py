@@ -48,6 +48,8 @@ class PrimePerformancePads(unittest.TestCase):
             main=functions(main, "scDeckBit scIsKeyShiftDeck scGetKeyShiftBank scReadKeyShiftBanksFromState scStepKeyShiftBank "
                                  "scKeyShiftSemitones scApplyDeckKeySemitone scTriggerKeyShiftCue scKeyShiftNativeCue"),
             pads=functions(pads, "scKeyShiftTargetSemi scKeyShiftPadPress scKeyShiftPadRelease setValue"),
+            performance=functions(main, "scReadPerformance scPackPerformance scPublishPerformance scStemRollLit scDeckClockTrackNet"),
+            controller=dict(re.findall(r"readonly property (?:int|bool|string) (sc\w+): (.+)", bp.PERFORMANCE_CONTROL)),
             tile=function(cls.tiles, "scPadTile"),
             all=[re.search(r"scPadJobAll: (.*)", src).group(1) for src in (config, main)],
             jobs=list(bp.PAD_JOBS),
@@ -110,6 +112,98 @@ g.scKeyShiftDecks = 0;
 out.setValue(0, 0, false, 3);
 assert.equal(held.value, 0);
 assert.equal(prop(path(3)+'Pads/Pad4/Action').value, 0);
+""")
+
+    def test_performance_settings_are_one_coherent_controller_word(self):
+        self.run_js(r"""
+root.scBoard="JC11S"; root.scPerformanceRef=true;
+bind(root,input.performance,{...ctx,root});
+function read() {
+    root.scPerformanceWord=root.scPackPerformance();
+    root.scPublishPerformance();
+    assert.equal(root.scPerformanceSynced,true);
+    g.scPerformanceRef=prop('/GUI/Scripted/EngineXPerformance');
+    g.scPerformanceRef.value=Math.fround(g.scPerformanceRef.value);
+    for (const [key,expr] of Object.entries(input.controller))
+        g[key]=Function('g','Config','with(g){return ('+expr+')}')(g, Config);
+    assert.equal(g.scPerformanceReady,true);
+    assert.equal(g.scPerformanceWord,root.scPerformanceWord);
+    for (const name of ['KeyPlayHold','KeyPlayScale','KeyPlayGlide','KeyPlayVocal','BuildCurve','BuildSpace','WordPitch','WordDecay','RelayLatch','GuideA','GuideB'])
+        assert.equal(g['sc'+name],root['sc'+name],name);
+}
+root.scReadPerformance({},true); read();
+assert.deepEqual([g.scGuideA,g.scGuideB,g.scKeyPlayScale,g.scWordPitch,root.scRadarBars,root.scMixMemory,root.scGigMemory],
+    [1,2,'chromatic',0,16,true,true]);
+root.scReadPerformance({guide_a:'4',guide_b:'3',guide_cue_a:'8',guide_cue_b:'7',key_play_hold:'1',key_play_vocal:'1',
+    key_play_scale:'minor',key_play_glide:'long',build_curve:'early',build_space:'1',word_pitch:'-5',word_decay:'1',
+    relay_latch:'1',radar_bars:'32',gig_memory:'0',mix_memory:'0',drop_guide:'1',vocal_radar:'1'},true); read();
+assert.deepEqual([g.scKeyPlayScale,g.scKeyPlayGlide,g.scKeyPlayVocal,g.scKeyPlayHold,g.scWordDecay,g.scBuildSpace,
+    g.scRelayLatch,g.scGuideA,g.scGuideB,root.scGuideCueA,root.scGuideCueB,root.scRadarBars,root.scDropGuide,root.scVocalRadar,root.scGigMemory,root.scMixMemory],
+    ['minor','long',true,true,true,true,true,4,3,8,7,32,true,true,false,false]);
+root.scReadPerformance({guideA:3,guideB:4,keyPlayGlide:'short',keyPlayScale:'major',wordPitch:12,wordDecay:false},false); read();
+assert.deepEqual([g.scGuideA,g.scGuideB,g.scWordPitch,g.scWordDecay,g.scKeyPlayScale],[3,4,12,false,'major']);
+root.scReadPerformance({guideA:4,wordPitch:8,keyPlayScale:'no'},false); read();
+assert.deepEqual([g.scGuideA,g.scGuideB,g.scWordPitch,g.scKeyPlayScale],[3,4,12,'major']);
+root.scReadPerformance({},true); read();
+assert.deepEqual([g.scBuildSpace,g.scGuideA,g.scGuideB,root.scMixMemory],[false,1,2,true]);
+""")
+
+    def test_build_and_last_word_share_only_their_own_voice(self):
+        self.run_js(r"""
+g.scPerformanceReady=true;
+Object.assign(root,{scBoard:"JC11S", scStemsFxOn:true,scStemRollEnabled:true,scT:s=>s,
+    scStemRollHeldPropRefs:[true,true,true,true],scCustomPadsNow:[]});
+bind(root,input.performance,{...ctx,root});
+const view={};
+bind(view,{scPadTile:input.tile},{...ctx,root,scRightDeck:false,scPadPage:0,deckIndex:1});
+const led=prop('/GUI/Scripted/EngineXStemRollHeld1');
+const press=(job,o)=>g.scPadJobPress(job,path(1),o,0,1,77);
+const up=o=>g.scPadJobRelease(o,0,false,78);
+for (const [kind,part,base,lengths] of [['AUTO_BUILD_UP',2,0x1000,['4','8','16','32']],['LAST_WORD',0,0x2000,['1/4','1/2','1','2','3','4']]]) {
+    const options=part?['even','late','early']:[0,12,-12,7,-5];
+    for (const [i,length] of lengths.entries()) for (const [k,option] of options.entries()) for (const extra of [false,true]) {
+        const token=kind+'_'+length;
+        root.scCustomPadsNow[0]=token;
+        if (part) {g.scBuildCurve=option;g.scBuildSpace=extra} else {g.scWordPitch=option;g.scWordDecay=extra}
+        const job=g.scPadJobOf(token,path(1)), out={};
+        const expected=base+(extra?0x800:0)+256*k+(part?+length:[1,2,4,8,12,16][i]);
+        assert.deepEqual([job.mode,job.part,job.div,job.lamp],['STEM_ROLL',part,expected,(part?33:37)+i],token);
+        assert.equal(view.scPadTile(0).text,job.text);
+        assert.ok(press(job,out));
+        assert.equal(+sent.at(-1).div,expected);
+        assert.equal(view.scPadTile(0).out,true);
+        assert.equal(Math.round(led.value*4096),job.lamp*(part?64:1));
+        up(out);
+        assert.equal(led.value,0);
+    }
+}
+const drum=g.scPadJobOf('AUTO_BUILD_UP_4',path(1)),word=g.scPadJobOf('LAST_WORD_4',path(1));
+g.scRelayBusy=(p,part)=>part===2;
+assert.equal(press(drum,{}),false);
+const a={},b={};
+assert.ok(press(word,a));g.scRelayBusy=()=>false;
+assert.ok(press(drum,b));
+assert.equal(Math.round(led.value*4096),42+64*33);
+up(a);assert.equal(Math.round(led.value*4096),64*33);up(b);
+assert.deepEqual(writes,[]);
+g.scPerformanceReady=false;
+assert.equal(g.scPadJobOf('LAST_WORD_1',path(1)).mode,'NONE');
+assert.equal(g.scPadJobOf('VOCAL_ROLL_1',path(1)).mode,'STEM_ROLL');
+""")
+
+    def test_stream_uri_changes_without_a_length_or_path_change(self):
+        self.run_js(r"""
+const watchers=[];
+const uri={string:'streaming://TIDAL/Track/71',stateChanged:{connect:f=>watchers.push(f)}};
+Object.assign(root,{scDeckClockNetCache:{},scTr:p=>p.endsWith('TrackUri')?uri:null});
+bind(root,input.performance,{...ctx,root});
+for (let n=71;n<90;n++) {
+    uri.string='streaming://TIDAL/Track/'+n;
+    watchers.forEach(f=>f());
+    assert.equal(root.scDeckClockTrackNet(1,true,123),'');
+    assert.equal(root.scDeckClockNetCache[1].uri,uri.string);
+}
+assert.equal(watchers.length,1);
 """)
 
     def test_fixed_lengths_quantize_and_held_owners(self):

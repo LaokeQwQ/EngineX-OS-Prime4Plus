@@ -39,7 +39,7 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
-//go:embed index.html skin_editor.html dreamskins/*.jpg audio/index.html audio/worker.js audio/preview.js audio/preview.wasm
+//go:embed index.html performance_panel.js performance_scenes.js skin_editor.html dreamskins/*.jpg audio/index.html audio/worker.js audio/preview.js audio/preview.wasm
 var assets embed.FS
 
 func audioPreviewFS() fs.FS {
@@ -390,6 +390,10 @@ type Server struct {
 	scopeAtom            atomic.Value
 	libraryAnalysis      *libraryAnalysisManager
 	liveStems            *liveStemsService
+	streamStems          streamStemsQueue
+	performanceMix       performanceMixMemory
+	nextTracks           performanceNextIndex
+	radar                performanceRadar
 	trackGainQMu         sync.Mutex
 	trackGainQ           *trackGainQueue      // Track Gain on Load: the loudness-only measurements (track_gain_queue.go)
 	loudDrive            loudnessDriveState   // Track Gain readings on the library drive (track_gain_drive.go, #504)
@@ -498,6 +502,9 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.prepare = newPrepareStore(cfg.StateDir)
 	s.openPlaybackHistory()
 	s.mux.HandleFunc("GET /", s.index)
+	for _, name := range []string{"performance_panel.js", "performance_scenes.js"} {
+		s.mux.HandleFunc("GET /"+name, s.consoleScript(name))
+	}
 	s.mux.HandleFunc("POST /login", s.login)
 	s.mux.HandleFunc("GET /oauth/spotify/callback", s.callback)
 	s.mux.HandleFunc("GET /api/sessions", s.listSessions)
@@ -535,6 +542,10 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("GET /api/tracklists", s.tracklists)
 	s.mux.HandleFunc("GET /api/tracklists/export", s.exportTracklist)
 	s.mux.HandleFunc("GET /api/history", s.handleHistory)
+	s.mux.HandleFunc("GET /api/performance/next", s.performanceNext)
+	s.mux.HandleFunc("GET /api/performance/mix", s.handlePerformanceMix)
+	s.mux.HandleFunc("POST /api/performance/mix", s.handlePerformanceMix)
+	s.mux.HandleFunc("GET /api/performance/radar", s.handlePerformanceRadar)
 	s.mux.HandleFunc("DELETE /api/history", s.handleHistory)
 	s.mux.HandleFunc("POST /api/history/clear", s.handleHistory)
 	s.mux.HandleFunc("GET /api/history/export", s.handleHistory)
@@ -773,11 +784,14 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.tidal.mux.HandleFunc("GET /v1/enginex/system/health", s.handleThermalGet)
 	s.tidal.mux.HandleFunc("POST /v1/enginex/system/reclaim", s.handleSystemReclaim)
 	s.tidal.mux.HandleFunc("POST /v1/enginex/stem-roll", stemRollControls.post)
+	s.tidal.mux.HandleFunc("POST /v1/enginex/performance/mix/feed", s.handlePerformanceMixFeed)
+	s.tidal.mux.HandleFunc("GET /v1/enginex/performance/radar", s.handlePerformanceRadar)
 	s.RegisterIMERoutes()
 	s.RegisterThemeRoutes()
 	s.RegisterNetworkRoutes()
 	s.startStageLinQ()
 	s.registerLiveStems()
+	s.syncStreamStemsAuto()
 	s.startRekordboxOnDemand()
 	s.startAnalyzerService()
 	s.RegisterTunnelRoutes()
@@ -1159,6 +1173,8 @@ func (s *Server) Close() {
 	s.stopRekordboxOnDemand()
 	s.stopAnalyzerService()
 	s.stopStreamOverview()
+	s.closePerformanceMix()
+	s.closeStreamStems()
 	s.closeLiveStems()
 	if s.libraryAnalysis != nil {
 		s.libraryAnalysis.close()
@@ -1703,14 +1719,37 @@ func (s *Server) signInPage() string {
 }
 
 // consolePacked is the console page packed, made when the first phone asks: a quarter of the bytes over a booth's Wi-Fi or the relay.
-var consolePacked = sync.OnceValue(func() []byte {
-	b, _ := assets.ReadFile("index.html")
+var consolePacked = sync.OnceValue(func() []byte { return packConsoleAsset("index.html") })
+
+func packConsoleAsset(name string) []byte {
+	b, _ := assets.ReadFile(name)
 	var out bytes.Buffer
 	z := gzip.NewWriter(&out)
 	z.Write(b)
 	z.Close()
 	return out.Bytes()
-})
+}
+
+// Only the two registered modules are visible, never the rest of the embedded FS.
+// Lazy compression keeps clients that never open the console off this path.
+func (s *Server) consoleScript(name string) http.HandlerFunc {
+	packed := sync.OnceValue(func() []byte { return packConsoleAsset(name) })
+	return func(w http.ResponseWriter, r *http.Request) {
+		if ok, _ := s.authorized(w, r); !ok {
+			http.Error(w, "console login required", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Vary", "Accept-Encoding")
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Write(packed())
+			return
+		}
+		data, _ := assets.ReadFile(name)
+		w.Write(data)
+	}
+}
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
