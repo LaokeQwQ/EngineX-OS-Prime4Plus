@@ -119,8 +119,14 @@ jobs:
             tools/az01-packer/test_settings_copy_ui.py \
             tools/az01-packer/test_prime4plus_scheduler.py \
             tools/az01-packer/test_prime4plus_performance_pads.py \
+            tools/az01-packer/test_prime4plus_key_play.py \
+            tools/az01-packer/test_prime4plus_relay.py \
+            tools/az01-packer/test_prime4plus_guide.py \
+            tools/az01-packer/test_prime4plus_performance_mark.py \
+            tools/az01-packer/test_prime4plus_readme.py \
             tools/az01-packer/test_custom_pads.py \
             tools/az01-packer/test_ui_mod_bh2.py
+          (cd tools/stems && python3 -m unittest test_vocal_radar test_worker_streaming && python3 test_worker_streaming.py --benchmark)
 
   arm-dsp:
     # The integrated mixer uses ARM assembly, including in the test harness.
@@ -352,8 +358,10 @@ jobs:
       - name: Browse races, allocations and latency (ARM64 host, not device timings)
         run: |
           set -eu
-          go test -race -run '^Test(Browse|StemRoll|RuntimeTuning|ReclaimSkips|FanOnly|AutoScheduler|SchedulerProc)' -count=3 ./pkg/webui
-          go test -run '^$' -bench '^Benchmark(Browse(Disk|Warm)|RuntimeTuning)' -benchmem -count=3 ./pkg/webui
+          go test -race -run '^Test(Browse|StemRoll|RuntimeTuning|ReclaimSkips|FanOnly|AutoScheduler|SchedulerProc|SchedulerPlayback|SchedulerCPU|PerformancePadWire|StreamStems)' -count=3 ./pkg/webui
+          go test -race -run '^TestLiveSchedulerDecode' -count=3 ./internal/stems
+          go test -run '^$' -bench '^Benchmark(Browse(Disk|Warm)|RuntimeTuning|Scheduler(Playback|CPUWake)|PerformanceSettings)' -benchmem -count=3 ./pkg/webui
+          go test -run '^$' -bench '^BenchmarkLiveSchedulerDecode$' -benchmem -count=3 ./internal/stems
 
   build-prime4plus:
     name: Build PRIME 4+ Firmware & Installers
