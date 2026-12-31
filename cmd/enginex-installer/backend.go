@@ -19,7 +19,7 @@ import (
 func normalizeDeckAddress(address string) (string, error) {
 	if !strings.Contains(address, "://") { address = strings.TrimRight(address, "/"); if _, _, err := net.SplitHostPort(address); err != nil { address = net.JoinHostPort(strings.Trim(address, "[]"), "8080") }; address = "http://" + address }
 	if !stems.ValidEndpoint(address) { return "", errors.New("deck address must be HTTPS or HTTP on the local network") }
-	u, _ := url.Parse(address); if u.Path != "" && u.Path != "/" { return "", errors.New("enter the deck console address without a path") }
+	u, err := url.Parse(address); if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") { return "", errors.New("enter the deck console address without a path") }
 	return strings.TrimRight(address, "/"), nil
 }
 
@@ -50,51 +50,15 @@ func setupBackend(ctx context.Context, o *options) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(address, "://") {
-		address = strings.TrimRight(address, "/")
-		if _, _, err := net.SplitHostPort(address); err != nil {
-			address = net.JoinHostPort(strings.Trim(address, "[]"), "8080")
-		}
-		address = "http://" + address
-	}
-	if !stems.ValidEndpoint(address) {
-		return errors.New("deck address must be HTTPS or HTTP on the local network")
-	}
-	u, _ := url.Parse(address)
-	if u.Path != "" && u.Path != "/" {
-		return errors.New("enter the deck console address without a path")
+	address, err = normalizeDeckAddress(address)
+	if err != nil {
+		return err
 	}
 	code, err := ask("输入碟机屏幕 设置 → 关于 / 更新 中的控制台访问码：", "Console Access Code from Settings → About / Update on the deck:")
 	if err != nil {
 		return err
 	}
-	client := *o.HTTP
-	client.Timeout = 10 * time.Second
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	call := func(method string, body io.Reader) (string, error) {
-		req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(address, "/")+"/api/relay", body)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Authorization", "Bearer "+code)
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("deck backend setup: HTTP %d; check the console code and address", resp.StatusCode)
-		}
-		var status struct {
-			RelayURL string `json:"relayUrl"`
-		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&status); err != nil {
-			return "", err
-		}
-		return status.RelayURL, nil
-	}
-	saved, err := call("GET", nil)
+	saved, err := readDeckRelay(ctx, o, address, code)
 	if err != nil {
 		return err
 	}
@@ -115,12 +79,7 @@ func setupBackend(ctx context.Context, o *options) error {
 	if backend != saved && password == "" {
 		return errors.New("enter the password for the new backend")
 	}
-	payload := map[string]string{"relayUrl": backend}
-	if password != "" {
-		payload["deemixPassword"] = password
-	}
-	data, _ := json.Marshal(payload)
-	if _, err := call("POST", strings.NewReader(string(data))); err != nil {
+	if err := writeDeckRelay(ctx, o, address, code, backend, password); err != nil {
 		return err
 	}
 	o.say("后端地址已保存。请用碟机屏幕上的二维码登录流媒体。", "Backend saved. Use the QR codes on the deck screen to sign in to streaming services.")
