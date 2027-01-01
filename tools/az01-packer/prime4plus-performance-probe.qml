@@ -11,6 +11,9 @@ Item {
         "en": "Performance tools", "zh-Hans": "演出助手",
         "zh-Hant": "演出助手", "es": "Herramientas de actuación"
     })[lang]
+    readonly property string openLabel: ({
+        "en": "Open", "zh-Hans": "打开", "zh-Hant": "開啟", "es": "Abrir"
+    })[lang]
     property var page: null
     property int step: 0
     property int ticks: 0
@@ -103,10 +106,11 @@ Item {
             const button = find(row, "EntryButton")
             if (!expectRows(row, button, "entry or button missing or outside first screen")) return
             check(Math.abs(page.contentY - page.originY) < 1, "Playback scrolled")
-            check(row.text === title && !!row.buttonText, "bad entry label: " + row.text)
+            check(row.text === title, "bad entry label: " + row.text)
+            check(row.buttonText === openLabel, "bad open button: " + row.buttonText)
             const section = find(page, "EngineX_PerformanceSection")
             check(!section || !section.visible, "already open before click")
-            console.warn("P4PERF ENTRY|" + lang + "|" + row.text + "|")
+            console.warn("P4PERF ENTRY|" + lang + "|" + row.text + "|" + row.buttonText + "|")
             capture("-Entry", 10)
         } else if (step === 10) {
             if (!captured && ticks < 8) return
@@ -130,8 +134,10 @@ Item {
             check(root.scCustomPads[0] === "CUE1" && !root.scStemsFx, "opening editor changed pads or effects")
             // Scroll, then click the actual nested PrefsEntryButton. The fixture is
             // a fresh /data copy, never the boot gate or an installed unit.
-            const y = entry.mapToItem(page.contentItem, 0, 0).y
-            page.contentY = Math.min(page.contentHeight - page.height, Math.max(0, y - 100))
+            const job = find(page, "EngineX_PerformanceJob")
+            check(!!job && !!job.visible, "pad action is unreachable")
+            const y = job.mapToItem(page.contentItem, 0, 0).y
+            page.contentY = Math.min(page.contentHeight - page.height, Math.max(page.originY, y))
             step = 5
         } else if (step === 5) {
             const entry = find(page, "EngineX_PerformanceAssign")
@@ -161,8 +167,13 @@ Item {
             if (!onScreen(tab)) return
             sectionIndex++
             tab.selected(sectionIndex)
+            ticks = 0
             step = 8
         } else if (step === 8) {
+            // Allow the stock tab's highlight animation to settle before capture.
+            if (ticks < 6) return
+            const tab = find(page, "EngineX_PerformanceSection")
+            check(tab.currentValue === tab.values[sectionIndex], "wrong section selected")
             const item = find(page, "EngineX_Performance" + panels[sectionIndex])
             if (!item || !item.visible || item.width <= 0 || item.height <= 0) {
                 if (++retries >= 40) throw new Error("did not open " + panels[sectionIndex])

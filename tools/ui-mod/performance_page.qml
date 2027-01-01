@@ -9,7 +9,8 @@ ColumnLayout {
 		objectName: "EngineX_PerformanceTools"
 		property bool expanded: false
 		text: "Performance tools"
-		buttonText: expanded ? "Collapse" : "Open"
+		// "Open" also names a stock browse mode, so the packer skips that literal.
+		buttonText: expanded ? "Collapse" : root.scT("Open")
 		onClicked: expanded = !expanded
 	}
 	Loader {

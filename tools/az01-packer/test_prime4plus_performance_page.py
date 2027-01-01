@@ -40,6 +40,7 @@ class PerformancePage(unittest.TestCase):
         self.assertLess(page.index("EngineX_PerformanceTools"), page.index("MotorizedPlatterStart {}"))
         self.assertNotRegex(page, r"\bproperty\s+\w+\s+(?:right|left|top|bottom|anchors|children)\s*:")
         self.assertIn('text: "Performance tools"', page)
+        self.assertIn('buttonText: expanded ? "Collapse" : root.scT("Open")', page)
         self.assertIn("editor.selectedSlot = editor.slot", page)
         self.assertIn("root.scKeyPlayVocal && root.scHasStemsFx", page)
         self.assertIn('onClicked: expanded = !expanded', page)
