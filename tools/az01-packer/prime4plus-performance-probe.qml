@@ -2,7 +2,6 @@
 // Use the installed page and save one pad into the disposable sandbox only.
 import QtQuick
 import QtQuick.Window
-import Planck
 
 Item {
     id: probe
@@ -18,12 +17,27 @@ Item {
     property int retries: 0
     property bool captured: false
     property int sectionIndex: 0
+    property string expectedPads: ""
     readonly property var panels: ["Slot", "Key", "FX", "Pair", "Memory"]
 
     function finish(result) {
         tick.stop()
         console.warn("P4PERF " + result + "|" + lang + "|")
-        Planck.getProperty("/Client/Quit").translator.state = true
+        // The launcher owns this isolated process and observes the marker.
+    }
+
+    // Screenshots are for review only. Never use an image in place of an
+    // assertion, and do not wait indefinitely for a headless renderer.
+    function capture(suffix, nextStep) {
+        captured = false
+        ticks = 0
+        step = nextStep
+        try {
+            if (!page.grabToImage(function(image) {
+                try { image.saveToFile("/data/performance-preview" + suffix + ".png") } catch (e) {}
+                if (probe.step === nextStep) probe.captured = true
+            })) captured = true
+        } catch (e) { captured = true }
     }
 
     function check(ok, what) {
@@ -93,6 +107,11 @@ Item {
             const section = find(page, "EngineX_PerformanceSection")
             check(!section || !section.visible, "already open before click")
             console.warn("P4PERF ENTRY|" + lang + "|" + row.text + "|")
+            capture("-Entry", 10)
+        } else if (step === 10) {
+            if (!captured && ticks < 8) return
+            const button = find(find(page, "EngineX_PerformanceTools"), "EntryButton")
+            check(onScreen(button), "entry button moved")
             button.clicked()
             step = 3
         } else if (step === 3) {
@@ -102,15 +121,7 @@ Item {
             check(section.values.length === 5 && section.currentValue === section.values[0], "expected Pads of five sections")
             check(slot.values.length > 0, "no pad slots")
             console.warn("P4PERF OPEN|" + lang + "|pads|")
-            // A headless renderer may not support capture. Never turn a missing image into a failed UI check.
-            step = 4
-            ticks = 0
-            try {
-                if (!page.grabToImage(function(image) {
-                    try { image.saveToFile("/data/performance-preview.png") } catch (e) {}
-                    probe.captured = true
-                })) captured = true
-            } catch (e) { captured = true }
+            capture("", 4)
         } else if (step === 4) {
             if (!captured && ticks < 8) return
             const entry = find(page, "EngineX_PerformanceAssign")
@@ -126,11 +137,21 @@ Item {
             const entry = find(page, "EngineX_PerformanceAssign")
             const button = find(entry, "EntryButton")
             if (!expectRows(entry, button, "assignment button not usable")) return
+            capture("-Assign", 11)
+        } else if (step === 11) {
+            if (!captured && ticks < 8) return
+            const button = find(find(page, "EngineX_PerformanceAssign"), "EntryButton")
+            check(onScreen(button), "assignment button moved")
+            const jobs = root.scCustomPads.slice()
+            check(jobs.length === 16, "incomplete pad banks")
+            jobs[0] = "AUTO_BUILD_UP_8"
+            expectedPads = jobs.join(",")
             button.clicked()
             step = 6
         } else if (step === 6) {
             if (root.scUiPending > 0) return
-            check(root.scPadModeSlots[3] === "CUSTOM" && root.scCustomPads[0] === "AUTO_BUILD_UP_8", "single pad change not applied")
+            check(root.scPadModeSlots.join(",") === "Default,Default,Default,CUSTOM", "unexpected change to mode buttons")
+            check(root.scCustomPads.join(",") === expectedPads, "unexpected change to pad bank")
             check(!root.scPerfSettingsUnsaved && !root.scStemsFx, "not persisted or FX switched without asking")
             page.contentY = page.originY
             console.warn("P4PERF ASSIGN|" + lang + "|4/1|")
@@ -149,6 +170,9 @@ Item {
             }
             console.warn("P4PERF PANEL|" + lang + "|" + panels[sectionIndex] + "|")
             retries = 0
+            capture("-" + panels[sectionIndex], 9)
+        } else if (step === 9) {
+            if (!captured && ticks < 8) return
             if (sectionIndex + 1 < panels.length) step = 7
             else finish("PASS")
         }

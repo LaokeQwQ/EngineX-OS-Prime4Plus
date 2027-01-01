@@ -8,6 +8,10 @@
 
 Open Control Center and go to **Profile → Playback**. Tap **Open** beside **Performance tools** on the first row. Opening or collapsing the editor does not assign a pad, stop playback or apply a scene. The update keeps your layout.
 
+![Expanded Performance tools in Playback, with all five sections](./docs/assets/screenshots/en/prime4plus-performance-tools.png)
+
+*Playback in the ARM simulator. “Collapse” means the editor is open. Select a section on the second row. Swipe up in Pads to reach the action and assignment button.*
+
 | Section | On the unit |
 | --- | --- |
 | **Pads** | Pick a physical mode button, side and pad. Assign AutoBuildUp, Last Word, Vocal Roll, Drum Roll, Stem Relay or a standard action. |

@@ -301,6 +301,7 @@ The user-visible text is in the GitHub Release notes for `v5.4.0.6`. Row numbers
 | **#610 No. 159: the address of a unit on the relay's page** | `cmd/enginex-relay/decks.go` | 1678 | 836a5cf3d | - |
 | **After the release, Mod list only: Automix DJ 3.3.4 by LoxlC** | `docs/mods/packages`, `docs/mods/registry.json`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1679 | 1095a1eec | a real PRIME GO, by its author |
 | **After the release, Mod list only: Automix DJ 3.3.6 by LoxlC** | `docs/mods/packages`, `docs/mods/registry.json`, `docs/mods/src/automix-go`, `tools/mods/build_official_mods.py` | 1680 | - | a real PRIME GO, by its author |
+| **PRIME 4+ fork only, 5.4.0.6-r2: Performance tools were missing from the deck after OTA. Open them from Profile → Playback and assign a single pad without replacing the pad bank.** | `tools/ui-mod/performance_page.qml`, `tools/ui-mod/build_packs.py`, `pkg/webui/performance_pad_edit.go` | 1689 | 8be6e10c, 6405075f | Physical touch, pad response and sound on JC11S still need a deck check. |
 
 ## 1b. Deferred to the next update
 

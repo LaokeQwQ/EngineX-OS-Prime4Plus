@@ -1657,6 +1657,11 @@
           "**僅 PRIME 4+ 專版 5.4.0.6-r2**：開啟 `設定檔 → 播放`，在第一列點選 `演出助手 → 開啟`。選取實體模式鍵與墊號，指派自動加花、尾詞回抓、Roll 或分軌接力。開啟分軌效果打擊墊，播放已分軌曲目，放開 Shift，短按所選模式鍵再按實體墊。極速模式請先切回標準。",
           "**PRIME 4+ edition 5.4.0.6-r2 only**: In `Profile → Playback`, tap `Open` next to `Performance tools` on the first row. Pick a mode button and a pad to assign AutoBuildUp, Last Word, a Roll or Stem Relay. Enable Stems FX Pads and play a prepared track. Release Shift, tap the selected mode button, then use the physical pads. Switch from Ultra to Standard first."
         ) },
+        { k: "shot", name: "prime4plus-performance-tools.png", cap: L(
+          "PRIME 4+ · 配置 → 播放 → 演出助手，展开后的打击垫页（模拟器截图）。向上滑动可查看分配按钮。",
+          "PRIME 4+ · 設定檔 → 播放 → 演出助手，展開後的打擊墊頁（模擬器截圖）。向上滑動可查看指派按鈕。",
+          "PRIME 4+ · Profile → Playback → Performance tools, expanded Pads section (simulator). Swipe up to reach Assign."
+        ) },
         { k: "h", id: "trackgain", x: L("载入曲目增益（Track Gain on Load）", "載入曲目增益（Track Gain on Load）", "Track Gain on Load") },
         { k: "p", x: L(
           "全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",

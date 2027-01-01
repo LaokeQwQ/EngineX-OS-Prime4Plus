@@ -407,7 +407,7 @@ if [ "$mode" = performance ]; then
     SS_PID=\$!
 fi
 rc=0
-timeout --kill-after=5s "${limit}s" chroot "\$R" /usr/bin/env -i \
+engine=(chroot "\$R" /usr/bin/env -i \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     HOME=/tmp/enginex-engine-home \
     LD_LIBRARY_PATH=/usr/qt/lib \
@@ -416,13 +416,33 @@ timeout --kill-after=5s "${limit}s" chroot "\$R" /usr/bin/env -i \
     QML_DISABLE_DISK_CACHE=1 \
     MALLOC_ARENA_MAX=1 \
     QML_IMPORT_PATH=":/Skins::/airAssignments::/ControlSurfaceModules" \
-    \${RUNNER:+\$RUNNER} /usr/Engine/Engine -d0 -loggerOptions "Type, Message, Thread, Category, SplitLongLines" \
-    > "\$SBX/engine.log" 2>&1 || rc=\$?
+    \${RUNNER:+\$RUNNER} /usr/Engine/Engine -d0 -loggerOptions "Type, Message, Thread, Category, SplitLongLines")
 if [ "$mode" = performance ]; then
+    # End this disposable player after its last assertion, as in the boot
+    # gate. A watchdog expiry or an early crash is not a successful run.
+    "\${engine[@]}" > "\$SBX/engine.log" 2>&1 &
+    player_pid=\$!
+    rc=124
+    for elapsed in \$(seq 1 "$limit"); do
+        if ! kill -0 "\$player_pid" 2>/dev/null; then
+            rc=0
+            wait "\$player_pid" || rc=\$?
+            break
+        fi
+        if grep -aFq 'P4PERF PASS|$lang|' "\$SBX/engine.log"; then
+            # Let pending layout diagnostics and asynchronous writes settle.
+            sleep 1
+            if kill -0 "\$player_pid" 2>/dev/null; then rc=0; fi
+            break
+        fi
+        if grep -aFq 'P4PERF FAIL|' "\$SBX/engine.log"; then rc=1; break; fi
+        sleep 1
+    done
+    kill "\$player_pid" 2>/dev/null || true
     kill "\$SS_PID" 2>/dev/null || true
-    printf '    Profile > Playback ($lang), Engine rc=%s\n' "\$rc"
+    printf '    Profile > Playback ($lang), probe rc=%s, elapsed=%ss\n' "\$rc" "\$elapsed"
     grep -aF 'P4PERF ' "\$SBX/engine.log" || true
-    if ! grep -aFq 'P4PERF ENTRY|$lang|' "\$SBX/engine.log" || \
+    if [ "\$rc" != 0 ] || ! grep -aFq 'P4PERF ENTRY|$lang|' "\$SBX/engine.log" || \
        ! grep -aFq 'P4PERF OPEN|$lang|pads|' "\$SBX/engine.log" || \
        ! grep -aFq 'P4PERF PASS|$lang|' "\$SBX/engine.log" || \
        grep -aEq 'P4PERF (ERROR|FAIL)|ReferenceError|TypeError|Syntax error|Component is not ready|Cannot assign to non-existent' "\$SBX/engine.log"; then
@@ -434,6 +454,7 @@ if [ "$mode" = performance ]; then
     fi
     exit 0
 fi
+timeout --kill-after=5s "${limit}s" "\${engine[@]}" > "\$SBX/engine.log" 2>&1 || rc=\$?
 if ! grep -aq "CQC DONE|JC11S-$mode-$lang|" "\$SBX/engine.log"; then
     echo "CQC probe did not complete for $mode/$lang (rc=\$rc):" >&2
     grep -aE 'CQC |ReferenceError|TypeError|Syntax error|Component is not ready|engine-ui-hook: (pack|.*delta)' "\$SBX/engine.log" | tail -n 20 >&2 || true
@@ -633,14 +654,17 @@ for lang in zh-Hans zh-Hant en es; do
     run_qml_engine performance "$lang" "$sbx"
     settings="$sbx/data/enginex/ui/settings.conf"
     grep -Fxq 'pad_mode_slots=Default,Default,Default,CUSTOM' "$settings" || die "Performance: mode button 4 not saved ($lang)"
-    grep -Eq '^custom_pads=AUTO_BUILD_UP_8,([^,]+,){7}CUE1,([^,]+,){6}[^,]+$' "$settings" || die "Performance: first pad or hidden bank mismatch ($lang)"
-    log "Verified $lang: persisted slot 4 and pad 1; hidden right bank retained"
-    if [ -s "$sbx/data/performance-preview.png" ]; then
-        previews="${GITHUB_WORKSPACE:-$ROOT}/performance-preview"
-        if ! (mkdir -p "$previews" && cp "$sbx/data/performance-preview.png" "$previews/$lang.png"); then
-            log "Optional $lang preview not saved"
+    bank='CUE1,LOOP_4,STEM_DRUMS,STEM_VOCAL,CUE2,ROLL_1/2,JUMP_BACK,JUMP_FWD'
+    grep -Fxq "custom_pads=AUTO_BUILD_UP_8,${bank#*,},$bank" "$settings" || die "Performance: first pad or other mappings differ ($lang)"
+    log "Verified $lang: persisted slot 4 and pad 1; all other slots and 15 pads retained"
+    previews="${GITHUB_WORKSPACE:-$ROOT}/performance-preview"
+    for suffix in '' -Entry -Assign -Key -FX -Pair -Memory; do
+        picture="$sbx/data/performance-preview$suffix.png"
+        [ -s "$picture" ] || continue
+        if ! (mkdir -p "$previews" && cp "$picture" "$previews/$lang$suffix.png"); then
+            log "Optional $lang$suffix preview not saved"
         fi
-    fi
+    done
     rm -rf "$sbx"
 done
 
