@@ -249,6 +249,9 @@ from pack_delta import read_archive
 files = read_archive(sys.argv[2])
 page = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/PlaybackTabContent.qml"
 for lang in ("en", "zh-Hans", "zh-Hant", "es"):
+    driver = f"packs/{lang}/Skins/Common/Items/QmlWarnings.qml"
+    if driver in files:
+        raise SystemExit(f"Refusing to shadow a shipped file with the test driver: {driver}")
     path = f"packs/{lang}/{page}"
     if path not in files:
         raise SystemExit(f"Missing {path} in UI archive")
@@ -442,14 +445,15 @@ if [ "$mode" = performance ]; then
     kill "\$SS_PID" 2>/dev/null || true
     printf '    Profile > Playback ($lang), probe rc=%s, elapsed=%ss\n' "\$rc" "\$elapsed"
     grep -aF 'P4PERF ' "\$SBX/engine.log" || true
-    if [ "\$rc" != 0 ] || ! grep -aFq 'P4PERF ENTRY|$lang|' "\$SBX/engine.log" || \
+    if [ "\$rc" != 0 ] || ! grep -aFq 'P4PERF START|$lang|' "\$SBX/engine.log" || \
+       ! grep -aFq 'P4PERF ENTRY|$lang|' "\$SBX/engine.log" || \
        ! grep -aFq 'P4PERF OPEN|$lang|pads|' "\$SBX/engine.log" || \
        ! grep -aFq 'P4PERF PASS|$lang|' "\$SBX/engine.log" || \
        grep -aEq 'P4PERF (ERROR|FAIL)|ReferenceError|TypeError|Syntax error|Component is not ready|Cannot assign to non-existent' "\$SBX/engine.log"; then
         echo "Profile > Playback performance controls failed for $lang:" >&2
         grep -aE 'PlaybackTabContent|QmlWarnings.qml|ReferenceError|TypeError|Syntax error|Component is not ready|Cannot assign to non-existent|engine-ui-hook: (pack|.*delta)' "\$SBX/engine.log" | tail -n 30 >&2 || true
         tail -n 30 "\$SBX/engine.log" >&2
-        tail -n 10 "\$SBX/stream-sync.log" >&2
+        grep -aE '^(Stream Sync:|[^ ]+ [^ ]+ (stream-sync:|mods:))' "\$SBX/stream-sync.log" | tail -n 10 >&2 || true
         exit 1
     fi
     exit 0
@@ -640,7 +644,11 @@ fi
 
 # Keep the boot gate above completely unmodified. These fresh instances run only
 # the installed Engine + stream-sync, with the same offscreen renderer as CQC.
-# The overlay supplies a test driver, not the page, its rows, or EmbeddedMain.
+# stream-sync starts modsResume in parallel with Engine. With no enabled
+# Mods, pkg/mods.StartEnabled removes mods-overlay: a driver placed there
+# can vanish before Qt reads it. Use a new file in the disposable language
+# pack instead. The archive check above ensures this is a stock-only path;
+# no shipped page, row or EmbeddedMain is replaced. Phase 1 has no service.
 log "Phase 3/3: Opening Profile > Playback performance controls in each installed language..."
 for lang in zh-Hans zh-Hant en es; do
     sbx="$WORK/performance-$lang"
@@ -648,10 +656,12 @@ for lang in zh-Hans zh-Hant en es; do
     cp -a "$WORK/installed-data/enginex" "$sbx/data/enginex"
     cp "$WORK/identity540.so" "$sbx/data/enginex/identity540.so"
     printf 'lang=%s\nperformance_mode=standard\n' "$lang" > "$sbx/data/enginex/ui/settings.conf"
-    probe="$sbx/data/enginex/ui/mods-overlay/Skins/Common/Items/QmlWarnings.qml"
+    probe="$sbx/data/enginex/ui/packs/$lang/Skins/Common/Items/QmlWarnings.qml"
+    [ ! -e "$probe" ] || die "Performance: test driver would overwrite an installed file ($lang)"
     mkdir -p "$(dirname "$probe")"
     sed "s/@LANG@/$lang/g" "$SCRIPT_DIR/prime4plus-performance-probe.qml" > "$probe"
     run_qml_engine performance "$lang" "$sbx"
+    [ -s "$probe" ] || die "Performance: sandbox driver disappeared ($lang)"
     settings="$sbx/data/enginex/ui/settings.conf"
     grep -Fxq 'pad_mode_slots=Default,Default,Default,CUSTOM' "$settings" || die "Performance: mode button 4 not saved ($lang)"
     bank='CUE1,LOOP_4,STEM_DRUMS,STEM_VOCAL,CUE2,ROLL_1/2,JUMP_BACK,JUMP_FWD'
