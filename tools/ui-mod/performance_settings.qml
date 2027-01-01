@@ -1,5 +1,7 @@
 	// Shared between settings.conf at boot, a partial deck query, and the
 	// controller response. Apply paired settings together, never via a timer.
+	property bool scStreamStemsAuto: true
+	property bool scPerfSettingsUnsaved: false
 	property bool scKeyPlayHold: false
 	property string scKeyPlayScale: "chromatic"
 	property string scKeyPlayGlide: "off"
@@ -33,6 +35,7 @@
 			const next = typeof fallback === "number" ? Number(value) : String(value)
 			return choices.indexOf(next) >= 0 ? next : otherwise
 		}
+		scStreamStemsAuto = pick("streamStemsAuto", "stream_stems_auto", true, scStreamStemsAuto)
 		scKeyPlayHold = pick("keyPlayHold", "key_play_hold", false, scKeyPlayHold)
 		scKeyPlayScale = pick("keyPlayScale", "key_play_scale", "chromatic", scKeyPlayScale, ["chromatic", "major", "minor"])
 		scKeyPlayGlide = pick("keyPlayGlide", "key_play_glide", "off", scKeyPlayGlide, ["off", "short", "long"])

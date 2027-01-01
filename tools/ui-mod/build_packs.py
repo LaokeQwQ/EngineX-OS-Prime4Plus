@@ -9731,6 +9731,7 @@ SERVICES_MAIN = """
 	function scApplyQuery(query) {
 		if (!query) return
 		const parts = String(query).split("&")
+		let performancePatch = null
 		if (/(?:^|&)(?:colorFxSlots|cfx_slots|colorFxSlot(?:Filter|Echo|Wash|Noise)|cfxSlot[1-4])=/.test(query)) scCfxApplyLegacyQuery(parts)
 		for (let i = 0; i < parts.length; i++) {
 			const eq = parts[i].indexOf("=")
@@ -9826,10 +9827,9 @@ SERVICES_MAIN = """
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "keyShiftPads") scKeyShiftPads = on
 			else if (key === "keyShiftCue") { const c = val === "off" ? 0 : parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
-			else if (typeof scReadPerformance === "function" && /^(?:keyPlayHold|keyPlayScale|keyPlayGlide|keyPlayVocal|buildCurve|buildSpace|wordPitch|wordDecay|relayLatch|mixMemory|gigMemory|dropGuide|vocalRadar|guideA|guideB|guideCueA|guideCueB|radarBars)$/.test(key)) {
-				const patch = {}
-				patch[key] = val
-				scReadPerformance(patch, false)
+			else if (typeof scReadPerformance === "function" && /^(?:keyPlayHold|keyPlayScale|keyPlayGlide|keyPlayVocal|buildCurve|buildSpace|wordPitch|wordDecay|relayLatch|streamStemsAuto|mixMemory|gigMemory|dropGuide|vocalRadar|guideA|guideB|guideCueA|guideCueB|radarBars)$/.test(key)) {
+				if (!performancePatch) performancePatch = {}
+				performancePatch[key] = val
 			}
 			else if (key === "pitchBendBeatJump") scPitchBendBeatJump = on
 			else if (key === "fineTempoMode") scFineTempoMode = on
@@ -9902,7 +9902,17 @@ SERVICES_MAIN = """
 			}
 			else if (key === "rollHideTriplets") root.scRollHideTriplets = on
 			else if (key === "beatFxHidden") root.scBeatFxHidden = val ? val.split(",").map(x => x.trim()).filter(Boolean) : []
-			else if (key.indexOf("padModeSlot") === 0 && key.length === 12) {
+			else if (key === "customPadsSplit") root.scCustomPadsSplit = on
+			else if (key === "customPads" && val) root.scTakeCustomPads(val.split(","))
+			else if (/^customPad(?:[1-9]|1[0-6])$/.test(key) && root.scBoard === "JC11S") {
+				const index = Number(key.slice(9)) - 1
+				if ((index < 8 || root.scCustomPadsSplit) && root.scPadJobAll.indexOf(val) >= 0) {
+					const next = root.scCustomPads.slice()
+					next[index] = val
+					root.scTakeCustomPads(next)
+				}
+			}
+			else if (/^padModeSlot[1-4]$/.test(key)) {
 				const idx = parseInt(key.slice(11)) - 1
 				const valid = root.scPadModeSlotAll
 				if (idx >= 0 && idx < 4 && valid.indexOf(val) >= 0) {
@@ -9917,6 +9927,8 @@ SERVICES_MAIN = """
 				if (pm.length === 4 && pm.every(m => valid.indexOf(m) >= 0)) root.scPadModeSlots = pm
 			}
 		}
+		// A deck swap (A=2&B=1) is valid as a pair, not one side at a time.
+		if (performancePatch) scReadPerformance(performancePatch, false)
 	}
 	function scUiFlush() {
 		if (scUiSending) {
@@ -10341,6 +10353,7 @@ SERVICES_MAIN = """
 	function scApply(v) {
 		// Guarded: the stamps live beside the gate, and a caller without them still applies the reply.
 		const prepWasBlocking = typeof scUsbPrepareStamp === "function" && scUsbPrepareBlocking()
+		if (typeof scPerfSettingsUnsaved !== "undefined") scPerfSettingsUnsaved = !!v.settingsUnsaved
 		if (typeof scSongsCome !== "undefined") scSongsCome = !!v.coming
 		if (typeof scComing !== "undefined" && (scComing || v.coming)) scComing = v.coming && Object.keys(v.coming).length ? v.coming : null
 		scUsbPreparing = !!v.usbPreparing
@@ -10864,7 +10877,7 @@ SERVICES_MAIN = """
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "key_shift_pads") root.scKeyShiftPads = val !== "0" && val !== "false"
 			else if (key === "key_shift_cue") { const c = parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) root.scKeyShiftCue = c }
-			else if (/^(?:key_play_hold|key_play_scale|key_play_glide|key_play_vocal|build_curve|build_space|word_pitch|word_decay|relay_latch|mix_memory|gig_memory|drop_guide|vocal_radar|guide_a|guide_b|guide_cue_a|guide_cue_b|radar_bars)$/.test(key)) performanceFields[key] = val
+			else if (/^(?:key_play_hold|key_play_scale|key_play_glide|key_play_vocal|build_curve|build_space|word_pitch|word_decay|relay_latch|stream_stems_auto|mix_memory|gig_memory|drop_guide|vocal_radar|guide_a|guide_b|guide_cue_a|guide_cue_b|radar_bars)$/.test(key)) performanceFields[key] = val
 			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
 			else if (key === "fine_tempo_mode") root.scFineTempoMode = val === "1" || val === "true"
 			else if (key === "fine_tempo_range") { const r = parseInt(val); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) root.scFineTempoRange = r }
@@ -17204,6 +17217,43 @@ MIXSTREAM_FX_ALL = (
     "Backspin", "Brake", "Crush",
 )
 
+def performance_page():
+    """Build the PRIME 4+ editor from the same catalogue the controller accepts.
+
+    Only labels go through scT; the deck submits one (untranslated) job ID.
+    Keep every existing job editable, including a non-performance assignment.
+    """
+    groups = []
+
+    def group(bank, name, prefix, choices, initial=None, *, labels=None, unit="Beat length", fx=False):
+        jobs = [prefix + k for k in choices]
+        groups.append(dict(bank=bank, name=name, jobs=jobs, labels=labels or choices, unit=unit,
+                           initial=prefix + (choices[0] if initial is None else initial), fx=fx))
+
+    sources = ("Vocal", "Melody", "Bass", "Drums")
+    group(0, "AutoBuildUp", "AUTO_BUILD_UP_", ("4", "8", "16", "32"), "8", fx=True)
+    group(0, "Last Word", "LAST_WORD_", ("1/4", "1/2", "1", "2", "3", "4"), "1", fx=True)
+    group(0, "Vocal Roll", "VOCAL_ROLL_", PAD_STEM_ROLLS, "1/2", fx=True)
+    group(0, "Drum Roll", "DRUM_ROLL_", PAD_STEM_ROLLS, "1/2", fx=True)
+    group(0, "Stem Relay", "STEM_RELAY_", ("VOCAL", "DRUMS", "BASS", "MELODY", "MASHUP"),
+          labels=("Vocal", "Drums", "Bass", "Melody", "Mashup"), unit="Stem part", fx=True)
+    group(1, "Hot Cue", "CUE", tuple(str(n) for n in range(1, 9)), unit="Hot Cue")
+    group(1, "Auto Loop", "LOOP_", PAD_LENGTHS, "4")
+    group(1, "Slip Roll", "ROLL_", PAD_ROLLS, "1/2")
+    for direction, title in (("BACK", "Jump back"), ("FWD", "Jump ahead")):
+        group(1, title, "JUMP_" + direction, ("",) + tuple("_" + n for n in PAD_LENGTHS),
+              labels=("Default",) + PAD_LENGTHS)
+    group(1, "None", "NONE", ("",))
+    group(2, "Stems", "STEM_", PAD_PARTS + ("ACAPELLA", "INSTRUMENTAL"),
+          labels=sources + ("Acapella", "Instrumental"), unit="Stem part")
+    group(2, "Stem Echo", "STEMFX_", PAD_PARTS, labels=sources, unit="Stem part", fx=True)
+    if sorted(job for g in groups for job in g["jobs"]) != sorted(PAD_JOBS):
+        raise ValueError("PRIME 4+ pad editor and controller disagree")
+    page = (HERE / "performance_page.qml").read_text(encoding="utf-8")
+    return (page.replace("@JOB_CATALOG@", json.dumps(groups, separators=(",", ":")))
+            .replace("@SLOT_NAMES@", json.dumps(PAD_MODE_SLOT_LABELS)))
+
+
 def playback_entries(board):
     # Keep the analog output controls and their warning together. Consoles
     # must not offer a player-only output level, even during UI start-up.
@@ -18002,6 +18052,17 @@ PERFORMANCE_MODE_ENTRY = """
 			onSelected: function(index) {
 				if (ids[index] !== root.scPerformanceMode) root.scSetPerformanceMode(ids[index])
 			}
+		},
+		Text {
+			visible: typeof Config !== "undefined" && !!Config.device && Config.device.name === "JC11S"
+			Layout.fillWidth: true
+			Layout.preferredHeight: implicitHeight
+			leftPadding: 24; rightPadding: 24
+			wrapMode: Text.WordWrap
+			font.pixelSize: 20
+			color: "#9ac9de"
+			readonly property bool inUltra: root.scPerformanceMode === "ultra"
+			text: inUltra ? "In Ultra, select Standard to use Performance tools in Profile → Playback." : "Performance tools are in Profile → Playback."
 		},
 """
 
@@ -25485,6 +25546,8 @@ def edits(dev: bool, *, board: str = "JC11S"):
         ],
         **{prefs + f"{name}TabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
+            *([("MotorizedPlatterStart {},", performance_page() + "\t\tMotorizedPlatterStart {},")]
+              if name == "Playback" and board == "JC11S" else []),
             *([("LockPlayingDeck {},", "LockPlayingDeck {}," + DRIVE_PROTECT_ENTRY)] if name == "Safety" else []),
             (f"{last} {{}}", f"{last} {{}}," + entries.rstrip().rstrip(",")),
         ] for name, last, entries in ([
@@ -27873,9 +27936,14 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '    property var pCustomPads: []\n'
         '    property int scCustomPadDecks: 0 // bit n: deck n is in the mode\n'
         '    readonly property bool scHasCustomPads: !!scPadModeSlots && scPadModeSlots.indexOf("CUSTOM") >= 0\n'
-        '    onScHasCustomPadsChanged: { if (scHasCustomPads) scSyncCustomPadsFromState(); else scCustomPadDecks = 0 }\n'
+        '    onScHasCustomPadsChanged: { if (scHasCustomPads) scSyncCustomPadsFromState(); else scLeaveCustomPads() }\n'
         '    onScCustomPadDecksChanged: { scBeatJumpShow(); if (scStemRollCount) scStemRollTick(false, false); if (typeof scRelayModeChanged === "function") scRelayModeChanged() }\n'
         '    function scIsCustomPads(deckPath) { return scCustomPadDecks !== 0 && (scCustomPadDecks & scBeatJumpBit(deckPath)) !== 0 }\n'
+        '    function scLeaveCustomPads() {\n'
+        '        for (let n = 1; n <= 4; ++n) {\n'
+        '            if (scCustomPadDecks & (1 << n)) scSetCustomPads("/Engine/Deck" + n + "/", false)\n'
+        '        }\n'
+        '    }\n'
         '    function scSetCustomPads(deckPath, on) {\n'
         '        const bit = scBeatJumpBit(deckPath)\n'
         '        if (on) {\n'
@@ -28097,7 +28165,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '            if (scBeatJumpShown[n - 1] && !seen[n - 1]) {\n'
         '                scCustomBeatJumpDecks &= ~(1 << n)\n'
         '                scBeatJumpDecks &= ~(1 << n)\n'
-        '                scCustomPadDecks &= ~(1 << n)\n'
+        '                if (scCustomPadDecks & (1 << n)) scSetCustomPads("/Engine/Deck" + n + "/", false)\n'
         '            }\n'
         '        }\n'
         '        scBeatJumpShown = seen\n'
@@ -28105,6 +28173,13 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '    Component.onCompleted: scBeatJumpShow()\n'
         '    onScBeatJumpDecksChanged: scBeatJumpShow()\n'
         '    onScCustomBeatJumpDecksChanged: scBeatJumpShow()\n'
+        '    function scTakePolledPadModes(slots) {\n'
+        '        if (!Array.isArray(slots) || slots.length !== 4 || !slots.every(s => scGlobalConfig.scPadModeSlotAll.indexOf(s) >= 0)) return\n'
+        '        // The JC11S screen publishes the slots. A stale HTTP reply must not drop an active Custom mode.\n'
+        '        if (scGlobalConfig.scPerformanceRequired && scGlobalConfig.scSyncPadModeSlotsFromState()) return\n'
+        '        scGlobalConfig.scPadModeSlots = slots\n'
+        '        if (slots.indexOf("BEAT_JUMP") < 0 && scGlobalConfig.scCustomBeatJumpDecks !== 0) scGlobalConfig.scCustomBeatJumpDecks = 0\n'
+        '    }\n'
         '    function scSyncPadModeSlotsFromState() {\n'
         '        if (!scGlobalConfig.pPadModeSlots || scGlobalConfig.pPadModeSlots.length < 4)\n'
         '            scGlobalConfig.pPadModeSlots = [0, 1, 2, 3].map(i => Planck.getProperty("/GUI/Scripted/EngineXPadModeSlot" + i))\n'
@@ -28125,6 +28200,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '            if (next.indexOf("BEAT_JUMP") < 0 && scGlobalConfig.scCustomBeatJumpDecks !== 0)\n'
         '                scGlobalConfig.scCustomBeatJumpDecks = 0\n'
         '        }\n'
+        '        return true\n'
         '    }\n'
         '    property bool scReverseJogLeft: false\n'
         '    property bool scReverseJogRight: false\n'
@@ -28314,11 +28390,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '                            scGlobalConfig.scMixstreamFx = j.mixstreamFx\n'
         '                        if (Array.isArray(j.customPads) && j.customPads.length === 16 && !scGlobalConfig.pCustomPads.length)\n'
         '                            scGlobalConfig.scTakeCustomPads(j.customPads.map((job, i) => j.customPads[j.customPadsSplit ? i : i % 8]))\n'
-        '                        if (Array.isArray(j.padModeSlots) && j.padModeSlots.length === 4) {\n'
-        '                            scGlobalConfig.scPadModeSlots = j.padModeSlots\n'
-        '                            if (j.padModeSlots.indexOf("BEAT_JUMP") < 0 && scGlobalConfig.scCustomBeatJumpDecks !== 0)\n'
-        '                                scGlobalConfig.scCustomBeatJumpDecks = 0\n'
-        '                        }\n'
+        '                        scGlobalConfig.scTakePolledPadModes(j.padModeSlots)\n'
         '                        scGlobalConfig.scSyncReverseJogFromState()\n'
         '                    } catch (e) {}\n'
         '                }\n'

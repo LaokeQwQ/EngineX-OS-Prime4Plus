@@ -12,6 +12,7 @@
 #      EmbeddedMain/ControlCenter/SplashScreen QML tree with zero QML load/type/runtime
 #      errors, dismisses SplashScreen, and acknowledges boot-ready == boot-token
 #      (boot-stage == ui-ready, safe-mode absent).
+#   3. The first Profile > Playback screen shows a working performance entry in all 4 languages.
 #
 # Usage:
 #   bash tools/az01-packer/verify-prime4plus-qml-boot.sh \
@@ -237,6 +238,27 @@ ENGINEX_ALSA_DIR="$WORK/installed-data/alsa" \
 [ -f "$WORK/installed-data/enginex/bundle/lib/libengine-ui-hook.so" ] || die "install.sh did not install libengine-ui-hook.so"
 [ -d "$WORK/installed-data/enginex/ui/packs/zh-Hans" ] || die "install.sh did not unpack zh-Hans UI pack"
 
+# The Update.img payload was compared byte for byte to this bundle by build-prime4plus.sh.
+# Reconstruct the shipped pages (three are normally deltas) before any sandbox overlays.
+# A damaged delta can otherwise look like a working page via the English fallback.
+python3 -I -B - "$ROOT/tools/ui-mod" "$BUNDLE_TOP/ui-packs.tar" <<'PY'
+import re, sys
+sys.path.insert(0, sys.argv[1])
+from pack_delta import read_archive
+
+files = read_archive(sys.argv[2])
+page = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/PlaybackTabContent.qml"
+for lang in ("en", "zh-Hans", "zh-Hant", "es"):
+    path = f"packs/{lang}/{page}"
+    if path not in files:
+        raise SystemExit(f"Missing {path} in UI archive")
+    names = re.findall(r'\bobjectName\s*:\s*"([^"]+)"', files[path].decode("utf-8"))
+    for name in ("EngineX_PerformanceTools", "EngineX_PerformanceSection", "EngineX_PerformanceSlot"):
+        if names.count(name) != 1:
+            raise SystemExit(f"{path}: expected one {name}, found {names.count(name)}")
+    print(f"    {lang}: Profile > Playback performance controls present in bundle")
+PY
+
 # Helper to mount chroot sandbox inside unshare -Urmnpf.
 write_sandbox_prelude() {
     cat <<'PRELUDE'
@@ -305,7 +327,7 @@ PRELUDE
 # ==============================================================================
 # PHASE 1: Exhaustive 4-language QML compile check vs stock 5.4.0 QRC baseline
 # ==============================================================================
-log "Phase 1/2: Compiling all pack QML files across zh-Hans, zh-Hant, en, es in real Engine 5.4.0 (Qt 6.7.2)..."
+log "Phase 1/3: Compiling all pack QML files across zh-Hans, zh-Hant, en, es in real Engine 5.4.0 (Qt 6.7.2)..."
 
 run_qml_compile_pass() {
     local mode=$1 lang=$2 out_file=$3
@@ -358,6 +380,14 @@ text = text.replace("@BOARD@", board).replace("@URLS@", json.dumps(urls))
 open(out, "w", encoding="utf-8").write(text)
 PY
 
+    run_qml_engine "$mode" "$lang" "$sbx"
+    cp "$sbx/engine.log" "$out_file"
+    rm -rf "$sbx"
+}
+
+run_qml_engine() {
+    local mode=$1 lang=$2 sbx=$3 limit=180
+    if [ "$mode" = performance ]; then limit=120; fi
     local runner=""
     if [ "$USE_QEMU" = "1" ] && [ "$HAS_BINFMT" = "0" ]; then
         runner="/usr/bin/qemu-arm"
@@ -371,8 +401,13 @@ SBX=\$1; STOCK=\$2; UQ=\$3; QA=\$4; QB=\$5; RUNNER=\$6; DECKREPO=\$7
 setup_sandbox_mounts "\$SBX" "\$STOCK" "\$UQ" "\$QA" "\$QB" "\$DECKREPO"
 R="\$SBX/root"
 chroot "\$R" \${RUNNER:+\$RUNNER} /usr/bin/dbus-daemon --config-file=/tmp/dbus-sbx.conf --fork --nopidfile > "\$SBX/dbus.log" 2>&1 || true
+if [ "$mode" = performance ]; then
+    chroot "\$R" /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GOMEMLIMIT=48MiB GOGC=50 \
+        \${RUNNER:+\$RUNNER} /data/enginex/bundle/bin/stream-sync --listen :8080 > "\$SBX/stream-sync.log" 2>&1 &
+    SS_PID=\$!
+fi
 rc=0
-timeout --kill-after=5s 180s chroot "\$R" /usr/bin/env -i \
+timeout --kill-after=5s "${limit}s" chroot "\$R" /usr/bin/env -i \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     HOME=/tmp/enginex-engine-home \
     LD_LIBRARY_PATH=/usr/qt/lib \
@@ -383,6 +418,22 @@ timeout --kill-after=5s 180s chroot "\$R" /usr/bin/env -i \
     QML_IMPORT_PATH=":/Skins::/airAssignments::/ControlSurfaceModules" \
     \${RUNNER:+\$RUNNER} /usr/Engine/Engine -d0 -loggerOptions "Type, Message, Thread, Category, SplitLongLines" \
     > "\$SBX/engine.log" 2>&1 || rc=\$?
+if [ "$mode" = performance ]; then
+    kill "\$SS_PID" 2>/dev/null || true
+    printf '    Profile > Playback ($lang), Engine rc=%s\n' "\$rc"
+    grep -aF 'P4PERF ' "\$SBX/engine.log" || true
+    if ! grep -aFq 'P4PERF ENTRY|$lang|' "\$SBX/engine.log" || \
+       ! grep -aFq 'P4PERF OPEN|$lang|pads|' "\$SBX/engine.log" || \
+       ! grep -aFq 'P4PERF PASS|$lang|' "\$SBX/engine.log" || \
+       grep -aEq 'P4PERF (ERROR|FAIL)|ReferenceError|TypeError|Syntax error|Component is not ready|Cannot assign to non-existent' "\$SBX/engine.log"; then
+        echo "Profile > Playback performance controls failed for $lang:" >&2
+        grep -aE 'PlaybackTabContent|QmlWarnings.qml|ReferenceError|TypeError|Syntax error|Component is not ready|Cannot assign to non-existent|engine-ui-hook: (pack|.*delta)' "\$SBX/engine.log" | tail -n 30 >&2 || true
+        tail -n 30 "\$SBX/engine.log" >&2
+        tail -n 10 "\$SBX/stream-sync.log" >&2
+        exit 1
+    fi
+    exit 0
+fi
 if ! grep -aq "CQC DONE|JC11S-$mode-$lang|" "\$SBX/engine.log"; then
     echo "CQC probe did not complete for $mode/$lang (rc=\$rc):" >&2
     grep -aE 'CQC |ReferenceError|TypeError|Syntax error|Component is not ready|engine-ui-hook: (pack|.*delta)' "\$SBX/engine.log" | tail -n 20 >&2 || true
@@ -390,8 +441,6 @@ if ! grep -aq "CQC DONE|JC11S-$mode-$lang|" "\$SBX/engine.log"; then
     exit 1
 fi
 INNER
-    cp "$sbx/engine.log" "$out_file"
-    rm -rf "$sbx"
 }
 
 run_qml_compile_pass stock zh-Hans "$WORK/cqc-stock.log"
@@ -441,6 +490,9 @@ CRITICAL_READY = (
     "qrc:/Skins/Embedded/Views/ControlCenter/ControlCenter.qml",
     "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/ControlCenterTab.qml",
     "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/DeviceTabContent.qml",
+    "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/PreferencesTabView.qml",
+    "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Base/FlickableTabContent.qml",
+    "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/PlaybackTabContent.qml",
     "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/AboutTabContent.qml",
     "qrc:/Skins/Embedded/Items/SplashScreen.qml",
     "qrc:/Skins/Embedded/Items/Keyboard.qml",
@@ -464,7 +516,7 @@ PY
 # ==============================================================================
 # PHASE 2: Full unmodified PRIME 4+ boot + SplashScreen unlock + boot-ready gate
 # ==============================================================================
-log "Phase 2/2: Booting unmodified PRIME 4+ Data Bundle through stream-sync + engine-ui-guard + /usr/Engine/Engine..."
+log "Phase 2/3: Booting unmodified PRIME 4+ Data Bundle through stream-sync + engine-ui-guard + /usr/Engine/Engine..."
 
 BOOT_SBX="$WORK/boot-sbx"
 mkdir -p "$BOOT_SBX/root" "$BOOT_SBX/data"
@@ -565,4 +617,27 @@ if bad_qml=$(grep -aE 'Type [A-Za-z_][A-Za-z0-9_]* unavailable|Invalid property 
     exit 1
 fi
 
-log "PASS: All 4 UI language packs compiled cleanly and PRIME 4+ Engine 5.4.0 booted to ui-ready with 0 QML errors."
+# Keep the boot gate above completely unmodified. These fresh instances run only
+# the installed Engine + stream-sync, with the same offscreen renderer as CQC.
+# The overlay supplies a test driver, not the page, its rows, or EmbeddedMain.
+log "Phase 3/3: Opening Profile > Playback performance controls in each installed language..."
+for lang in zh-Hans zh-Hant en es; do
+    sbx="$WORK/performance-$lang"
+    mkdir -p "$sbx/root" "$sbx/data"
+    cp -a "$WORK/installed-data/enginex" "$sbx/data/enginex"
+    cp "$WORK/identity540.so" "$sbx/data/enginex/identity540.so"
+    printf 'lang=%s\nperformance_mode=standard\n' "$lang" > "$sbx/data/enginex/ui/settings.conf"
+    probe="$sbx/data/enginex/ui/mods-overlay/Skins/Common/Items/QmlWarnings.qml"
+    mkdir -p "$(dirname "$probe")"
+    sed "s/@LANG@/$lang/g" "$SCRIPT_DIR/prime4plus-performance-probe.qml" > "$probe"
+    run_qml_engine performance "$lang" "$sbx"
+    if [ -s "$sbx/data/performance-preview.png" ]; then
+        previews="${GITHUB_WORKSPACE:-$ROOT}/performance-preview"
+        if ! (mkdir -p "$previews" && cp "$sbx/data/performance-preview.png" "$previews/$lang.png"); then
+            log "Optional $lang preview not saved"
+        fi
+    fi
+    rm -rf "$sbx"
+done
+
+log "PASS: All 4 UI packs compile and open performance controls; PRIME 4+ Engine 5.4.0 reached ui-ready with 0 QML errors."

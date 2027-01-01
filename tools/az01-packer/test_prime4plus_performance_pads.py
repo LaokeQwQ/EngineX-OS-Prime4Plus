@@ -51,7 +51,7 @@ class PrimePerformancePads(unittest.TestCase):
             # A QML object starts with all declared properties. A plain
             # JS "with" object would otherwise leak assignments onto globalThis.
             defaults={k: json.loads(v) for k, v in re.findall(
-                r'^\s*property (?:int|bool|string) (sc(?:KeyPlay|Build|Word|Relay|MixMemory|GigMemory|DropGuide|VocalRadar|Guide|RadarBars|PerformanceSynced)\w*): (true|false|\d+|"[^"]*")\s*$',
+                r'^\s*property (?:int|bool|string) (sc(?:KeyPlay|Build|Word|Relay|MixMemory|GigMemory|DropGuide|VocalRadar|Guide|RadarBars|PerformanceSynced|StreamStemsAuto)\w*): (true|false|\d+|"[^"]*")\s*$',
                 main, re.M)},
             performance=functions(main, "scReadPerformance scPackPerformance scPublishPerformance scStemRollLit scDeckClockTrackNet"),
             controller=dict(re.findall(r"readonly property (?:int|bool|string) (sc\w+): (.+)", bp.PERFORMANCE_CONTROL)),

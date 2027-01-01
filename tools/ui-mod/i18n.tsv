@@ -1161,3 +1161,85 @@ The drive is full, so no Stems can be made for this song.	驱动器已满，无�
 This file could not be added to the library, so no Stems can be made for it.	无法把这个文件加入曲库，因此不能为它生成 Stems。	無法將這個檔案加入曲庫，因此不能為它產生 Stems。	No se pudo añadir este archivo a la biblioteca, así que no se pueden crear Stems para él.
 This song is in the Stems queue already.	这首歌已经在 Stems 队列中。	這首歌已經在 Stems 佇列中。	Esta canción ya está en la cola de Stems.
 Engine could not read this file, so no Stems can be made for it.	Engine 无法读取这个文件，因此不能为它生成 Stems。	Engine 無法讀取這個檔案，因此不能為它產生 Stems。	Engine no pudo leer este archivo, así que no se pueden crear Stems para él.
+# PRIME 4+ / Performance tools
+Performance tools	演出助手	演出助手	Herramientas de actuación
+Collapse	收起	收合	Contraer
+Performance section	功能	功能	Sección
+Pads	打击垫	打擊墊	Pads
+Key Play	Key Play	Key Play	Key Play
+Stem FX	分轨效果	分軌效果	FX de Stems
+A / B	双盘	雙盤	A / B
+Memory	记录	記錄	Historial
+Settings are in memory only. Check free space before restarting.	设置暂未写入磁盘。重启前请检查剩余空间。	設定尚未寫入磁碟。重新啟動前請檢查可用空間。	Ajustes solo en memoria. Comprueba el espacio antes de reiniciar.
+For Stem FX, select Standard in Settings → Device → Performance Mode.	要使用分轨效果，请在「设置 → 设备 → 性能模式」中选择「标准」。	要使用分軌效果，請在「設定 → 裝置 → 效能模式」中選取「標準」。	Para usar FX de Stems, elige Estándar en Ajustes → Dispositivo → Modo de rendimiento.
+Stems is inactive. Check Stems in the console. After leaving Club, restart Engine when stopped.	分轨未运行。请检查网页控制台中的分轨开关。若刚退出俱乐部模式，请在停止演出后重启 Engine。	分軌未執行。請檢查網頁控制台中的分軌開關。若剛離開俱樂部模式，請在停止演出後重新啟動 Engine。	Stems inactivo. Revisa Stems en la consola web. Si saliste del modo Club, reinicia Engine al terminar la sesión.
+Stems FX Pads unavailable on this system.	当前系统无法使用分轨效果打击垫。	目前系統無法使用分軌效果打擊墊。	Los pads de Stems FX no están disponibles en este sistema.
+Enable DSP Guards in the console to use Stem FX.	要使用分轨效果，请在网页控制台开启 DSP Guards。	要使用分軌效果，請在網頁控制台開啟 DSP Guards。	Activa DSP Guards en la consola web para usar FX de Stems.
+Enable Stems FX Pads here, then play a track with the target stem active.	在此开启「分轨效果打击垫」，再播放已分轨的曲目，确保目标声部未静音。	在此開啟「分軌效果打擊墊」，再播放已分軌的曲目，確認目標聲部未靜音。	Activa los pads de Stems FX aquí y reproduce una pista con la parte deseada activa.
+Play a track with prepared Stems. Keep the target part audible.	播放已分轨的曲目，确保目标声部未静音。	播放已分軌的曲目，確認目標聲部未靜音。	Reproduce una pista con Stems preparados y la parte deseada audible.
+Physical mode button	实体模式键（从左到右）	實體模式鍵（從左到右）	Botón físico de modo (de izq. a der.)
+Use default	恢复默认	還原預設	Restablecer
+Set Custom	设为自定义	設為自訂	Personalizar
+Edit pad	打击垫编号	打擊墊編號	Número de pad
+Separate left and right pads	左右两侧不同	左右兩側不同	Separar pads izquierdos y derechos
+Edit side	编辑侧	編輯側	Lado
+Pad group	功能组	功能組	Grupo de pads
+Performance pads	演出效果	演出效果	Actuación
+Deck controls	常用操作	常用操作	Controles del deck
+Pad action	打击垫功能	打擊墊功能	Acción del pad
+Beat length	拍长（拍）	拍長（拍）	Duración (tiempos)
+Stem part	声部	聲部	Parte
+Assigned	已分配	已指派	Asignado
+Assign pad	分配到此垫	指派到此墊	Asignar pad
+Set Custom + assign	设为自定义并分配	設為自訂並指派	Personalizar y asignar
+Press the selected physical mode button without Shift, then use the physical pads.	松开 Shift，按选中的实体模式键，再操作实体打击垫。	放開 Shift，按選取的實體模式鍵，再操作實體打擊墊。	Pulsa el botón físico de modo elegido sin Shift y usa los pads físicos.
+Assign changes this mode button to Custom. All Custom buttons share the pad map.	分配会将选中的模式键设为「自定义」。所有自定义模式键共用这套打击垫。	指派會將選取的模式鍵設為「自訂」。所有自訂模式鍵共用這組打擊墊。	Asignar cambia el botón elegido a Personalizado. Los botones personalizados comparten los mismos pads.
+AutoBuildUp	自动加花	自動加花	AutoBuildUp
+Last Word	尾词回抓	尾詞回抓	Last Word
+Vocal Roll	人声 Roll	人聲 Roll	Roll vocal
+Drum Roll	鼓组 Roll	鼓組 Roll	Roll de batería
+Stem Relay	分轨接力	分軌接力	Relevo de Stems
+Drums	鼓组	鼓組	Batería
+Vocal	人声	人聲	Voz
+Melody	旋律	旋律	Melodía
+Mashup	混搭	混搭	Mashup
+Jump back	向后跳拍	向後跳拍	Salto atrás
+Jump ahead	向前跳拍	向前跳拍	Salto adelante
+Acapella	纯人声	純人聲	Solo voz
+Instrumental	伴奏	伴奏	Instrumental
+Stem Echo	分轨回声	分軌回聲	Eco de Stem
+Hold to shift	按住变调，松手还原	按住變調，放開還原	Mantener para transponer
+Key Play scale	Key Play 音阶	Key Play 音階	Escala de Key Play
+Chromatic	半音阶	半音階	Cromática
+Major	大调	大調	Mayor
+Minor	小调	小調	Menor
+Pitch glide	滑音	滑音	Deslizamiento de tono
+Short	短	短	Corto
+Long	长	長	Largo
+Shift + HOT CUE enters Key Shift. In Chromatic, use PARAMETER to reach 0…+8. Pads 1–8 shift +1…+8. CUE also performs its usual transport action.	Shift + HOT CUE 进入键位变调。半音阶下用 PARAMETER 切到 0…+8 档。垫 1–8 升 1–8 个半音，CUE 归零并保留原播放操作。	Shift + HOT CUE 進入鍵位變調。半音階下用 PARAMETER 切到 0…+8 檔。墊 1–8 升 1–8 個半音，CUE 歸零並保留原播放操作。	Shift + HOT CUE abre Key Shift. En Cromática, usa PARAMETER para ir a 0…+8. Pads 1–8: +1…+8. CUE vuelve a 0 y conserva su función de transporte.
+Vocal only needs a playing vocal stem and bypasses the target Hot Cue.	仅人声变调需要正在播放的人声分轨，不触发指定 Hot Cue。	僅人聲變調需要正在播放的人聲分軌，不觸發指定 Hot Cue。	Solo voz requiere una parte vocal activa y omite el Hot Cue de destino.
+AutoBuildUp curve	自动加花 · 加速曲线	自動加花 · 加速曲線	Curva de AutoBuildUp
+Even	均匀	均勻	Uniforme
+Late	后段加速	後段加速	Al final
+Early	前段加速	前段加速	Al inicio
+AutoBuildUp space	自动加花 · 空间渐进	自動加花 · 空間漸進	Espacio de AutoBuildUp
+Last Word pitch	尾词回抓 · 音高（半音）	尾詞回抓 · 音高（半音）	Tono de Last Word (semitonos)
+Last Word decay	尾词回抓 · 渐弱	尾詞回抓 · 漸弱	Atenuación de Last Word
+Assign an action and beat length in Pads. Hold a physical pad to play. Release to return to the track. Follows Quantize.	在「打击垫」分配功能和拍长。按住实体垫触发，松开回到歌曲当前进度，跟随量化设置。	在「打擊墊」指派功能和拍長。按住實體墊觸發，放開回到歌曲目前進度，跟隨量化設定。	Elige acción y duración en Pads. Mantén el pad físico y suéltalo para volver a la pista. Sigue la cuantización.
+Deck A	A 盘	A 盤	Deck A
+Deck B	B 盘	B 盤	Deck B
+Stem Relay latch	分轨接力 · 按下锁定	分軌接力 · 按下鎖定	Fijar relevo de Stems
+Double Drop guide	双 Drop 提示	雙 Drop 提示	Guía de doble Drop
+A · Hot Cue	A 盘目标 Hot Cue	A 盤目標 Hot Cue	Hot Cue de A
+B · Hot Cue	B 盘目标 Hot Cue	B 盤目標 Hot Cue	Hot Cue de B
+Vocal Radar	人声雷达	人聲雷達	Radar vocal
+Look ahead (bars)	提前查看（小节）	提前查看（小節）	Anticipación (compases)
+Deck hints are hidden in Minimal. Select Standard in Settings → Device → Performance Mode.	精简模式不显示盘头提示。请在「设置 → 设备 → 性能模式」中选择「标准」。	精簡模式不顯示盤頭提示。請在「設定 → 裝置 → 效能模式」中選取「標準」。	El modo Mínimo oculta las guías. Elige Estándar en Ajustes → Dispositivo → Modo de rendimiento.
+Return to the waveforms for deck hints. Drop needs two Hot Cues. Radar needs vocal analysis for both decks.	回到波形页看盘头提示。双 Drop 需要两盘目标 Hot Cue，人声雷达需要两首歌的人声分析数据。	回到波形頁看盤頭提示。雙 Drop 需要兩盤目標 Hot Cue，人聲雷達需要兩首歌的人聲分析資料。	Vuelve a las ondas para ver las guías. Drop requiere dos Hot Cues. El radar necesita el análisis vocal de ambas pistas.
+Mix Memory	混音记忆	混音記憶	Memoria de mezclas
+Gig Memory	全场选歌记忆	全場選歌記憶	Memoria de la sesión
+Auto Stems for streams	流媒体自动分轨	串流自動分軌	Stems automáticos en streaming
+Auto Stems uses a paired computer and Instant Stems for fully cached personal tracks. View history, suggestions and scenes in the web console.	自动分轨需配对电脑并启用即时 Stems，仅处理已完整缓存的个人曲目。历史记录、选歌推荐和场景管理在网页控制台中查看。	自動分軌需配對電腦並啟用即時 Stems，僅處理已完整快取的個人曲目。歷史記錄、選曲建議和場景管理請至網頁控制台查看。	Stems automáticos requiere ordenador vinculado, Instant Stems y pistas personales en caché completa. Consulta historial, sugerencias y escenas en la consola web.
+In Ultra, select Standard to use Performance tools in Profile → Playback.	极速模式未加载演出助手。如需使用，请选择「标准」，再到「配置 → 播放」打开。	極速模式未載入演出助手。如需使用，請選取「標準」，再到「設定檔 → 播放」開啟。	En Ultra, elige Estándar para acceder a las herramientas de actuación en Perfil → Reproducción.
+Performance tools are in Profile → Playback.	演出助手位于「配置 → 播放」。	演出助手位於「設定檔 → 播放」。	Las herramientas de actuación están en Perfil → Reproducción.
+Shift vocal only	仅人声变调	僅人聲變調	Transponer solo la voz

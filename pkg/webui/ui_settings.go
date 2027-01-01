@@ -2745,7 +2745,7 @@ func canonicalStreamSortRole(name string) (string, bool) {
 // poll); only the Ultra pack bakes its language, so the console asks for a
 // restart there.
 func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
+	q, queryErr := url.ParseQuery(r.URL.RawQuery)
 	if r.Body != nil && strings.Contains(r.Header.Get("Content-Type"), "application/json") {
 		var body map[string]any
 		r.Body = http.MaxBytesReader(w, r.Body, jsonBodyLimit)
@@ -2762,6 +2762,11 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 				q.Set(k, fmt.Sprint(v))
 			}
 		}
+	}
+	padEdit, padStatus := parsePerformancePadEdit(r, q, queryErr)
+	if padStatus != 0 {
+		s.failUI(w, padStatus, errors.New("invalid custom pad edit"))
+		return
 	}
 	if q.Has("applyScene") && !s.guardPerformanceScene(w, r) {
 		return
@@ -2853,7 +2858,7 @@ func (s *Server) uiUpdate(w http.ResponseWriter, r *http.Request) {
 		s.failUI(w, 400, errors.New("invalid setting"))
 		return
 	}
-	if !v.updatePerformanceSettings(q) || bad("fanMode", q.Get("fanMode"), uiFanModes) || bad("perfProfile", q.Get("perfProfile"), uiPerfProfiles) ||
+	if !padEdit.apply(&v) || !v.updatePerformanceSettings(q) || bad("fanMode", q.Get("fanMode"), uiFanModes) || bad("perfProfile", q.Get("perfProfile"), uiPerfProfiles) ||
 		!s.updateLegacyColorFxSlots(&v, q) {
 		s.uiMu.Unlock()
 		s.failUI(w, 400, errors.New("invalid setting"))

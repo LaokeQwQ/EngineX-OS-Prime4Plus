@@ -119,6 +119,7 @@ jobs:
             tools/az01-packer/test_settings_copy_ui.py \
             tools/az01-packer/test_prime4plus_scheduler.py \
             tools/az01-packer/test_prime4plus_performance_pads.py \
+            tools/az01-packer/test_prime4plus_performance_page.py \
             tools/az01-packer/test_prime4plus_key_play.py \
             tools/az01-packer/test_prime4plus_relay.py \
             tools/az01-packer/test_prime4plus_guide.py \
@@ -589,6 +590,15 @@ jobs:
           sudo bash tools/az01-packer/verify-prime4plus-qml-boot.sh \
             --fw-img "$FW_IMG" \
             --bundle "$BUNDLE"
+
+      - name: Keep simulated on-deck previews for manual review
+        if: always() && hashFiles('performance-preview/*.png') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: prime4plus-performance-preview-${{ github.sha }}
+          path: performance-preview/*.png
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Sign & verify release manifest (SHA256SUMS.txt.sig)
         if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
