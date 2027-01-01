@@ -1,5 +1,5 @@
 // Sandbox only. Replaces QmlWarnings, not EmbeddedMain or the Playback page.
-// Enter through the shipped button and inspect its first section. No settings changes.
+// Use the installed page and save one pad into the disposable sandbox only.
 import QtQuick
 import QtQuick.Window
 import Planck
@@ -17,6 +17,8 @@ Item {
     property int ticks: 0
     property int retries: 0
     property bool captured: false
+    property int sectionIndex: 0
+    readonly property var panels: ["Slot", "Key", "FX", "Pair", "Memory"]
 
     function finish(result) {
         tick.stop()
@@ -109,8 +111,46 @@ Item {
                     probe.captured = true
                 })) captured = true
             } catch (e) { captured = true }
-        } else if (captured || ticks >= 8) {
-            finish("PASS")
+        } else if (step === 4) {
+            if (!captured && ticks < 8) return
+            const entry = find(page, "EngineX_PerformanceAssign")
+            check(!!entry && !!entry.visible, "pad assignment is unreachable")
+            check(root.scPadModeSlots.join(",") === "Default,Default,Default,Default", "opening editor changed modes")
+            check(root.scCustomPads[0] === "CUE1" && !root.scStemsFx, "opening editor changed pads or effects")
+            // Scroll, then click the actual nested PrefsEntryButton. The fixture is
+            // a fresh /data copy, never the boot gate or an installed unit.
+            const y = entry.mapToItem(page.contentItem, 0, 0).y
+            page.contentY = Math.min(page.contentHeight - page.height, Math.max(0, y - 100))
+            step = 5
+        } else if (step === 5) {
+            const entry = find(page, "EngineX_PerformanceAssign")
+            const button = find(entry, "EntryButton")
+            if (!expectRows(entry, button, "assignment button not usable")) return
+            button.clicked()
+            step = 6
+        } else if (step === 6) {
+            if (root.scUiPending > 0) return
+            check(root.scPadModeSlots[3] === "CUSTOM" && root.scCustomPads[0] === "AUTO_BUILD_UP_8", "single pad change not applied")
+            check(!root.scPerfSettingsUnsaved && !root.scStemsFx, "not persisted or FX switched without asking")
+            page.contentY = page.originY
+            console.warn("P4PERF ASSIGN|" + lang + "|4/1|")
+            step = 7
+        } else if (step === 7) {
+            const tab = find(page, "EngineX_PerformanceSection")
+            if (!onScreen(tab)) return
+            sectionIndex++
+            tab.selected(sectionIndex)
+            step = 8
+        } else if (step === 8) {
+            const item = find(page, "EngineX_Performance" + panels[sectionIndex])
+            if (!item || !item.visible || item.width <= 0 || item.height <= 0) {
+                if (++retries >= 40) throw new Error("did not open " + panels[sectionIndex])
+                return
+            }
+            console.warn("P4PERF PANEL|" + lang + "|" + panels[sectionIndex] + "|")
+            retries = 0
+            if (sectionIndex + 1 < panels.length) step = 7
+            else finish("PASS")
         }
     }
 

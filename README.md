@@ -50,11 +50,13 @@
 
 <a id="prime-news"></a>
 
-## 5.4.0.6-r1 · 演出功能
+## 5.4.0.6-r2 · 机身演出助手
 
 [完整操作指南与示例](./PRIME4PLUS-performance.zh-CN.md) · [English guide](./PRIME4PLUS-performance.en.md)
 
-这些功能对应 **`v5.4.0.6-r1`**，不在无修订号的 `v5.4.0.6` 中。以本分支签名发布页列出的完整标签为准。
+**在碟机上打开「配置 → 播放」，第一行点「演出助手 → 打开」。** r2 可直接编辑打击垫、Key Play、分轨效果、双盘和记录，不用先连手机。r1 只有同名网页入口；只显示基础版本号 `5.4.0.6` 不能确认修订号。
+
+**试一个垫：** 在「打击垫」选实体模式键和垫号，选「演出效果 → 自动加花 → 8 拍」，确认后分配。在「分轨效果」开启「分轨效果打击垫」，播放鼓组未静音的已分轨曲目。松开 Shift，短按刚才的实体模式键，再按住对应打击垫。升级和打开菜单都不会自动改布局。极速模式下请先切回标准。
 
 - **按住打击垫演奏**：AutoBuildUp（自动加花）让鼓组在 4、8、16 或 32 拍内逐渐加密。Last Word 回抓刚唱过的人声，可以变调和渐弱。Stem Relay 在指定的两台碟轨之间交接声部。
 - **Key Play**：原有 Key Shift 四档不变，另可选按住或锁定、大调或小调、滑音及仅人声变调。
@@ -284,6 +286,8 @@ sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
 **[Download the signed PRIME 4+ release](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest)** · [简体中文](./PRIME4PLUS.zh-CN.md) · [English](./README.en.md) · [Report an issue with this edition](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/issues)
 
 Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same PRIME 4+ release, not the upstream catalog. Back up your music, library and settings first: initial installation may erase internal storage.
+
+**PRIME 4+ edition 5.4.0.6-r2:** Open **Performance tools** at the top of **Profile → Playback** to edit Pads, Key Play, Stem FX, A / B and Memory on the unit.
 
 <sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition.</sub>
 

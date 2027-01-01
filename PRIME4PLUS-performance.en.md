@@ -1,10 +1,38 @@
-# PRIME 4+ performance tools (5.4.0.6-r1)
+# PRIME 4+ performance tools (5.4.0.6-r2)
 
 [简体中文](./PRIME4PLUS-performance.zh-CN.md) · **English** · [PRIME 4+ release guide](./README.en.md)
 
-> **Denon DJ PRIME 4+ (JC11S) only.** These additions target v5.4.0.6-r1, not the 5.4.0.6 baseline. That release already has Key Shift, Vocal Roll and Drum Roll. This guide describes the controls and their limits, not hardware acceptance results.
+> **Denon DJ PRIME 4+ (JC11S) only.** The on-deck Performance tools entry is new in r2. In r1 the entry was only in the Web Console. The 5.4.0.6 baseline already had Key Shift, Vocal Roll and Drum Roll. These instructions are not a hardware acceptance report.
 
-## Where to start
+## Set up directly on the PRIME 4+
+
+Open Control Center and go to **Profile → Playback**. Tap **Open** beside **Performance tools** on the first row. Opening or collapsing the editor does not assign a pad, stop playback or apply a scene. The update keeps your layout.
+
+| Section | On the unit |
+| --- | --- |
+| **Pads** | Pick a physical mode button, side and pad. Assign AutoBuildUp, Last Word, Vocal Roll, Drum Roll, Stem Relay or a standard action. |
+| **Key Play** | Set Key Shift, target Hot Cue, hold, chromatic/major/minor scale, glide and vocal-only pitch. |
+| **Stem FX** | Enable Stems FX Pads. Adjust build curve, space, last-word pitch and decay. |
+| **A / B** | Choose decks, relay latch, Double Drop target cues, Vocal Radar and look-ahead. Choosing the opposite deck swaps the pair. |
+| **Memory** | Toggle Mix Memory, Gig Memory and Auto Stems for streams. Full history, recommendations, scenes and computer pairing remain in the Web Console. |
+
+### Try a single pad
+
+1. Stop all decks and release the pads. Note the old mode and pad assignments or save a personal scene in the Web Console first.
+2. Open **Performance tools → Pads**. Check the **Physical mode button** (1–4 from left to right) and **Edit pad** (1–8). If no button is Custom, the editor starts at button 4 and pad 1 without saving anything.
+3. Choose **Performance pads → AutoBuildUp → 8**. Check the old and new actions, then tap **Set Custom + assign**, or **Assign pad** if the button is already Custom. To activate an existing map without editing any pads, tap **Set Custom** beside the mode button instead. All Custom buttons use the same map. The two sides share it unless **Separate left and right pads** is enabled.
+4. In **Stem FX**, turn on **Stems FX Pads**. Leave DSP Guards enabled. Play a track with prepared Stems and audible drums.
+5. Return to the waveform. **With Shift released, tap the physical mode button you picked, then hold the assigned physical pad.** Release to return to the current position in the track. Custom tiles on the screen are indicators. Pads 5–8 in regular Stems mode still use Echo.
+
+**Want to check without remapping?** Open **Key Play** and look for the scale and pitch glide controls. When Key Shift is enabled, press **Shift + HOT CUE** and use **PARAMETER** in Chromatic to reach 0…+8. Pads 1–8 shift +1…+8 semitones. The physical CUE button retains its transport action.
+
+**Missing controls or no effect?**
+
+- If the Web Console shows **v5.4.0.6 r1**, check **Settings → About / Update** for the r2 release from this fork. The base version alone does not identify the revision. No factory reset is needed.
+- Check **Settings → Device → Performance Mode**. Ultra omits the full interface. Minimal hides deck hints. For Stem FX, return to **Standard** when stopped and follow any restart prompt. If Stems remains inactive after leaving Club, restart Engine after your set.
+- Check that the chosen mode button is Custom, the pad has an assignment, and you selected the mode on the correct deck layer. Check Stems FX Pads, DSP Guards, and the state of the target stem. With Quantize on, the effect follows the beat grid.
+
+## Web Console
 
 Connect a phone or computer to the same network as the unit and open `http://<deck-ip>:8080`. These are **Web Console** paths. Instructions marked “on the unit” refer to the PRIME 4+ itself.
 
@@ -16,9 +44,9 @@ Connect a phone or computer to the same network as the unit and open `http://<de
 | Save, preview or apply a layout | **Deck → Performance tools → Performance scenes** |
 | Set up a computer for live Stems and personal streams | **Deck → Stems** |
 
-**Try it first:** Stop all decks and release the pads. Under **Performance scenes**, name and save your current settings so you can restore them. Choose **Festival → Preview changes → Apply scene** and confirm. This sets slot 4 to Custom with the same layout on both sides. It also sets Last Word to +7 semitones with Fade out enabled. The defaults below refer to initial settings before applying a scene. Prepare Stems as described below, select that mode on the unit and hold pad 1 for an eight-beat drum build. Release it to hear the live drums again. Applying a scene does not generate Stems.
+**Optional: apply a full layout.** Stop all decks and release the pads. Under **Performance scenes**, name and save your current settings so you can restore them. Choose **Festival → Preview changes → Apply scene** and confirm. This sets slot 4 to Custom with the same layout on both sides. It also sets Last Word to +7 semitones with Fade out enabled. The defaults below refer to initial settings before applying a scene. Prepare Stems as described below, select that mode on the unit and hold pad 1 for an eight-beat drum build. Release it to hear the live drums again. Applying a scene does not generate Stems.
 
-## Prepare the Custom pads
+## Prepare Custom pads from the Web Console
 
 1. **On the unit**, enable Stems and **Profile → Playback → Stems FX Pads**. In the Web Console, leave DSP Guards (`dsp-guards`) on under **EngineX features → Audio and system**.
 2. Under **Jog wheels, tempo, pads**, set a **Pad mode slot** (1–4) to **Custom**. Under **Pads in Custom**, tap a pad and choose its job and length or stem. Both sides share eight assignments unless you turn on **Left and right different**. Multiple Custom slots use the same layout.

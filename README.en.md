@@ -57,11 +57,13 @@ The example wallpaper uses two extracted accents (`#fca887` and `#eedc13`), smok
 
 <a id="current"></a>
 
-## 5.4.0.6-r1 · Performance tools
+## 5.4.0.6-r2 · Performance tools on the unit
 
 [Setup, controls and examples](./PRIME4PLUS-performance.en.md) · [中文操作指南](./PRIME4PLUS-performance.zh-CN.md)
 
-These controls are for **`v5.4.0.6-r1`**, not the unnumbered `v5.4.0.6` baseline. Check the full tag on this fork’s signed release page.
+**On the unit, go to Profile → Playback. Tap Open next to Performance tools on the first row.** In r2, edit Pads, Key Play, Stem FX, A / B and Memory without a phone. In r1 the entry was in the Web Console only. Check the revision as well as the base version `5.4.0.6`.
+
+**Try one pad:** Choose a mode button and a pad under Pads, select Performance pads → AutoBuildUp → 8 and confirm the assignment. Turn on Stems FX Pads under Stem FX. Play a prepared track with audible drums. Release Shift, tap the chosen physical mode button and hold the assigned pad. Updating and opening the menu leave your layout alone. Switch from Ultra to Standard to use the editor.
 
 - **Custom pads:** Hold AutoBuildUp for a 4, 8, 16 or 32 beat drum build. Last Word recalls the preceding vocal with optional pitch and decay. Stem Relay hands individual parts between two selected decks.
 - **Key Play:** Keep the four Key Shift banks or use major/minor scales, hold/latch, glide and vocal-only pitch.

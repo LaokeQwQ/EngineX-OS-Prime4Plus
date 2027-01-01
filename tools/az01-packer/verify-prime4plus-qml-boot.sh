@@ -631,6 +631,10 @@ for lang in zh-Hans zh-Hant en es; do
     mkdir -p "$(dirname "$probe")"
     sed "s/@LANG@/$lang/g" "$SCRIPT_DIR/prime4plus-performance-probe.qml" > "$probe"
     run_qml_engine performance "$lang" "$sbx"
+    settings="$sbx/data/enginex/ui/settings.conf"
+    grep -Fxq 'pad_mode_slots=Default,Default,Default,CUSTOM' "$settings" || die "Performance: mode button 4 not saved ($lang)"
+    grep -Eq '^custom_pads=AUTO_BUILD_UP_8,([^,]+,){7}CUE1,([^,]+,){6}[^,]+$' "$settings" || die "Performance: first pad or hidden bank mismatch ($lang)"
+    log "Verified $lang: persisted slot 4 and pad 1; hidden right bank retained"
     if [ -s "$sbx/data/performance-preview.png" ]; then
         previews="${GITHUB_WORKSPACE:-$ROOT}/performance-preview"
         if ! (mkdir -p "$previews" && cp "$sbx/data/performance-preview.png" "$previews/$lang.png"); then

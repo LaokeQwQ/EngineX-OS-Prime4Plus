@@ -31,12 +31,17 @@ class PerformancePage(unittest.TestCase):
         cls.screen = inserted("Skins/Embedded/EmbeddedMain.qml")
         cls.controller = inserted("ControlSurfaceModules/ControlSurfaceModules/GlobalAssignmentConfig.qml")
         cls.page = inserted(cls.profile)
+        cls.actions = inserted("ControlSurfaceModules/ControlSurfaceModules/ActionPads.qml")
+        cls.mode = inserted("ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml")
 
     def test_first_row_on_prime4plus_only_and_deferred_actions(self):
         page = self.page
         self.assertIn('objectName: "EngineX_PerformanceTools"', page)
         self.assertLess(page.index("EngineX_PerformanceTools"), page.index("MotorizedPlatterStart {}"))
+        self.assertNotRegex(page, r"\bproperty\s+\w+\s+(?:right|left|top|bottom|anchors|children)\s*:")
         self.assertIn('text: "Performance tools"', page)
+        self.assertIn("editor.selectedSlot = editor.slot", page)
+        self.assertIn("root.scKeyPlayVocal && root.scHasStemsFx", page)
         self.assertIn('onClicked: expanded = !expanded', page)
         self.assertIn("active: scPerformanceTools.expanded", page)
         self.assertNotIn("scCall(", page[:page.index("active: scPerformanceTools.expanded")])
@@ -82,7 +87,7 @@ class PerformancePage(unittest.TestCase):
         for src, names in (
             (self.screen, "scApplyQuery scReadPerformance scSameItems scTakeCustomPads"),
             (self.page, "assignPad chooseDeck"),
-            (self.controller, "scSyncPadModeSlotsFromState scTakePolledPadModes scBeatJumpBit scSetCustomPads scLeaveCustomPads"),
+            (self.controller, "scSyncPadModeSlotsFromState scTakePolledPadModes scRefreshPressedPad scBeatJumpBit scSetCustomPads scLeaveCustomPads"),
         ):
             for name in names.split():
                 data[name] = method(src, name)
@@ -96,7 +101,7 @@ class PerformancePage(unittest.TestCase):
     def test_selection_side_and_optimistic_updates(self):
         self.run_node(r"""
 const original = root.scCustomPads.slice();
-const draft = {slot:3, pad:0, right:false, target:"AUTO_BUILD_UP_8"};
+const draft = {slot:3, pad:0, editRight:false, target:"AUTO_BUILD_UP_8"};
 const assign = bind("assignPad", draft);
 assert.deepEqual(sent, []);
 assign();
@@ -107,7 +112,7 @@ draft.pad=1; draft.target="VOCAL_ROLL_1/4"; assign();
 assert.equal(sent[1],"customPad2=VOCAL_ROLL_1%2F4");
 assert.deepEqual(root.scCustomPads.slice(0,2), ["AUTO_BUILD_UP_8","VOCAL_ROLL_1/4"]);
 root.scApplyQuery("customPadsSplit=1");
-draft.right=true; draft.pad=7; draft.target="STEM_RELAY_BASS"; assign();
+draft.editRight=true; draft.pad=7; draft.target="STEM_RELAY_BASS"; assign();
 assert.equal(sent[2],"customPad16=STEM_RELAY_BASS");
 assert.equal(root.scCustomPads[15],"STEM_RELAY_BASS");
 root.scApplyQuery("customPadsSplit=0");
@@ -158,6 +163,27 @@ assert.equal(scope.scCustomPadDecks,0);
 assert.deepEqual(seen,[[1, true],[3,true]].map(([n,v])=>["/Engine/Deck"+n+"/Stems/InstrumentalEcho",v]));
 scope.scLeaveCustomPads();
 assert.equal(seen.length,2);
+""")
+
+    def test_physical_press_uses_the_new_assignment_before_next_slow_poll(self):
+        self.assertLess(self.mode.index("globalConfig.scSyncPadModeSlotsFromState()"),
+                        self.mode.rindex("globalConfig.scPadModeSlot(model.index)"))
+        self.assertLess(self.actions.index("globalConfig.scRefreshPressedPad(deckConfig, actionPad.padIndex)"),
+                        self.actions.index("globalConfig.scPadJob(deckConfig, actionPad.padIndex)"))
+        self.run_node(r"""
+let changes=0;
+const pads=Array.from({length:16},()=>({translator:{value:(1+input.jobs.indexOf("CUE1"))/128}}));
+const g={pCustomPads:pads,scCustomPads:Array(16).fill("CUE1"),scPadJobAll:input.jobs,
+    scIsCustomPads:path=>path==="/Engine/Deck2/",scSyncCustomPadsFromState(){changes++}};
+g.scRefreshPressedPad=bind("scRefreshPressedPad",g);
+const deck={name:"Right",activeDeckPath:"/Engine/Deck2/"};
+g.scRefreshPressedPad(deck, 3);
+pads[10].translator.value=(1+input.jobs.indexOf("AUTO_BUILD_UP_8"))/128;
+g.scRefreshPressedPad({...deck,name:"Left"},3);
+g.scRefreshPressedPad({...deck,activeDeckPath:"/Engine/Deck4/"},3);
+assert.equal(changes,0);
+g.scRefreshPressedPad(deck,3);
+assert.equal(changes,1);
 """)
 
     def test_late_http_cannot_clear_live_slot(self):

@@ -31414,6 +31414,14 @@ for (const [width, narrow] of [[679, true], [752, true], [1003, true], [976, fal
     # A spin box shows only where the buttons do not fit (Reverb Off Tail, four values, in Spanish at 110 % on 800 px). "+" takes the next
     # value, so every list of sizes or levels runs from the smallest to the largest and stops there.
     LEVELS = {
+        "Physical mode button": [1, 2, 3, 4],
+        "Edit pad": [1, 2, 3, 4, 5, 6, 7, 8],
+        "Last Word pitch": [-12, -5, 0, 7, 12],
+        "Deck A": [1, 2, 3, 4],
+        "Deck B": [1, 2, 3, 4],
+        "A · Hot Cue": [1, 2, 3, 4, 5, 6, 7, 8],
+        "B · Hot Cue": [1, 2, 3, 4, 5, 6, 7, 8],
+        "Look ahead (bars)": [8, 16, 32],
         "UI Scale": [75, 80, 85, 90, 95, 100, 105, 110],
         "Pad LED Brightness": [20, 40, 60, 80, 100],
         "StageLinQ Timeout": [5, 10, 15, 20, 30],

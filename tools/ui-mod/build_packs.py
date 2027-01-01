@@ -9904,6 +9904,7 @@ SERVICES_MAIN = """
 			else if (key === "beatFxHidden") root.scBeatFxHidden = val ? val.split(",").map(x => x.trim()).filter(Boolean) : []
 			else if (key === "customPadsSplit") root.scCustomPadsSplit = on
 			else if (key === "customPads" && val) root.scTakeCustomPads(val.split(","))
+			// Hardware reason: only JC11S has the 16-job performance editor and local single-pad writer.
 			else if (/^customPad(?:[1-9]|1[0-6])$/.test(key) && root.scBoard === "JC11S") {
 				const index = Number(key.slice(9)) - 1
 				if ((index < 8 || root.scCustomPadsSplit) && root.scPadJobAll.indexOf(val) >= 0) {
@@ -17250,8 +17251,8 @@ def performance_page():
     if sorted(job for g in groups for job in g["jobs"]) != sorted(PAD_JOBS):
         raise ValueError("PRIME 4+ pad editor and controller disagree")
     page = (HERE / "performance_page.qml").read_text(encoding="utf-8")
-    return (page.replace("@JOB_CATALOG@", json.dumps(groups, separators=(",", ":")))
-            .replace("@SLOT_NAMES@", json.dumps(PAD_MODE_SLOT_LABELS)))
+    return (page.replace("[] /* @JOB_CATALOG@ */", json.dumps(groups, separators=(",", ":")))
+            .replace("[] /* @SLOT_NAMES@ */", json.dumps(PAD_MODE_SLOT_LABELS)))
 
 
 def playback_entries(board):
@@ -25002,8 +25003,11 @@ def edits(dev: bool, *, board: str = "JC11S"):
                      .replace("@TIDAL_PAIRING@", TIDAL_PAIRING_530)
                      .replace("@TIDAL_LOGIN_PENDING@", "\tproperty bool scTidalLoginPending: false")
                      .replace("@SERVER_INPUT@", SERVER_INPUT))
+    performance_rows = []
     if board == "JC11S":
         services_main += PRIME_PERFORMANCE
+        # The editor shares the first lazy run but must precede stock playback rows.
+        performance_rows = [("MotorizedPlatterStart {},", performance_page().rstrip() + ",\n\t\tMotorizedPlatterStart {},")]
     services = (services_main + FX_CONTROLLER + SETTINGS_COPY_MAIN + AUTO_MIX_MAIN).replace("@ICONS@", "Skins/UIKit/Icons") \
         .replace("@ART_PLACEHOLDER@", ART_PLACEHOLDER_53) + SMART_SYNC_MAIN
     out = PatchDict({
@@ -25546,8 +25550,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         ],
         **{prefs + f"{name}TabContent.qml": [
             ('import "Entries"\n', 'import QtQuick.Layouts 1.12\nimport "Entries"\nimport "Entries/Base" as EntryBase\nimport Planck 1.0\n'),
-            *([("MotorizedPlatterStart {},", performance_page() + "\t\tMotorizedPlatterStart {},")]
-              if name == "Playback" and board == "JC11S" else []),
+            *(performance_rows if name == "Playback" else []),
             *([("LockPlayingDeck {},", "LockPlayingDeck {}," + DRIVE_PROTECT_ENTRY)] if name == "Safety" else []),
             (f"{last} {{}}", f"{last} {{}}," + entries.rstrip().rstrip(",")),
         ] for name, last, entries in ([
@@ -27956,9 +27959,18 @@ def edits(dev: bool, *, board: str = "JC11S"):
         '        const next = on ? (scCustomPadDecks | bit) : (scCustomPadDecks & ~bit)\n'
         '        if (next !== scCustomPadDecks) scCustomPadDecks = next\n'
         '    }\n'
+        '    // A tap can follow Apply before the low-frequency controller poll.\n'
+        '    // Read just the pressed slot in the steady state; never write from a lamp binding.\n'
+        '    function scRefreshPressedPad(deck, number) {\n'
+        '        if (!scIsCustomPads(deck.activeDeckPath) || number < 1 || number > 8) return\n'
+        '        const i = (deck.name === "Right" ? 8 : 0) + number - 1\n'
+        '        const p = pCustomPads[i]\n'
+        '        const job = p && p.translator && scPadJobAll[Math.round(p.translator.value * 128) - 1]\n'
+        '        if (!job || job !== scCustomPads[i]) scSyncCustomPadsFromState()\n'
+        '    }\n'
         '    function scSyncCustomPadsFromState() {\n'
         '        if (!scHasCustomPads) return\n'
-        '        if (scGlobalConfig.pCustomPads.length !== 16) {\n'
+        '        if (scGlobalConfig.pCustomPads.length !== 16 || scGlobalConfig.pCustomPads.some(p => !p || !p.translator)) {\n'
         '            const p = []\n'
         '            for (let i = 0; i < 16; i++) {\n'
         '                const one = Planck.getProperty("/GUI/Scripted/EngineXCustomPad" + i)\n'
@@ -28864,6 +28876,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         "                            const wasBank = module.scBeatJumpOn\n"
         "                            if (wasBank) globalConfig.scSetBeatJump(deckConfig.activeDeckPath, false)\n"
         "                            if (module.scKeyShiftOn && typeof globalConfig.scSetKeyShift === \"function\") globalConfig.scSetKeyShift(deckConfig.activeDeckPath, false)\n"
+        '                            if (typeof globalConfig !== "undefined" && globalConfig && globalConfig.scPerformanceRequired && typeof globalConfig.scSyncPadModeSlotsFromState === "function") globalConfig.scSyncPadModeSlotsFromState()\n'
         "                            const customMode = (typeof globalConfig !== \"undefined\" && globalConfig && typeof globalConfig.scPadModeSlot === \"function\")\n"
         "                                ? globalConfig.scPadModeSlot(model.index) : \"Default\"\n"
         "                            const wasCustomPads = !!module.scCustomPadsOn\n"
@@ -29102,6 +29115,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
         "                                scKeyHeldCue = module.scKeyShiftPadPress(actionPad.padIndex, !!globalConfig.shift)\n"
         "                            return\n"
         "                        }\n"
+        '                        if (value > 0 && assignmentEnabled && globalConfig.scPerformanceRequired && globalConfig.scCustomPadDecks && typeof globalConfig.scRefreshPressedPad === "function" && !scJobHeld) globalConfig.scRefreshPressedPad(deckConfig, actionPad.padIndex)\n'
         "                        const scJob = typeof globalConfig.scPadJob === \"function\" ? globalConfig.scPadJob(deckConfig, actionPad.padIndex) : null\n"
         "                        if (scJob && (value > 0 || !scStockHeld)) {\n"
         "                            if (assignmentEnabled && value > 0 && !scJobHeld) scJobHeld = globalConfig.scPadJobPress(scJob, deckConfig.activeDeckPath, scJobOut, channel, value, timestamp)\n"

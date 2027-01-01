@@ -92,7 +92,7 @@ class Intro:
             home, guide = ("专版首页", "演出指南") if self.lang == "s" else ("專版首頁", "演出指南（簡中）")
             navigation = f"[{home}](./README.md) · [{guide}](./PRIME4PLUS-performance.zh-CN.md) · {navigation}"
         o = ['<div align="center">', f'<img src="./{d["banner"]}" alt="EngineX OS {self.v}" width="100%">', "",
-             *self.edition(), f"<sub>{t(d['prime4plus_edition']['upstream'])}</sub>", "",
+             *self.edition(), t(d["prime4plus_edition"]["performance"]), "", f"<sub>{t(d['prime4plus_edition']['upstream'])}</sub>", "",
              navigation, "",
              f"### {self.plain(d['tagline'])}", "",
              f"[{w['features']}](#features) · [{w['models']}](#models) · [{w['news']}](#whats-new) · **[{w['install']}](#install)** · [{w['site']}]({self.url('')}) · [{w['mods']}]({self.url('#mods')})", "",

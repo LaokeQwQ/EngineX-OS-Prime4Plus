@@ -8,6 +8,8 @@
 
 请勿用于 PRIME 4 或 PRIME 4 G2。安装器和固件请从同一个专版发布页下载，不要混用上游文件。首次安装可能清空内置存储，请先备份音乐、曲库和设置。
 
+**PRIME 4+ 专版 5.4.0.6-r2：** 在碟机 **配置 → 播放** 第一行打开 **演出助手**，可以直接设定打击垫、Key Play、分轨效果、双盘和记录。
+
 <sub>下方是上游的多机型说明，并非本专版的支持机型列表。</sub>
 
 [专版首页](./README.md) · [演出指南](./PRIME4PLUS-performance.zh-CN.md) · [English](./README.md#upstream-catalog) · **简体中文** · [繁體中文](./README.zh-TW.md)
