@@ -131,8 +131,7 @@ jobs:
           # Exercise the actual 8-channel AAC sidecar, not just its mocked decoder.
           # Ubuntu 24.04 / Python 3.12 x86-64, binary wheel only; no model downloads.
           /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/radar"
-          echo 'av==19.0.0 --hash=sha256:9cd9f692c28990ee234ddde69f72725bbff93831ffa6d2492518d4b193dda0c8' > "$RUNNER_TEMP/radar.txt"
-          "$RUNNER_TEMP/radar/bin/pip" install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/radar.txt"
+          "$RUNNER_TEMP/radar/bin/pip" install --require-hashes --only-binary=:all: -r .github/stems-test-codec.txt
           cd tools/stems
           "$RUNNER_TEMP/radar/bin/python" -c 'from engine_aac import EngineEncoder; EngineEncoder(44100, 2, packed_stems=4)'
           "$RUNNER_TEMP/radar/bin/python" -m unittest -v test_vocal_radar test_worker_streaming

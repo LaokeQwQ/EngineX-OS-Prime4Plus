@@ -17255,7 +17255,11 @@ def performance_page():
         raise ValueError("PRIME 4+ pad editor and controller disagree")
     page = (HERE / "performance_page.qml").read_text(encoding="utf-8")
     radar = (HERE / "performance_radar_rows.qml").read_text(encoding="utf-8").strip()
-    page = page.replace("@RADAR_ROWS@", radar)
+    start = page.index("groups: [") + len("groups: ")
+    end, groups_in_page = qml_split_list(page, start)
+    if not groups_in_page or page.count("Loader { /* @RADAR_ROWS@ */ }") != 1:
+        raise ValueError("PRIME 4+ deck editors or radar missing")
+    page = page[start + 1:end].strip().replace("Loader { /* @RADAR_ROWS@ */ }", radar)
     return (page.replace("[] /* @JOB_CATALOG@ */", json.dumps(groups, separators=(",", ":")))
             .replace("[] /* @SLOT_NAMES@ */", json.dumps(PAD_MODE_SLOT_LABELS)))
 

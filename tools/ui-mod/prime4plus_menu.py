@@ -324,6 +324,9 @@ def _render(page, text, bounds, sections, stock):
 
 def _flickable(text):
     header = (HERE / "prime4plus_sections.qml").read_text(encoding="utf-8")
+    if not header.startswith("Flickable {") or not header.rstrip().endswith("}"):
+        raise ValueError("PRIME 4+ control center: missing section header")
+    header = header.split("{", 1)[1].rsplit("}", 1)[0]
     for old, new in (("contentHeight: columnLayout.height", "contentHeight: columnLayout.height + scBarHeight"),
                      ("    ColumnLayout {\n        id: columnLayout",
                       header + "\n    ColumnLayout {\n        id: columnLayout\n        y: flickable.scBarHeight")):
@@ -352,6 +355,13 @@ def organize(base, root, qrc, split):
         original = (qrc / rel).read_text(encoding="utf-8")
         stock.update(re.sub(r"\s+", "", row) for row in _list(original, split, rel)[2])
     _check_routes(runs)
+    # The stock Engine target is the default. Keep the missing prerequisite
+    # discoverable on this page instead of hiding the switch users need.
+    hidden = 'visible: ["lan", "server", "auto"].indexOf(root.scStemsTarget) >= 0'
+    if len(runs["instant"]) != 1 or runs["instant"][0].count(hidden) != 1:
+        raise ValueError("PRIME 4+ menu: Instant Stems availability changed")
+    runs["instant"][0] = runs["instant"][0].replace(
+        hidden, 'enabled: root.scInstantStems || root.scInstantTarget')
     # DeckSwap has a directly assigned id in the edited skin. Its companion
     # headline reads that id, so it too must stay in the enclosing component.
     stock.update(re.sub(r"\s+", "", row) for row in runs["decks"])

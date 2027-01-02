@@ -105,7 +105,8 @@ _MODE_STATE = r'''    readonly property bool scRollLayerOn: typeof globalConfig 
     }
 '''
 
-_MODE_PRESS = r'''                        if (typeof globalConfig.scRollModePress === "function" && globalConfig.scRollModePress(deckConfig.activeDeckPath, model.index)) {
+_MODE_PRESS = r'''                        const wasRollLayer = !!globalConfig.scRollLayerDecks && globalConfig.scIsRollLayer(deckConfig.activeDeckPath)
+                        if (typeof globalConfig.scRollModePress === "function" && globalConfig.scRollModePress(deckConfig.activeDeckPath, model.index)) {
                             // Planck may echo the write after this gesture. Never lose the owner on a deck switch.
                             module.scRollOwnerPath = deckConfig.activeDeckPath
                             return
@@ -157,8 +158,12 @@ def apply(out, root):
     # Only these four fixed lengths per row may run independently of Stems Echo.
     _extend(out, _CONFIG, "if (!scStemsFx || out.scRoll) return false",
             "if (out.scRoll || (job.rollLayer ? !scIsRollLayer(path) : !scStemsFx)) return false")
-    _extend(out, _CONFIG, 'const gate = scPadTranslator("/GUI/Scripted/EngineXStemRollEnabled")',
-            'const gate = job.rollLayer ? scRollReadyRef : scPadTranslator("/GUI/Scripted/EngineXStemRollEnabled")')
+    # Relay uses the same property. Only the down handler for a Roll tests the
+    # part immediately after resolving the gate; leave the Relay reads intact.
+    _extend(out, _CONFIG, 'const gate = scPadTranslator("/GUI/Scripted/EngineXStemRollEnabled")'
+            '\n        if (d < 0 || !gate || !gate.state || !part',
+            'const gate = job.rollLayer ? scRollReadyRef : scPadTranslator("/GUI/Scripted/EngineXStemRollEnabled")'
+            '\n        if (d < 0 || !gate || !gate.state || !part')
     _extend(out, _CONFIG, "gate: gate, keyPlay: !!job.keyPlay,",
             "gate: gate, rollLayer: !!job.rollLayer, keyPlay: !!job.keyPlay,")
     _extend(out, _CONFIG, "(customOnly && h.keyPlay)", "(customOnly && (h.keyPlay || h.rollLayer))")
@@ -174,6 +179,10 @@ def apply(out, root):
         anchor = f"        function {signal}() {{\n"
         _extend(out, _MODE, anchor, anchor + '            if (module.scRollOwnerPath) module.scEndRollLayer()\n')
     before(_MODE, "                        if (globalConfig.shift) {", _MODE_PRESS)
+    # The layer leaves the native mode selected underneath. As with Custom,
+    # reselect an already-lit native button instead of toggling its second mode.
+    _extend(out, _MODE, "if (cppLit && ((wasBank || wasCustomOwned || wasCustomBeatJump)",
+            "if (cppLit && ((wasRollLayer || wasBank || wasCustomOwned || wasCustomBeatJump)")
     _extend(out, _MODE, "bool lit: module.scBeatJumpOn",
             "bool lit: module.scRollLayerOn ? model.index === globalConfig.scRollButtonIndex()\n                : module.scBeatJumpOn")
     _extend(out, _MODE, "bool flash: (module.scBeatJumpOn", "bool flash: (module.scRollLayerOn || module.scBeatJumpOn")

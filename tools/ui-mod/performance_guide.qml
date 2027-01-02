@@ -8,7 +8,12 @@
 		root.scGuideA >= 1 && root.scGuideA <= 4 && root.scGuideB >= 1 && root.scGuideB <= 4 && root.scGuideA !== root.scGuideB
 	readonly property bool scGuideEnabled: root.scGuideConfigured && !root.scControlCenterOpen && !root.dialogOpen && !root.scBrowserVisible()
 	readonly property bool scGuidePreview: root.scGuideConfigured && root.scVocalRadar && root.scControlCenterOpen && root.scGuidePanels > 0
-	readonly property var scGuideSession: (root.scGuideEnabled && root.scGuideViewers > 0) || root.scGuidePreview ? root.scGuidePair() : null
+	readonly property bool scGuideWatching: (root.scGuideEnabled && root.scGuideViewers > 0) || root.scGuidePreview
+	// scShadowVisible reads the shared display map. Only a change of ownership on
+	// a selected deck should invalidate our session, not another player's updates.
+	readonly property bool scGuideShadowA: root.scGuideWatching && root.scShadowVisible(root.scGuideA)
+	readonly property bool scGuideShadowB: root.scGuideWatching && root.scShadowVisible(root.scGuideB)
+	readonly property var scGuideSession: root.scGuideWatching ? root.scGuidePair() : null
 	property string scGuideDrop: ""
 	property int scGuideInterval: 500
 	property var scGuideRadar: null
@@ -20,7 +25,7 @@
 	// These bindings follow edits, transport edges and track identities. Position, beat and
 	// pitch are sampled by the clock, NOT subscribed to at the rate of the waveform.
 	function scGuideDeck(d, cue) {
-		if (root.scShadowVisible(d)) return {d: d, reason: "local"}
+		if (d === root.scGuideA ? root.scGuideShadowA : root.scGuideShadowB) return {d: d, reason: "local"}
 		const p = name => root.scTr("/Engine/Deck" + d + "/" + name)
 		const state = name => { const t = p(name); return !!(t && t.state) }
 		if (state("Track/SongLoading")) return {d: d, reason: "loading"}

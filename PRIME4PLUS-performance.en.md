@@ -40,7 +40,7 @@ Open **Control Center → Profile → Playback**. The first visit starts in **Ge
 **Missing controls or no effect?**
 
 - Check **Settings → About / Update** for this fork’s **v5.4.0.6-r3**. The base version alone does not identify the revision. No factory reset is needed.
-- Check **Settings → Device → Performance**. Ultra omits the full interface. Minimal hides deck hints. Return to **Standard** while stopped and follow any restart prompt. If Stems remains inactive after leaving Club, restart Engine after your set.
+- **Stop playback before switching back.** In Club or Minimal, open **Settings → Device → Performance → Performance Mode**. Ultra has no group tabs: use **Performance Mode** in the first row of **Settings → Device**. Choose **Standard** and follow any restart prompt. If Stems remains inactive after leaving Club, restart Engine after your set.
 - Check the deck layer and pad hints. Start playback, wait for Stems and unmute the requested part. Keep **DSP Guards** enabled (**Web Console → EngineX features → Audio and system → dsp-guards**).
 - For Vocal Radar, [check the status of each deck](#vocal-radar). Audible Stems do not always contain vocal analysis.
 
@@ -49,6 +49,24 @@ Open **Control Center → Profile → Playback**. The first visit starts in **Ge
 Stop all decks, release the pads and note your old assignments first. Under **Layout → Custom pads**, choose the physical mode button, side and pad, then select **AutoBuildUp** for **8 beats**. Check the change and tap **Assign pad**. If the button is not already set to Custom, **Set Custom + assign** also changes the button’s mode. Use **Layout → Mode keys** to change the mode alone. All Custom buttons share a map. The sides share it too unless you split them.
 
 Under **Profile → Playback → Stem FX**, turn on **Stems FX Pads**. Play a track with prepared Stems and audible drums. With Shift released, tap your chosen physical mode button and hold the assigned physical pad. The on-screen tiles are indicators. Release the pad to return to the live drums.
+
+<a id="menu-map"></a>
+
+### Where did the old settings go?
+
+Older screenshots and the upstream guide may show different paths. In r3, choose a group at the top of the page.
+
+| Familiar control | PRIME 4+ r3 location |
+| --- | --- |
+| Instant Stems from Services, Stems downloads from Device | **Profile → Library → Stems** |
+| DVS, Track Gain on Load and loudness analysis from Playback | **Settings → Mixer → DVS** for deck assignments; **Gain & EQ** for gain, loudness, Track Sound and Output EQ |
+| Fader Echo | **Settings → Mixer → Faders** |
+| Auto Mix, speed range, Color FX | **Profile → Playback**: **Mix History**, **Tempo** and **FX**, respectively |
+| Key Shift and Hide Roll Triplets from Layout | **Profile → Playback → Key Play** and **Roll** |
+| Deck arrangement, Cue Countdown, pad mode buttons | **Layout**: **Decks**, **Display** and **Mode keys**, respectively |
+| Theme, Performance Mode, network, copying settings from another deck | **Settings → Device**: **Appearance**, **Performance**, **Connections** and **Transfer**, respectively |
+| Pro DJ Link, StageLinQ, recording and lighting | **Settings → Services → Link** or **Record & lights** |
+| Check for updates, Web Console QR code | **Settings → About / Update → Updates** or **Console** |
 
 ## Web Console
 
@@ -139,7 +157,7 @@ Turn on **Double Drop guide** under **Profile → Playback → A/B Radar** (off 
 ### Vocal Radar
 
 1. Go to **Profile → Playback → A/B Radar** and turn on **Vocal Radar** (off by default). Check the selected decks: D1/D2 by default. If the track is on D3 or D4, select that deck as A or B. Choose **8, 16 (default) or 32 bars**.
-2. Load one track with a beat grid and matching vocal analysis on either selected deck. **You can leave it paused.** No Hot Cue or second track is required. Each row shows the number of available bars or explains what is missing, even when neither deck has data.
+2. On either selected deck, load a track with a beat grid and matching vocal analysis. Leave vocals unmuted. **You can leave the track paused.** No Hot Cue or second track is required. Each row shows the number of available bars or explains what is missing, even when neither deck has data.
 3. Read left to right from the current playhead. Each cell covers four beats of A, or of B when only B has data. **Teal** shows vocal activity. Load a second analyzed track to see **red** where vocals overlap strongly. Only bars measured on both decks count toward overlap. Empty cells mean **unknown**, not silence.
 4. Close Control Center to see the strip in the existing Cue slot above the waveforms. Narrow headers may show only the strip. **VOX 3 bars** means three bars of analysis are available. **VOX × 1/2** means strong overlap in one of two comparable bars.
 
@@ -196,7 +214,9 @@ Stop every deck and release all pads. Select **Preview changes → Apply scene**
 
 ## Auto Stems for streaming
 
-On the unit, open **Profile → Library → Stems**. In the Web Console, check the computer status under **Deck → Stems**. Pair a computer capable of real-time neural separation, keep it online and switch on **Real-time Stems (Instant)**. **Auto Stems for streaming** is on by default but cannot turn Instant Stems on for you. It pauses in Club, Minimal and Ultra performance modes.
+1. Stop playback and choose **Standard**. On the unit, go to **Profile → Library → Stems**. Set **Stems Processing** to **Auto**, **LAN Computer** or **Server**. Official and On Deck cannot enable Instant Stems.
+2. In the Web Console, open **Deck → Stems**, pair a computer capable of real-time neural separation and keep it online. On the unit, turn on **Instant Stems** in the same Stems group.
+3. **Auto Stems for streaming** is on by default but cannot enable Instant Stems for you. It pauses in Club, Minimal and Ultra performance modes.
 
 - Only personal tracks already loaded on a deck and fully available as local files qualify. Examples include WebDAV, Subsonic, Plex, SMB, personal OneDrive / Google Drive and eligible OmniSource tracks. Subscription streams are excluded. If a transfer is in progress, wait for it to finish.
 - The automatic request uses the existing file and live renderer. It does not start another download, edit the library, unmute vocals or trigger effects. Switching it off stops automatic requests without disabling manual separation. Vocal Radar can use the sections that Instant Stems has already analyzed.

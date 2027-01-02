@@ -1,3 +1,4 @@
+Flickable {
     // The control center owns this Flickable (including its encoder and scrollbar).
     // Only its body scrolls. A page with no sections stays stock-sized.
     property var scSections: []
@@ -72,3 +73,4 @@
             }
         }
     }
+}

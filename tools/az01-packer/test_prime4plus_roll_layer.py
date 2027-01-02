@@ -148,6 +148,25 @@ assert.equal(g.scRollLayerDecks,2);
 assert.deepEqual(sent,[]);
 """)
 
+    def test_exiting_layer_reselects_lit_native_button_without_toggling(self):
+        self.run_js(r"""
+enable();
+deckConfig.padsMode='ROLL';
+prop(path(1)+'PadModeButton2Lit').state=true;
+press(2,true); hit(1,1);
+assert.equal(g.scStemRollCount,1);
+press(2,false); hit(1,0);
+assert.equal(g.scRollLayerDecks,0);
+assert.equal(g.scStemRollCount,0);
+assert.deepEqual(sent.map(m=>m.op),['down','up']);
+assert.deepEqual(stock,[]);
+const roll=path(1)+'PadModeButton2Pressed';
+assert.deepEqual(native,[path(1)+'PadModeButton3Pressed',roll]);
+press(2,false); // ordinary repeat still reaches the native secondary mode
+press(2,true); press(0,false); // an unlit button needs no intermediate press
+assert.deepEqual(native.slice(2),[roll,path(1)+'PadModeButton0Pressed']);
+""")
+
     def test_physical_presses_screen_and_fixed_durations_with_echo_off(self):
         self.run_js(r"""
 enable(); press(2,true);

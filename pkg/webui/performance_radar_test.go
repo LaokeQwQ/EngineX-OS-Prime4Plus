@@ -240,6 +240,40 @@ func TestPerformanceRadarAsyncSwitch(t *testing.T) {
 	})
 }
 
+func TestPerformanceRadarRefreshBeforeExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var cache performanceRadar
+		decks := [2]int{1, 2}
+		pair := [2]radarTrack{{id: 1}, {id: 2}}
+		old, fresh := &vocalEnvelope{ms: 1}, &vocalEnvelope{ms: 2}
+		until := time.Now().Add(4 * time.Second)
+		cache.slots[1] = &radarSlot{key: pair[0], until: until, data: old}
+		cache.slots[2] = &radarSlot{key: pair[1], until: until, reason: "missing"}
+		calls := 0
+		load := func(k radarTrack) (*vocalEnvelope, string) {
+			calls++
+			if k.id == 2 {
+				return nil, "missing"
+			}
+			return fresh, ""
+		}
+		cache.lookup(decks, pair, load)
+		synctest.Wait()
+		if calls != 0 {
+			t.Fatal("refreshed too early")
+		}
+		time.Sleep(2 * time.Second)
+		if out, reasons := cache.lookup(decks, pair, load); out[0] != old || out[1] != nil || reasons != [2]string{"", "missing"} {
+			t.Fatalf("dropped the cached or live row during refresh: %v %v", out, reasons)
+		}
+		synctest.Wait()
+		time.Sleep(3 * time.Second)
+		if out, reasons := cache.lookup(decks, pair, load); out[0] != fresh || reasons != [2]string{"", "missing"} || calls != 2 {
+			t.Fatalf("refresh failed: %v %v calls=%d", out, reasons, calls)
+		}
+	})
+}
+
 func TestPerformanceRadarParams(t *testing.T) {
 	s := &Server{}
 	for _, q := range []string{"a=0&b=2&bars=16", "a=1&b=1&bars=8", "a=1&b=4&bars=33"} {
@@ -272,6 +306,35 @@ func TestPerformanceRadarTransportAndVocalMaskShareFrame(t *testing.T) {
 		var result radarResult
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Ready || result.Reason != want || result.ReasonB != want || len(result.VoiceA) != 8 || len(result.VoiceB) != 0 || len(result.Clash) != 0 {
 			t.Fatalf("want %s, got %s", want, w.Body)
+		}
+	}
+}
+
+func TestPerformanceRadarSingleDeckWhileOtherAnalyzes(t *testing.T) {
+	for _, why := range []string{"tempo", "muted"} {
+		s := &Server{}
+		now := time.Now()
+		a, b := mixFixture(1, "A", 0), mixFixture(2, "B", 10000)
+		a.BPM, a.CurrentBPM, a.TrackID = 60, 60, 91
+		a.Unanalyzed, a.VocalMuted = why == "tempo", why == "muted"
+		b.BPM, b.Playing, b.Audible = 120, false, false
+		s.performanceMix.set.observe(mixFeed{At: now.UnixMilli(), Decks: []mixInput{a, b}}, now)
+		for _, d := range []mixInput{a, b} {
+			key := radarTrack{id: d.TrackID, uuid: d.UUID, net: d.Net}
+			v := &vocalEnvelope{ms: 180000, levels: make([]byte, 180000/radarStepMS)}
+			// The first two seconds after the cue are vocal. At B's tempo
+			// they fill one bar; using A's tag tempo would halve that level.
+			for i := 10000 / radarStepMS; i < 12000/radarStepMS; i++ {
+				v.levels[i] = 80
+			}
+			s.radar.slots[d.Deck] = &radarSlot{key: key, data: v, until: now.Add(time.Minute)}
+		}
+		w := httptest.NewRecorder()
+		s.handlePerformanceRadar(w, httptest.NewRequest(http.MethodGet, "/api/performance/radar?a=1&b=2&bars=8", nil))
+		var r radarResult
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &r) != nil || r.Ready || r.ReasonA != why || r.ReasonB != "" || len(r.VoiceA) != 0 ||
+			len(r.VoiceB) != 8 || r.VoiceB[0] != 80 || r.VoiceB[1] != 0 || len(r.Clash) != 0 || r.DelayBars != 0 {
+			t.Fatalf("A %s must not interfere with B: %s", why, w.Body)
 		}
 	}
 }

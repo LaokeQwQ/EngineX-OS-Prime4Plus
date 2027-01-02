@@ -52,7 +52,7 @@
 
 ## 5.4.0.6-r3 · 机身菜单与 Shift + ROLL
 
-[完整操作指南与示例](./PRIME4PLUS-performance.zh-CN.md) · [English guide](./PRIME4PLUS-performance.en.md)
+[完整操作指南与示例](./PRIME4PLUS-performance.zh-CN.md) · [旧设置搬到哪里了？](./PRIME4PLUS-performance.zh-CN.md#menu-map) · [English guide](./PRIME4PLUS-performance.en.md)
 
 从 **控制中心** 进入 **配置 → 播放**，顶部直接选分组，不用再打开单独的面板。原来的键位、垫映射和 Echo 设置都保留。
 
@@ -60,12 +60,12 @@
 
 | 想做什么 | 去哪里 |
 | --- | --- |
-| 看人声与双盘重叠 | **配置 → 播放 → 双盘雷达**。开启 Vocal Radar，单盘暂停也可看分析，双盘只比较已知区间。每盘分别提示缺少的数据。双 Drop 引导和雷达共用原 Cue 位置，默认关闭。 |
+| 看人声与双盘重叠 | **配置 → 播放 → 双盘雷达**。开启 Vocal Radar，选中有节拍网格和人声分析的盘，保持人声未静音。单盘暂停可预览，双盘只比较已分析的区间。双 Drop 引导和雷达共用原 Cue 位置，默认关闭。 |
 | 设置变调、加花和回抓 | **配置 → 播放 → Key Play** 选音阶、滑音与变调方式；**分轨效果** 调整 AutoBuildUp（4、8、16、32 拍）和 Last Word（尾词音高、渐弱）。 |
 | 改键位或单个垫 | **布局 → 模式键**、**布局 → 自定义垫**，可分配加花、回抓或 Stem Relay（两盘交接声部）。 |
 | 自动记录转场与选歌 | **配置 → 播放 → 混音记录**。Mix Memory 自动记转场，全场选歌记忆用封面角标提示重复。网页 **碟机 → 人声雷达与记录** 可查记录、用 Next Track 找本地曲目，或停播后切换场景。 |
-| 选择分轨方式与质量 | **配置 → 曲库 → 分轨**。启用即时 Stems 并配对电脑后，符合条件的个人流媒体曲目完整缓存后自动排队分析，可单独关闭。 |
-| 切回标准模式 | **设置 → 设备 → 性能**。停播后再切换。 |
+| 选择分轨方式与质量 | **配置 → 曲库 → 分轨**。用即时 Stems 时选自动、局域网电脑或服务器，配对实时分轨电脑并保持在线，再开启即时 Stems。完整缓存后自动分析符合条件的个人流媒体曲目，可单独关闭。 |
+| 切回标准模式 | 停播后进入 **设置 → 设备 → 性能**。极速模式下直接点 **设置 → 设备** 首行的 **性能模式**，选 **标准**，按提示重启。 |
 
 - **播放优先**：后台调度在播放或加载开始时及时让路，实时分轨分块解码。
 - **rekordbox U 盘**：修复短时间内反复改星或清空星级时，因两次编辑落在同一秒而漏写最后一次评分的问题。
@@ -150,7 +150,7 @@
 
 ### 1. JC11S 硬件深度专精与实时音频保护
 - **面向 JC11S 的构建**：本仓库的专版只发布 PRIME 4+ 的固件和数据包。设备端目标为 RK3288 四核 Cortex-A17（32 位 ARMv7 / armhf，NEON + VFPv4）；仓库中仍保留上游共享代码和多机型资料。
-- **解锁高端机型原生 Main / Booth / Zone Output EQ**：原生开启 Engine OS 5.4.0 内建的高端机型 10 段 **Main Out EQ**、**Booth Out EQ** 与 **Zone Out EQ** 真实音频 DSP 与触控均衡曲线界面（位于 `设置 → 混音台 → Output EQ`，支持独立开关与重置，可在 `output-eq` 特性开关控制）。
+- **解锁高端机型原生 Main / Booth / Zone Output EQ**：原生开启 Engine OS 5.4.0 内建的高端机型 10 段 **Main Out EQ**、**Booth Out EQ** 与 **Zone Out EQ** 真实音频 DSP 与触控均衡曲线界面（位于 `设置 → 混音台 → 增益与均衡 → 输出 EQ`，支持独立开关与重置，可在 `output-eq` 特性开关控制）。
 - **后台隔离与内存保护**：把曲库、同步等后台服务放入 `enginex-background.slice`，限制内存和 CPU 用量。内存紧张时优先保护播放进程，保留原厂内核的音频中断调度。
 - **内置 2.5" SATA SSD / USB / SD**：识别内置盘后才启用对应的 SQLite 内存映射。可热拔的外接盘不沿用内置盘策略，避免拔盘时继续访问已失效的映射。
 
@@ -164,7 +164,7 @@
 ### 3. DreamSkin 2.0 梦幻 DIY 皮肤引擎 / 双色自动提取与 WCAG 防冲突反色 / 自定义开机动画
 - **DreamSkin 2.0 多场景 DIY + 通透烟熏玻璃原生界面（基于 Engine 5.4.0 原生 `EngineOS.UI.Style`）**：告别生硬纯色换皮，且不再局限于单图壁纸——支持 **主舞台（四碟波形） / 曲库浏览（Browser） / 控制中心（Control Center）三场景独立背景画作**、**5 种氛围遮罩**（`balanced` 均衡 / `cinema` 影院暗幕 / `neon-top` 霓虹顶光 / `duotone` 双色流光 / `clear` 极清通透）、**水平影院暗角 (`Vignette`)**、**双色极光泛光 (`Ambient Glow`)**、**搜索框与玻璃高光描边 (`Border Glow`)**、**透明 PNG/WebP DJ Logo 贴纸自由拖拽定位与缩放**、**自定义 DJ 台签名徽章 (`Booth Tag`)**，以及 **4 碟指示色与三频 RGB 波形一键配方与逐项 DIY**；内置 **4 套原创画作 DreamSkin 预设**（`虚空圣殿 Gothic Void`、`赛博夜城 Cyber Booth`、`极光星海 Aurora Nebula`、`夜樱微光 Sakura Midnight`）+ **一键还原原厂 (`Denon Stock`)** + **`梦幻皮肤工坊 (Custom)`**：
   - **自动壁纸双色提取 + WCAG 2.1 防冲突反色引擎（Go 后端 + 在线工坊双端一致）**：上传或拖入任意 JPG/PNG/WebP 壁纸时自动执行 36 扇区 HSV 色相聚类，提取 **主高亮色 (`Accent 1`) + 差异色相 ≥ 32° 的次高亮色 (`Accent 2`)**（单色壁纸自动补全分裂互补次色）；同时测量全局、顶部状态栏区域（上 18%）与 90 分位高光亮度，遇到亮天空/高光壁纸自动平衡烟熏玻璃浓度与焦晕去浊保护（避免搜索框/筛选项变脏黄或叠出黑块），在半透明 Alpha 合成背景上强制执行 **WCAG 2.1 防冲突守护**（主文字 ≥ 7.0:1 AAA、辅助文字 ≥ 4.8:1、双高亮色 ≥ 4.5:1）与 **自动反色（`fontInverted02Color` / `activePadFontColor` / 26 键确认键自动切换 `#090b12` 深墨或 `#ffffff` 亮白，保障 ≥ 6.2:1）**。
-  - 设备端 `Settings → Device` 与 `:8080` Web 控制台均可一键实时切换，无需重启，零 GPU 模糊着色器开销；26 键中文输入法配色与反色自动联动，且中文界面完整保留 `Stems`、`Output EQ`、`Main`/`Booth`/`Zone`、`Key`、`Loop`、`Hot Cue` 等专业术语。
+  - 设备端 `设置 → 设备 → 外观` 与 `:8080` Web 控制台均可一键实时切换，无需重启，零 GPU 模糊着色器开销；26 键中文输入法配色与反色自动联动，且中文界面完整保留 `Stems`、`Output EQ`、`Main`/`Booth`/`Zone`、`Key`、`Loop`、`Hot Cue` 等专业术语。
   - **DreamSkin Studio 2.0 在线工作台（`http://<打碟机IP>:8080/skin-editor`）**：配备 **1:1 还原 PRIME 4+ Engine OS 5.4.0 实机界面的 1280×800 五视图交互画布**（`曲库搜索` / `四碟波形` / `控制中心` / `Output EQ` / `26键输入法`）与 **4 标签分段专业检查器**（`场景画作` / `氛围贴纸` / `色彩四碟` / `50 令牌`）；支持直接在屏幕上拖拽调整背景构图焦点或贴纸坐标、1-Click `双色提取 + 反色护眼`、WCAG 实时对比度遥测、按住对比原厂、撤销/重做、多套已保存皮肤库（`/data/enginex/ui/skins/`），以及含全素材 SHA-256 校验的 **`.dreamskin.zip`（v2 多场景格式，向下兼容 v1）** 便携皮肤包导入/导出。
 - **自定义开机动画（60fps GPU 加速）**：接入原厂 `SplashScreen.qml`（完整保留安全提示确认与安全模式原厂回退，并通过零警告本地 `boot-splash-config.qml` + 回环接口实现 冷启动时读取设置）：
   - 内置 **4 套升级版 60fps 纯净多图层预设**（`原厂`、`赛博脉冲`：扫描线 + 音频频谱灯条 + 星轨HUD；`黑胶唱盘`：光泽唱片沟槽 + 动态唱臂 + 频闪环；`极简暗夜`：呼吸极光光晕 + 进度流光），并支持上传 **自定义动态 GIF / 动态 WebP / PNG / JPG**（≤ 12 MiB，硬件加速解码）。
@@ -240,7 +240,7 @@
 
 1. **准备**：确认已完成异机备份，PRIME 4+ 运行原厂 Engine OS **5.4.0 或更高版本**，并核对所选发布版的具体要求。
 2. **首次安装或迁移**：从原厂系统首次安装时，先移除 U 盘和 SD 卡，按安装器提示进入 Firmware Update Mode 并连接 USB-B。选择适合电脑系统的 EngineX-Installer，按该发布版说明连接设备。确认识别结果为 **PRIME 4+ / JC11S**，校验清单和签名均通过再继续。机型或校验不符时停止安装。
-3. **后续更新**：通过碟机 `Settings → About / Update → Update` 或 `:8080` Web 控制台检查本分支更新，也可使用同一发布版的本地安装包。离线安装时每个版本单独放一个目录，保留原文件名和签名清单。镜像与数据包的用途不同，按发布说明选择。
+3. **后续更新**：通过碟机 `设置 → 关于 / 更新`（r3 进入「更新」分组） 或 `:8080` Web 控制台检查本分支更新，也可使用同一发布版的本地安装包。离线安装时每个版本单独放一个目录，保留原文件名和签名清单。镜像与数据包的用途不同，按发布说明选择。
 
 ---
 
@@ -297,9 +297,9 @@ sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
 
 Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same PRIME 4+ release, not the upstream catalog. Back up your music, library and settings first: initial installation may erase internal storage.
 
-**PRIME 4+ edition 5.4.0.6-r3:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer** for Shift + ROLL (vocals above, drums below). No remapping needed. Use **Profile → Playback → A/B Radar** for vocal previews and **Profile → Library → Stems** for method and quality.
+**PRIME 4+ edition 5.4.0.6-r3:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer** for Shift + ROLL (vocals above, drums below). No remapping needed. Use **Profile → Playback → A/B Radar** for vocal previews (requires a beat grid and vocal analysis) and **Profile → Library → Stems** for Instant Stems and processing options.
 
-<sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition.</sub>
+<sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition. Paths may differ: on this edition use Settings → Mixer → DVS for timecode and Settings → Mixer → Gain &amp; EQ for Output EQ.</sub>
 
 **English** · [简体中文](./README.zh-CN.md) · [繁體中文](./README.zh-TW.md)
 

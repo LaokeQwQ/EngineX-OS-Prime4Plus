@@ -30,6 +30,7 @@
 		return scT("Play a track with prepared Stems. Keep the target part audible.")
 	}
 
+	readonly property bool scInstantTarget: ["lan", "server", "auto"].indexOf(scStemsTarget) >= 0
 	property bool scStreamStemsAuto: true
 	property bool scPerfSettingsUnsaved: false
 	property bool scKeyPlayHold: false

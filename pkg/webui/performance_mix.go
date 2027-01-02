@@ -146,8 +146,10 @@ type mixInput struct {
 	UUID        string  `json:"uuid"`
 	Net         string  `json:"net"`
 	// Transient witnesses only. Never retain a URL or put these in the journal.
-	StreamID  int64 `json:"streamId,omitempty"`
-	FileStems bool  `json:"fileStems,omitempty"`
+	StreamID   int64 `json:"streamId,omitempty"`
+	FileStems  bool  `json:"fileStems,omitempty"`
+	Unanalyzed bool  `json:"unanalyzed,omitempty"`
+	VocalMuted bool  `json:"vocalMuted,omitempty"` // vocal known, other parts still loading
 }
 
 type mixFeed struct {

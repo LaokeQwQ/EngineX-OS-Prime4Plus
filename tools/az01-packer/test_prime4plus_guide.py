@@ -50,7 +50,8 @@ class PrimePerformanceGuide(unittest.TestCase):
     def test_preview_uses_same_visible_only_clock_and_each_rows_real_length(self):
         preview = (UI / "performance_radar_rows.qml").read_text(encoding="utf-8")
         self.assertIn("root.scControlCenterOpen && root.scGuidePanels > 0", QML)
-        self.assertIn("|| root.scGuidePreview ? root.scGuidePair() : null", QML)
+        self.assertIn("(root.scGuideEnabled && root.scGuideViewers > 0) || root.scGuidePreview", QML)
+        self.assertIn("root.scGuideWatching ? root.scGuidePair() : null", QML)
         self.assertIn("active: visible", preview)
         self.assertIn("root.scGuidePanels++", preview)
         self.assertIn("root.scGuidePanels--", preview)
@@ -62,6 +63,51 @@ class PrimePerformanceGuide(unittest.TestCase):
         self.assertIn("width >= 50 && width < 68 && configured && root.scVocalRadar", cap)
         self.assertIn('text: scGuideSlot.compactRadar ? "" : root.scGuideText', cap)
         self.assertIn("scGuideSlot.compactRadar ? voice.length > 0", cap)
+
+    def test_remote_display_churn_does_not_reset_local_session(self):
+        # Qt notifies dependents only when these typed bindings change value.
+        # Run their real expressions and fail on any direct shadow read in the pair.
+        bindings = []
+        for name in ("scGuideWatching", "scGuideShadowA", "scGuideShadowB"):
+            expr = re.search(r"readonly property bool " + name + r": (.+)$", QML, re.M)
+            self.assertIsNotNone(expr)
+            bindings.append(f"root.{name} = {expr.group(1)};")
+        self.js("function updateInputs() {\n" + "\n".join(bindings) + r"""
+}
+root.scVocalRadar = true;
+root.scRadarBars = 8;
+root.scGuideEnabled = true;
+root.scGuideViewers = 1;
+let remote = {3:true};
+function update() {
+    root.scShadowVisible = d => !!remote[d];
+    const old = [root.scGuideWatching, root.scGuideShadowA, root.scGuideShadowB];
+    updateInputs();
+    root.scShadowVisible = () => assert.fail("session subscribed to the shared shadow map");
+    if (old[0] !== root.scGuideWatching || old[1] !== root.scGuideShadowA || old[2] !== root.scGuideShadowB)
+        root.scGuideSession = root.scGuideWatching ? scGuidePair() : null;
+}
+update();
+scGuideTick();
+const pair = root.scGuideSession;
+root.scGuideViewers = 2;
+remote = {4:true};
+update();
+assert.equal(root.scGuideSession, pair);
+calls[0].answer(response(8));
+assert.equal(root.scGuideRadar.overlap, 8);
+remote = {1:true, 4:true};
+update();
+assert.equal(root.scGuideSession.a.reason, "local");
+assert.equal(root.scGuideSession.b.reason, "");
+remote = {2:true};
+update();
+assert.equal(root.scGuideSession.a.reason, "");
+assert.equal(root.scGuideSession.b.reason, "local");
+remote = {1:true, 2:true};
+update();
+assert.equal(root.scGuideSession, null);
+""")
 
     def test_paused_single_deck_preview_works_in_both_directions_without_cues(self):
         self.js(r"""

@@ -59,7 +59,7 @@ The example wallpaper uses two extracted accents (`#fca887` and `#eedc13`), smok
 
 ## 5.4.0.6-r3 · On-device menus and Shift + ROLL
 
-[Setup, controls and examples](./PRIME4PLUS-performance.en.md) · [中文操作指南](./PRIME4PLUS-performance.zh-CN.md)
+[Setup, controls and examples](./PRIME4PLUS-performance.en.md) · [Where did the old settings go?](./PRIME4PLUS-performance.en.md#menu-map) · [中文操作指南](./PRIME4PLUS-performance.zh-CN.md)
 
 Open **Control Center → Profile → Playback** and choose a group at the top. There is no separate panel to open. Updating keeps your current mode buttons, pad assignments and Echo settings.
 
@@ -67,12 +67,12 @@ Open **Control Center → Profile → Playback** and choose a group at the top. 
 
 | Task | Where to go |
 | --- | --- |
-| Preview a vocal or compare two decks | **Profile → Playback → A/B Radar**. Enable Vocal Radar to preview even one paused deck. Each row explains missing data. Only known sections are compared. Double Drop Guide and Vocal Radar share the existing Cue slot and default to off. |
+| Preview a vocal or compare two decks | **Profile → Playback → A/B Radar**. Enable Vocal Radar. Select a deck with a beat grid and vocal analysis, and keep vocals unmuted. One paused deck is enough. Only analyzed sections are compared. Double Drop Guide and Vocal Radar share the Cue slot and default to off. |
 | Set pitch, builds and vocal repeats | **Profile → Playback → Key Play** for scales, glide and pitch behavior; **Stem FX** for AutoBuildUp (4, 8, 16 or 32 beats) and Last Word (pitch and decay). |
 | Assign a mode button or a pad | **Layout → Mode keys** and **Layout → Custom pads**. Assign a build, Last Word or Stem Relay to hand parts between decks. |
 | Log transitions and track history | **Profile → Playback → Mix History**. Mix Memory logs transitions automatically. Artwork markers flag repeats. In the console, **Deck → Vocal Radar & history** shows the logs, Next Track suggestions from your local library and scenes to apply while stopped. |
-| Choose a Stems method and quality | **Profile → Library → Stems**. With Instant Stems enabled and a paired computer, eligible personal streams are queued after caching. Turn automatic processing off separately. |
-| Switch to Standard mode | Stop playback first, then go to **Settings → Device → Performance**. |
+| Choose a Stems method and quality | **Profile → Library → Stems**. For Instant Stems, select Auto, LAN Computer or Server. Pair a computer that supports real-time processing, keep it online and enable Instant Stems. Automatic processing for eligible cached personal streams can be turned off separately. |
+| Switch to Standard mode | Stop playback and open **Settings → Device → Performance**. In Ultra, tap **Performance Mode** in the first row of **Settings → Device** instead. Select **Standard** and follow any restart prompt. |
 
 - **Playback first:** Background work yields on playback or load; live decoding uses smaller blocks.
 - **rekordbox drives:** Changing or clearing a star rating twice in one second no longer causes write-back to miss the final rating.
@@ -151,7 +151,7 @@ Under **Profile → Playback → Key Play**, enable **Key Shift (Shift + HOT CUE
 ### 1. JC11S Hardware Specialization & Real-Time Audio Safety
 
 - **Single-model packaging & Cortex-A17 tuning**: The firmware package targets the RK3288 quad-core Cortex-A17 (ARMv7, NEON + VFPv4, 2 GB RAM, 10.1″ 1280×800 four-deck console). Shared source files still cover other hardware.
-- **Native Main / Booth / Zone Output EQ**: Use the 10-band **Main Out EQ**, **Booth Out EQ** and **Zone Out EQ** controls in `Settings → Mixer → Output EQ`. The `output-eq` feature switch controls the touchscreen interface and DSP integration.
+- **Native Main / Booth / Zone Output EQ**: Use the 10-band **Main Out EQ**, **Booth Out EQ** and **Zone Out EQ** controls in `Settings → Mixer → Gain & EQ → Output EQ`. The `output-eq` feature switch controls the touchscreen interface and DSP integration.
 - **CPU 2 isolation & memory limits**: Background services run on CPU 2 in `enginex-background.slice` (`MemoryHigh=160M`, `MemoryMax=240M`). The stream service sets `GOMEMLIMIT=48MiB` and `engine.service` uses `OOMScoreAdjust=-900`. The 32-bit ARM low-memory reserve (`min_free_kbytes=32768`, `watermark_scale_factor=100`) and `LowFree` checks help keep memory available for playback.
 - **Internal 2.5″ SATA, USB/SD queues & network tuning**: The internal bay check uses the USB port, JMS578 bridge and non-removable flag before enabling SQLite `mmap_size`. Block tuning includes `add_random=0`, `rq_affinity=2` and, on supported non-rotational devices, BFQ `low_latency=1` and `slice_idle=0`. Network settings include `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`, `tcp_mtu_probing=1` and `netdev_max_backlog=4096`.
 
@@ -167,7 +167,7 @@ Under **Profile → Playback → Key Play**, enable **Key Shift (Shift + HOT CUE
 
 - **DreamSkin 2.0 Multi-Scene DIY + Smoked-Glass Native UI (via Native Engine 5.4.0 `EngineOS.UI.Style`)**: Supports **independent artwork per scene (`Main / 4-Deck`, `Track Browser`, `Control Center`)**, **5 atmospheric scrim modes** (`balanced`, `cinema`, `neon-top`, `duotone`, `clear`), **edge vignette**, **dual-tone ambient aurora wash**, **SearchBox & glass rim border glow**, **draggable transparent PNG/WebP DJ Logo sticker** (`X/Y/Scale/Opacity`), **custom DJ Booth Signature Tag pill**, and **4-Deck + 3-band RGB waveform color recipes**. Ships with **four DreamSkins** (`Gothic Void`, `Cyber Booth`, `Aurora Nebula`, `Sakura Midnight`) + **1-Click `Denon Stock` restore** + **`DreamSkin Studio 2.0` (`Custom`)**:
   - **Automatic Dual-Color Extraction & WCAG Guard**: Drop a JPG, PNG or WebP into the editor. The palette engine uses 36 hue sectors to select two accents at least 32° apart, estimating a complementary color for monochrome images. It measures brightness across the picture and top bar to adjust the smoked glass. WCAG 2.1 contrast targets include 7:1 for primary text and 4.8:1 for muted text. The active pad label and Chinese IME Enter key use inverse colors.
-  - Switch live from on-deck `Settings → Device` or the `:8080` Web Console. The 26-key Pinyin IME follows the active skin and inverse text color.
+  - Switch live from on-deck `Settings → Device → Appearance` or the `:8080` Web Console. The 26-key Pinyin IME follows the active skin and inverse text color.
   - **DreamSkin Studio 2.0 (`http://<deck-ip>:8080/skin-editor`)**: Offers a **1280×800 PRIME 4+ preview with five views** (`Browser / Search`, `4-Deck Waves`, `Control Center`, `Output EQ`, `26-Key IME`) paired with a **4-tab segmented DIY inspector** (`Scenes`, `FX & Sticker`, `Colors & Decks`, `50 Tokens`). Drag directly on the screen to pan artwork focal point or move your DJ Logo sticker, run 1-click Dual-Tone + WCAG Guard, inspect live WCAG telemetry, hold to compare Stock, undo/redo, manage persistent on-deck skins (`/data/enginex/ui/skins/`), and share SHA-256-verified **`.dreamskin.zip` (`enginex-dreamskin-v2` multi-scene format, backwards-compatible with v1)** packs.
 - **Custom Boot Animations**: Choose the stock splash or another scene in `SplashScreen.qml`.
   - **Built-in presets**: `Stock`, `Cyber Pulse` (scanline, seven-bar spectrum and orbital rings), `Vinyl Spin` (grooves, animated tonearm and strobe dots) and `Minimal Dark` (aurora glow and shimmer).
@@ -254,7 +254,7 @@ Use the [latest signed PRIME 4+ release](https://github.com/LaokeQwQ/EngineX-OS-
 
 1. **Before installing:** Back up and check your music, library and settings on another device. Keep one release per folder. Confirm the unit is a **PRIME 4+ (JC11S)**, not a PRIME 4 or PRIME 4 G2.
 2. **First installation from stock:** Confirm official Engine OS **5.4.0 or newer** under **Settings → About / Update**. Remove USB drives and SD cards. Extract the matching desktop installer and follow its prompts for Firmware Update Mode and the USB-B connection. **Writing a fresh data partition over USB erases the music, library and settings on internal storage.** A USB stick alone cannot install this edition on a stock unit.
-3. **Later updates:** On a unit already running this edition, check **Settings → About / Update → Update** or the `:8080` Web Console. Confirm the source is this fork. For offline updates or migration from another build, follow the selected PRIME 4+ release instructions.
+3. **Later updates:** On a unit already running this edition, check **Settings → About / Update** (the **Updates** group in r3) or the `:8080` Web Console. Confirm the source is this fork. For offline updates or migration from another build, follow the selected PRIME 4+ release instructions.
 
 ---
 

@@ -1122,6 +1122,11 @@
           "A PRIME 4 owner plays with two turntables on the real unit; on PRIME 4 G2, SYSTEM ONE and SC LIVE 4 nobody has tried it yet. Turn MASTER down before you switch DVS on for the first time."
         ) },
         { k: "h", id: "start", x: L("接线与开启", "接線與開啟", "Connect and switch on") },
+        { k: "note", x: L(
+          "PRIME 4+ 专版 r3：在 `设置 → 混音台 → DVS` 选择碟轨，下图为其他机型。",
+          "PRIME 4+ 專版 r3：在 `設定 → 混音器 → DVS` 選擇碟軌，下圖為其他機型。",
+          "PRIME 4+ edition r3: choose your decks under `Settings → Mixer → DVS`. The screenshot below shows another model."
+        ) },
         { k: "steps", items: [
           {
             t: L("把唱机接到上表中的输入。PRIME 4、PRIME 4+ 与 PRIME 4 G2 的通道输入选 USB / `Engine`，不要选 LINE。", "把唱盤接到上表中的輸入。PRIME 4、PRIME 4+ 與 PRIME 4 G2 的通道輸入選 USB / `Engine`，不要選 LINE。", "Connect the turntable to the input in the table. On PRIME 4, PRIME 4+ and PRIME 4 G2 leave the channel on USB / `Engine`, not on LINE."),
@@ -1327,6 +1332,11 @@
           },
         ] },
         { k: "h", id: "mode", x: L("选择分轨方式", "選擇分軌方式", "Choose where Stems render") },
+        { k: "note", x: L(
+          "PRIME 4+ 专版 r3：以下步骤里「服务」中的分轨方式、音质和即时 Stems 都已移到 `配置 → 曲库 → 分轨`。",
+          "PRIME 4+ 專版 r3：以下步驟裡「服務」中的分軌方式、音質和即時 Stems 都已移到 `設定檔 → 曲庫 → 分軌`。",
+          "PRIME 4+ edition r3: for the instructions below, open `Profile → Library → Stems` instead of Services for Stems Processing, quality and Instant Stems."
+        ) },
         { k: "p", x: L(
           "在 `设置 → 服务 → Stems 分轨方式`（`配置 → 曲库` 与网页控制台也有同一项）可以免重启切换：",
           "在 `設定 → 服務 → Stems 分軌方式`（`設定檔 → 曲庫` 與網頁主控台也有同一項）可以免重啟切換：",
@@ -1367,6 +1377,11 @@
             "現場播放機需要網路，手機熱點就夠用。一首五分鐘的歌曲約 80 MB 流量，大部分是上傳，請留意手機流量。連線經過 Cloudflare，免費，不需要帳號；只有知道密碼才能使用你的電腦。連不上電腦時，播放機會自己分軌（基礎音質）。",
             "At the event the unit needs internet, and a phone's hotspot is enough. A five-minute song takes about 80 MB of data, most of it upload, so watch your mobile plan. The way goes through Cloudflare, free and without an account, and only who has the password can use your computer. When the computer can't be reached, the unit separates the song itself (basic quality).") },
         { k: "h", id: "instant", x: L("全碟轨即时 Stems", "全碟軌即時 Stems", "Instant Stems on every deck") },
+        { k: "note", x: L(
+          "PRIME 4+ 专版 r3：请在 `配置 → 曲库 → 分轨` 选择分轨方式并开启即时 Stems。",
+          "PRIME 4+ 專版 r3：請在 `設定檔 → 曲庫 → 分軌` 選擇分軌方式並開啟即時 Stems。",
+          "PRIME 4+ edition r3: select the processing method and enable Instant Stems in `Profile → Library → Stems`."
+        ) },
         { k: "p", x: L(
           "把 `Stems 分轨方式` 设为 `自动`、`局域网电脑` 或 `服务器`，并让负责分轨的电脑在线，就能在 `设置 → 服务 → 即时 Stems`（网页控制台里叫 `实时 Stems 分轨（滑块即听）`）开启即时分轨：曲目载入后马上可以控制各分轨。全系 16 款机型、所有碟轨都能同时使用。没有电脑或服务器时，请像上面那样先用 `本机分轨` 分好。第一次跳到歌曲里很远的位置时（例如很远的热 Cue），要等那里的分轨做好，大约半秒内听到的是整首歌；事先分好的歌没有这个等待。",
           "將 `Stems 分軌方式` 設為 `自動`、`區域網路電腦` 或 `伺服器`，並讓負責分軌的電腦在線，就能在 `設定 → 服務 → 即時 Stems`（網頁主控台裡叫 `即時 Stems 分軌（滑桿即聽）`）開啟即時分軌：曲目載入後馬上可以控制各分軌。全系 16 款機型、所有碟軌都能同時使用。沒有電腦或伺服器時，請像上面那樣先用 `本機分軌` 分好。第一次跳到歌曲裡很遠的位置時（例如很遠的熱 Cue），要等那裡的分軌做好，大約半秒內聽到的是整首歌；事先分好的歌沒有這個等待。",
@@ -1628,6 +1643,11 @@
           },
         ] },
         { k: "h", id: "ownfx", x: L("输出 EQ、麦克风效果与分轨效果打击垫", "輸出 EQ、麥克風效果與分軌效果打擊墊", "Output EQ, Mic FX & Stems FX Pads") },
+        { k: "note", x: L(
+          "PRIME 4+ 专版 r3：输出 EQ 在 `设置 → 混音台 → 增益与均衡`；分轨效果打击垫在 `配置 → 播放 → 分轨效果`。",
+          "PRIME 4+ 專版 r3：輸出 EQ 在 `設定 → 混音器 → 增益與等化`；分軌效果打擊墊在 `設定檔 → 播放 → 分軌效果`。",
+          "PRIME 4+ edition r3: find Output EQ under `Settings → Mixer → Gain & EQ` and Stems FX Pads under `Profile → Playback → Stem FX`."
+        ) },
         { k: "p", x: L(
           "EngineX 自己的效果，用于没有对应原厂功能的机型。全部默认关闭，关闭时不改变任何声音。",
           "EngineX 自己的效果，用於沒有對應原廠功能的機型。全部預設關閉，關閉時不改變任何聲音。",
@@ -1667,15 +1687,15 @@
           L("**试一次 Roll**：停播后在 `设置 → 设备 → 性能` 选择标准模式，保持 DSP Guards 开启。播放已分轨的曲目，确保目标声部未静音。按 `Shift + ROLL`，松开 Shift，再按住打击垫。上排 1–4 是人声，下排 5–8 是鼓组，每排从左到右为 1/8、1/4、1/2、1 拍。触发跟随 Cue/Loop 量化，松手回到歌曲当前进度。再按组合键或切换模式即可退出。",
             "**試一次 Roll**：停播後在 `設定 → 裝置 → 效能` 選擇標準模式，保持 DSP Guards 開啟。播放已分軌的曲目，確保目標聲部未靜音。按 `Shift + ROLL`，放開 Shift，再按住打擊墊。上排 1–4 是人聲，下排 5–8 是鼓組，每排從左到右為 1/8、1/4、1/2、1 拍。觸發跟隨 Cue/Loop 量化，放開後回到歌曲目前進度。再按組合鍵或切換模式即可退出。",
             "**Try a Roll**: With playback stopped, select Standard in `Settings → Device → Performance`. Leave DSP Guards on. Play a track with Stems and keep the part audible. Press `Shift + ROLL`, release Shift, then hold a pad. The top row (1–4) plays Vocal Roll, the bottom row (5–8) Drum Roll. Each row runs left to right: 1/8, 1/4, 1/2, 1 beat. Rolls follow Cue/Loop Quantize. Release the pad to rejoin the track at its current position. Press the combination again or change mode to exit."),
-          L("**人声雷达**：在 `配置 → 播放 → 双盘雷达` 打开并选盘。载入含人声分析的 EngineX 分轨，单盘暂停也能预览。青色表示人声，橙红色表示双盘人声重叠。即时分轨只显示已分析的范围；空白不代表无人声，请看每盘的状态提示。",
-            "**人聲雷達**：在 `設定檔 → 播放 → 雙盤雷達` 開啟並選盤。載入含人聲分析的 EngineX 分軌，單盤暫停也能預覽。青色表示人聲，橘紅色表示雙盤人聲重疊。即時分軌只顯示已分析的範圍；空白不代表沒有人聲，請查看各盤的狀態提示。",
-            "**Vocal Radar**: Enable it and choose decks under `Profile → Playback → A/B Radar`. Load EngineX Stems with vocal analysis to preview a single deck even when paused. Teal marks vocals, orange-red marks overlapping vocals on two decks. Instant Stems shows only the portion already analyzed. A blank area doesn't rule out vocals: check each deck's status."),
+          L("**人声雷达**：在 `配置 → 播放 → 双盘雷达` 打开并选盘。载入有节拍网格和人声分析的 EngineX 分轨，保持人声未静音，单盘暂停也能预览。青色表示人声，橙红色表示双盘人声重叠。即时分轨只显示已分析的范围；空白不代表无人声，请看每盘的状态提示。",
+            "**人聲雷達**：在 `設定檔 → 播放 → 雙盤雷達` 開啟並選盤。載入有節拍網格與人聲分析的 EngineX 分軌，保持人聲未靜音，單盤暫停也能預覽。青色表示人聲，橘紅色表示雙盤人聲重疊。即時分軌只顯示已分析的範圍；空白不代表沒有人聲，請查看各盤的狀態提示。",
+            "**Vocal Radar**: Enable it and choose decks under `Profile → Playback → A/B Radar`. Load EngineX Stems with a beat grid and vocal analysis. Keep vocals unmuted. You can preview a single deck even when paused. Teal marks vocals, orange-red marks overlapping vocals on two decks. Instant Stems shows only the portion already analyzed. A blank area doesn't rule out vocals: check each deck's status."),
           L("**播放**：`配置 → 播放` 还有 Key Play、分轨效果和混音记录。Echo、自定义分轨效果或仅人声变调才需要在分轨效果中开启“分轨效果打击垫”。",
             "**播放**：`設定檔 → 播放` 還有 Key Play、分軌效果和混音記錄。Echo、自訂分軌效果或僅人聲變調才需要在分軌效果中開啟「分軌效果打擊墊」。",
             "**Playback**: `Profile → Playback` also has Key Play, Stem FX and Mix History. Enable Stems FX Pads under Stem FX for Echo, custom stem effects or vocal-only key shifts."),
-          L("**曲库**：在 `配置 → 曲库 → 分轨` 设置即时分轨、分轨方式和音质。流媒体自动分轨需开启即时分轨并保持配对电脑在线，只处理已上盘并完整缓存的个人曲目，不含订阅流媒体。",
-            "**曲庫**：在 `設定檔 → 曲庫 → 分軌` 設定即時分軌、分軌方式和音質。串流自動分軌需開啟即時分軌並保持配對電腦連線，只處理已上盤並完整快取的個人曲目，不含訂閱串流。",
-            "**Library**: Set Instant Stems, processing method and quality in `Profile → Library → Stems`. Auto Stems for streaming needs Instant Stems and a paired computer online. It processes fully cached personal tracks loaded on a deck, not subscription streams."),
+          L("**曲库**：在 `配置 → 曲库 → 分轨` 设置即时分轨、分轨方式和音质。选自动、局域网电脑或服务器，配对实时分轨电脑并保持在线，再开启即时 Stems。流媒体自动分轨只处理已上盘并完整缓存的个人曲目，不含订阅流媒体。",
+            "**曲庫**：在 `設定檔 → 曲庫 → 分軌` 設定即時分軌、分軌方式和音質。選自動、區域網路電腦或伺服器，配對即時分軌電腦並保持上線，再開啟即時 Stems。串流自動分軌只處理已上盤並完整快取的個人曲目，不含訂閱串流。",
+            "**Library**: Set Instant Stems, processing method and quality in `Profile → Library → Stems`. Choose Auto, LAN Computer or Server, keep a paired real-time computer online and enable Instant Stems. Auto Stems for streaming processes fully cached personal tracks loaded on a deck, not subscription streams."),
           L("**自定义垫**：要自行分配自动加花、尾词回抓或分轨接力，在 `布局 → 模式键` 选自定义，再到 `布局 → 自定义垫` 选功能。",
             "**自訂墊**：要自行指派自動加花、尾詞回抓或分軌接力，在 `版面 → 模式鍵` 選自訂，再到 `版面 → 自訂墊` 選功能。",
             "**Custom pads**: To assign AutoBuildUp, Last Word or Stem Relay, choose Custom under `Layout → Mode keys`, then assign the effect under `Layout → Custom pads`."),
@@ -1684,6 +1704,11 @@
             "**Web Console**: Switch modes under **Deck → Pads, jog wheels & tempo → Shift + ROLL stem layer**. Open **Deck → Vocal Radar & history** to preview vocals, choose decks or view history."),
         ] },
         { k: "h", id: "trackgain", x: L("载入曲目增益（Track Gain on Load）", "載入曲目增益（Track Gain on Load）", "Track Gain on Load") },
+        { k: "note", x: L(
+          "PRIME 4+ 专版 r3：载入曲目增益、响度分析和曲目声音在 `设置 → 混音台 → 增益与均衡`。",
+          "PRIME 4+ 專版 r3：載入曲目增益、響度分析與曲目聲音在 `設定 → 混音器 → 增益與等化`。",
+          "PRIME 4+ edition r3: find Track Gain on Load, loudness analysis and Track Sound under `Settings → Mixer → Gain & EQ`."
+        ) },
         { k: "p", x: L(
           "全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
           "全系 16 款機型皆支援。帶混音台的一體機作用於通道 Trim（旋鈕仍可手動微調），獨立播放機（SC5000 / SC5000M / SC6000 / SC6000M）依碟軌數位套用。",
@@ -1778,6 +1803,11 @@
           L("**SoundSwitch 快速访问（`设置 → 服务 → SoundSwitch 快速访问`，默认关闭）**：在支持 SoundSwitch 的机型上，灯光开启时顶部时钟旁会出现 SoundSwitch 按钮，点一下即可打开与控制中心磁贴相同的灯光界面。SC LIVE 2 / SC LIVE 4 自带实体灯光键，因此不显示此选项。", "**SoundSwitch 快速存取（`設定 → 服務 → SoundSwitch 快速存取`，預設關閉）**：在支援 SoundSwitch 的機型上，燈光開啟時頂部時鐘旁會出現 SoundSwitch 按鈕，點一下即可開啟與控制中心磁貼相同的燈光畫面。SC LIVE 2 / SC LIVE 4 自帶實體燈光鍵，因此不顯示此選項。", "**SoundSwitch quick access (`Settings → Services → SoundSwitch Quick Access`, off by default)**: on models with SoundSwitch, a SoundSwitch button appears next to the clock while Lighting is on and opens the same lighting view as the Control Center tile. SC LIVE 2 and SC LIVE 4 have a hardware lighting button, so the option is hidden there."),
         ] },
         { k: "h", id: "perf", x: L("性能模式、碟机偏好与 Hot Cue 备注", "效能模式、播放機偏好與 Hot Cue 備註", "Performance Mode, preferences & Hot Cues") },
+        { k: "note", x: L(
+          "PRIME 4+ 专版 r3：在 `设置 → 设备` 的「性能」切换模式，「连接」设置网络，「迁移」复制设置。极速模式下没有分组，停播后直接点设备页首行「性能模式」，选择「标准」并按提示重启。",
+          "PRIME 4+ 專版 r3：在 `設定 → 裝置` 的「效能」切換模式，「連線」設定網路，「移轉」複製設定。極速模式下沒有分組，停播後直接點裝置頁首列「效能模式」，選擇「標準」並依提示重新啟動。",
+          "PRIME 4+ edition r3: under `Settings → Device`, open Performance to change modes, Connections for networking and Transfer to copy settings. Ultra has no tabs. Stop playback, tap Performance Mode in the first row of Device, select Standard and follow any restart prompt."
+        ) },
         { k: "ul", x: [
           L("**性能模式（`设置 → 设备 → 性能模式`）**：`标准` 保留全部功能、按需启动可选服务并在浏览时让出后台算力；`俱乐部` 暂停下载、Stems、直播推流、EngineX 串流、批量分析与第三方 Mod；`精简` 在俱乐部模式基础上隐藏 EngineX 视觉扩展；`极速` 接近原厂 Engine，仅保留核心安全修复（重启 Engine 生效）。切换到 `俱乐部`、`精简` 或 `极速` 前会先确认并列出将暂停的功能，被暂停的功能会显示「已被性能模式暂停」。", "**效能模式（`設定 → 裝置 → 效能模式`）**：`標準` 保留全部功能、按需啟動選用服務並在瀏覽時讓出背景算力；`俱樂部` 暫停下載、Stems、直播推流、EngineX 串流、批次分析與第三方 Mod；`精簡` 在俱樂部模式基礎上隱藏 EngineX 視覺擴充；`極速` 接近原廠 Engine，僅保留核心安全修復（重啟 Engine 生效）。切換到 `俱樂部`、`精簡` 或 `極速` 前會先確認並列出將暫停的功能，被暫停的功能會顯示「已被效能模式暫停」。", "**Performance Mode (`Settings → Device → Performance Mode`)**: `Standard` (all features with on-demand services and UI-yielding workers), `Club` (pauses downloads, Stems, Live Stream, EngineX streaming, batch analysis, and Mods), `Minimal` (Club without EngineX visual extras), and `Ultra` (bare stock Engine plus essential EngineX fixes; applies on Engine restart). Switching to `Club`, `Minimal` or `Ultra` asks first and lists what will pause, and paused features show “Paused by Performance Mode”."),
           L("**加载配置提示（`设置 → 设备 → 加载配置提示`）**：可选 `每次询问`（默认）、`始终确认`（仅导入应用设置，保留曲库与播放历史）或 `始终拒绝`。", "**載入設定檔提示（`設定 → 裝置 → 載入設定檔提示`）**：可選 `每次詢問`（預設）、`始終確認`（僅匯入應用設定，保留曲庫與播放紀錄）或 `始終拒絕`。", "**Load Profile Prompt (`Settings → Device → Load Profile Prompt`)**: choose `Ask Every Time` (default), `Always Yes` (imports application settings only, keeping playlists and history), or `Always No`."),

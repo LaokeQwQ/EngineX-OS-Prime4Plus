@@ -46,6 +46,12 @@ func (r *performanceRadar) lookup(decks [2]int, tracks [2]radarTrack, load func(
 			reasons[i] = "pending"
 		} else {
 			out[i], reasons[i] = slot.data, slot.reason
+			// Start up to two deck polls early. "missing" enables live Stems;
+			// returning "pending" for a poll would also blank a working live row.
+			// Keep the original hard expiry even if the reader is slow.
+			if (slot.data != nil || slot.reason == "missing") && slot.until.Sub(now) <= 3*time.Second {
+				todo[i] = slot
+			}
 		}
 	}
 	if (todo[0] != nil || todo[1] != nil) && !r.loading {
@@ -317,6 +323,9 @@ func (s *Server) handlePerformanceRadar(w http.ResponseWriter, req *http.Request
 		clocks[i], why[i] = radarDeckClock(d, now)
 		switch {
 		case why[i] != "":
+		case frame.unanalyzed:
+			// A tag BPM can be useful for mix history, but not a beat clock.
+			why[i] = "tempo"
 		case frame.muted:
 			why[i] = "muted"
 		case frame.streamID != 0: // only the matching live scheduler may answer

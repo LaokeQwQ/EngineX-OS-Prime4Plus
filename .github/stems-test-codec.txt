@@ -1,0 +1,8 @@
+# CPython 3.12+ wheels: Apple Silicon, Intel Mac, Linux x86-64, Windows x64.
+# PyAV 19.2.0 cannot flush the 320/192 kbps CBR MP3 test inputs. This is
+# test-only; the real helper install and end-to-end steps still use current PyAV.
+av==19.1.0 \
+    --hash=sha256:13cc54108dbbc010a15d94692319dd4184ec21cba46616f0517bf589dbdf8143 \
+    --hash=sha256:e4fb20a760c25339253716d4b5e726bbd5a6d0738116a97cc944378f42086940 \
+    --hash=sha256:11b038fd6a842030fb7d2bc9bb43c1fe3fe57009f98fe7c9ac9a5c26e1c4c190 \
+    --hash=sha256:08f65c244f6101d295d0562d7fccec842322c6835559054408d5a07a47b85bd7

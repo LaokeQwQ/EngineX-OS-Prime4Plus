@@ -128,6 +128,8 @@
             pitch: parseFloat(g.shown.string) || 0, bpm: bpm, currentBpm: current,
             trackId: id, uuid: uuid ? uuid[1] : ""
         }
+        // The guide requires an analyzed deck even when the mix log can use a tag BPM.
+        if (loaded && !g.analyzed.state) out.unanalyzed = true
         if (loaded && g.stemmed.state) out.fileStems = true
         if (stream) {
             const streamId = root.scMixStreamId(uri, net)
@@ -137,14 +139,17 @@
             !/[\\\r\n]|(?:token|secret|key|signature|password|auth)\s*=/i.test(net)) out.net = net
         if (loaded && (root.scMixMemory || root.scGigMemory || root.scVocalRadar)) {
             const names = ["Vocal", "Melody", "Bass", "Drums"]
-            let ready = true, mask = 0
+            let ready = true, mask = 0, vocalMuted = false
             for (let i = 0; i < names.length; ++i) {
                 const prefix = deck + "/Stems/" + names[i]
                 const has = root.scTr(prefix + "State")
                 const active = has && has.state ? root.scTr(prefix + "BackgroundActive") : null
                 if (!active) { ready = false; break }
                 if (active.state) mask |= 1 << i
+                else if (i === 0) vocalMuted = true
             }
+            // Do not invent a complete parts mask when only Vocal is known.
+            if (!ready && vocalMuted) out.vocalMuted = true
             if (ready) {
                 out.stems = true
                 out.parts = mask

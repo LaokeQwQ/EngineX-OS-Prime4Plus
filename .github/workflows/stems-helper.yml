@@ -8,6 +8,7 @@ on:
     paths:
       - 'tools/stems/**'
       - '.github/workflows/stems-helper.yml'
+      - '.github/stems-test-codec.txt'
   workflow_dispatch:
 
 permissions:
@@ -90,7 +91,13 @@ jobs:
           if ($made.Count -ne 3) { throw "$($made.Count) High ones" }
       - name: The files once more, and the program's own tests
         shell: cmd
-        run: '%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe tools\stems\real_run.py check S:\ 3 && cd tools\stems && %USERPROFILE%\.enginex-stems\venv\Scripts\python.exe -m unittest test_drive_stems'
+        run: |
+          set "PY=%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe"
+          "%PY%" tools\stems\real_run.py check S:\ 3 || exit /b 1
+          set "PYTHONPATH=%RUNNER_TEMP%\test-codec"
+          "%PY%" -m pip install --target "%PYTHONPATH%" --require-hashes --only-binary=:all: -r .github\stems-test-codec.txt || exit /b 1
+          "%PY%" -c "import av; assert av.__version__ == '19.1.0'" || exit /b 1
+          cd tools\stems && "%PY%" -m unittest test_drive_stems test_vocal_radar
 
   mac-and-linux:
     if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/')
@@ -159,4 +166,7 @@ jobs:
         run: |
           ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3
           test -z "$(find "$STICK/Engine Library" -name '._*')"
-          cd tools/stems && ~/.enginex-stems/venv/bin/python -m unittest test_drive_stems test_launcher_drive test_launcher_python
+          export PYTHONPATH="$RUNNER_TEMP/test-codec"
+          ~/.enginex-stems/venv/bin/python -m pip install --target "$PYTHONPATH" --require-hashes --only-binary=:all: -r .github/stems-test-codec.txt
+          ~/.enginex-stems/venv/bin/python -c "import av; assert av.__version__ == '19.1.0'"
+          cd tools/stems && ~/.enginex-stems/venv/bin/python -m unittest test_drive_stems test_vocal_radar test_launcher_drive test_launcher_python

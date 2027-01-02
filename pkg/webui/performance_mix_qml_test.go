@@ -79,6 +79,19 @@ assert.equal(d.positionMs,10000);assert.equal(d.durationMs,20000);assert.equal(d
 assert.equal(d.slip,true);assert.equal(d.roll,"V1/8 D1/2");assert.equal(d.fx,"Echo 1");assert.equal(d.parts,14)
 assert.equal(d.audible,true);assert.equal(d.keyOffset,4);assert(!JSON.stringify(first).includes("/private/"))
 assert.equal(d.fileStems,true)
+assert(!d.unanalyzed && !d.vocalMuted)
+{
+    const saved=root.scTr
+    deck.analyzed.state=false
+    deck.metaBpm={string:"96,5"}
+    root.scTr=p=>p.endsWith("/MelodyState")?null:saved(p)
+    const partial=scMixSample(4)
+    assert.equal(partial.bpm,96.5);assert.equal(partial.currentBpm,0)
+    assert.equal(partial.unanalyzed,true);assert.equal(partial.vocalMuted,true)
+    assert(!("parts" in partial))
+    deck.analyzed.state=true
+    root.scTr=saved
+}
 assert(!("streamId" in d))
 {
     const saved={uri:deck.uri.string,net:deck.net.string,tr:root.scTr}
