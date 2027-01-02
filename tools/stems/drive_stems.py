@@ -694,7 +694,13 @@ def _radar_stat(path, directory=False, optional=False):
 
 
 def _radar_stamp(s):
-    return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) if s else None
+    if s is None:
+        return None
+    # On Windows lstat and fstat may report creation time and change time
+    # respectively as ctime for the very same file. Use the unambiguous
+    # birth time when supplied; identity, byte count and mtime are mandatory.
+    stamp = getattr(s, 'st_birthtime_ns', None) if os.name == 'nt' else s.st_ctime_ns
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, stamp
 
 
 @contextlib.contextmanager

@@ -154,6 +154,19 @@ class RadarSidecars(unittest.TestCase):
             self.assertFalse(self.side.exists())
             decode.assert_not_called()
 
+    def test_path_and_open_handle_can_report_different_windows_ctimes(self):
+        def stamp(ctime, **changes):
+            fields = dict(st_dev=1, st_ino=2, st_size=3, st_mtime_ns=4, st_birthtime_ns=5, st_ctime_ns=ctime)
+            return d._radar_stamp(mock.Mock(**dict(fields, **changes)))
+
+        with mock.patch.object(d, 'os') as platform:
+            platform.name = 'nt'
+            self.assertEqual(stamp(5), stamp(6))
+            for key in ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_birthtime_ns'):
+                self.assertNotEqual(stamp(5), stamp(6, **{key: 7}), key)
+            platform.name = 'posix'
+            self.assertNotEqual(stamp(5), stamp(6))
+
     def test_skip_replacement_and_clean_up_failed_sync(self):
         def change(*_):
             self.render.write_bytes(b'replacement')
