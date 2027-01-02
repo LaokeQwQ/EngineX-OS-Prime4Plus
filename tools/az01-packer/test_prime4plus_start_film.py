@@ -102,6 +102,52 @@ class Prime4PlusStartFilm(unittest.TestCase):
             self.assertEqual(tf.extractfile(STILL).read(), b'prime4plus-still')
             self.assertEqual(tf.extractfile(LAND + '/start.mp4').read(), b'prime4plus-start')
 
+    def test_dedicated_prime_build_never_packages_field_or_gold_mark(self):
+        # Include stale files and both orientations, as in an old pack cache.
+        shader = 'icons/splash/bootvid.frag.qsb'
+        with tarfile.open(self.packs, 'a') as archive:
+            for name in (shader, LAND + '/finale_bg.jpg', LAND + '/end_still.jpg',
+                         LAND + '/field_canvas.jpg', LAND + '/mark_x.png', LAND + '/spec.json',
+                         LAND + '/intro.mp4', PORT + '/end_still.jpg', 'icons/applemusic.png'):
+                ent = tarfile.TarInfo('./' + name)
+                ent.size = 3
+                archive.addfile(ent, io.BytesIO(b'art'))
+        with patch.dict('os.environ', PRIME4PLUS_FILM_ONLY='1'):
+            data = bundle.ui_packs_tar(self.packs, prefix='PRIME4PLUS')
+            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+                files = {m.name.removeprefix('./'): archive.extractfile(m).read() for m in archive if m.isfile()}
+            self.assertEqual({k for k in files if k.startswith('icons/splash/')},
+                             {shader, LAND + '/start.mp4', LAND + '/start.ovl'})
+            self.assertEqual(files[shader], b'art')
+            self.assertEqual(files['icons/applemusic.png'], b'art')
+            self.assertEqual(files[STILL], b'prime4plus-still')
+            other = bundle.ui_packs_tar(self.packs, prefix='SCLIVE4')
+            with tarfile.open(fileobj=io.BytesIO(other)) as archive:
+                self.assertIn(LAND + '/field_canvas.jpg', {m.name.removeprefix('./') for m in archive})
+
+    def test_dedicated_handoff_omits_both_unused_scene_components(self):
+        path = SPLASH.parents[1] / 'splash_anim.py'
+        loader = importlib.util.spec_from_file_location('prime4plus_splash', path)
+        anim = importlib.util.module_from_spec(loader)
+        loader.loader.exec_module(anim)
+        with patch.dict('os.environ', PRIME4PLUS_FILM_ONLY='1'):
+            qml = anim.build_splash_qml_snippet()
+            self.assertIn('sourceComponent: scBootAnim.filmRuns ? scBootAnimRunning : null', qml)
+            self.assertEqual(qml.count('id: scBootAnimRunning'), 1)
+            self.assertIn('bootvid.frag.qsb', qml)
+            self.assertIn('scBootFilmSwitch', qml)
+            self.assertIn('scBootRunTex.status === Image.Error', qml)
+            for token in ('scBootAnimLandscape', 'scBootAnimPortrait', 'field_canvas', 'finale_bg',
+                          'end_still', 'mark_x', 'scPrologue', 'scFinale'):
+                self.assertNotIn(token, qml)
+            with self.assertRaisesRegex(ValueError, 'video shader'):
+                anim.build_splash_qml_snippet(include_video=False)
+        with patch.dict('os.environ', PRIME4PLUS_FILM_ONLY='0'):
+            universal = anim.build_splash_qml_snippet()
+        self.assertIn('scBootAnimLandscape', universal)
+        self.assertIn('scBootAnimPortrait', universal)
+        self.assertLess(len(qml), len(universal) // 4)
+
     def test_missing_or_empty_asset_refuses_the_package_not_the_old_film(self):
         for name in ('prime4plus-start.mp4', 'prime4plus-still.png'):
             asset = self.root / name

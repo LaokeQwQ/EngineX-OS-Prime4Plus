@@ -343,7 +343,7 @@ if [ -n "$PAGE_HISTORY" ]; then
 else
     log "No page history supplied; older Mods cannot rebase their changes onto newer pages."
 fi
-python3 tools/ui-mod/build_packs.py "$@" >/dev/null
+PRIME4PLUS_FILM_ONLY=1 python3 tools/ui-mod/build_packs.py "$@" >/dev/null
 
 # 6. Assemble PRIME4PLUS Data Bundle (.tar.gz) & Update.img.
 log "Packaging PRIME4PLUS-$VERSION data bundle and Update.img..."
@@ -363,7 +363,7 @@ set -- "$VERSION" \
 [ -z "$APFS_FUSE" ] || set -- "$@" --apfs-fuse "$APFS_FUSE"
 [ -z "$LKLFUSE" ] || set -- "$@" --lklfuse "$LKLFUSE" --require-lklfuse
 [ -z "$AACENC" ] || set -- "$@" --aacenc "$AACENC"
-python3 tools/az01-packer/build-data-bundle.py "$@" >/dev/null
+PRIME4PLUS_FILM_ONLY=1 python3 tools/az01-packer/build-data-bundle.py "$@" >/dev/null
 
 mkdir -p "$OUT"
 # The inner bundle keeps its version-only name. Match the revision suffixes
@@ -438,21 +438,36 @@ from pathlib import Path
 assets = Path("tools/ui-mod/icons/splash/clips")
 boot = "icons/splash/1280x800/"
 expected = {
+    "icons/splash/bootvid.frag.qsb": (assets.parent / "bootvid.frag.qsb").read_bytes(),
     boot + "start.mp4": (assets / "prime4plus-start.mp4").read_bytes(),
     boot + "start.ovl": b"EXSTART1" + bytes(4),
     "packs/shared/Skins/Embedded/img/SplashScreen.png": (assets / "prime4plus-still.png").read_bytes(),
 }
+saw_handoff = False
 with tarfile.open(sys.argv[1]) as packs:
     for member in packs:
         name = member.name.removeprefix("./")
         if name == boot + "intro.mp4":
             raise SystemExit("legacy fallback film still present")
+        if member.isfile() and name.startswith("icons/splash/") and name not in expected:
+            raise SystemExit(f"unexpected legacy splash asset: {name}")
+        if member.isfile() and name.endswith("/Items/SplashScreen.qml"):
+            page = packs.extractfile(member).read()
+            if any(token in page for token in (b"scBootAnimLandscape", b"scBootAnimPortrait", b"field_canvas", b"finale_bg", b"end_still")):
+                raise SystemExit(f"legacy field scene in {name}")
+            if name == "packs/en/Skins/Embedded/Items/SplashScreen.qml":
+                saw_handoff = (b"scBootAnim.filmRuns ? scBootAnimRunning : null" in page and
+                               b"scBootFilmSwitch.implicitHeight > 1" in page and
+                               b"bootvid.frag.qsb" in page and b"splashCustomScene" in page)
         if name in expected:
             if not member.isfile() or packs.extractfile(member).read() != expected[name]:
                 raise SystemExit(f"wrong PRIME 4+ start asset: {name}")
             expected[name] = None  # duplicate names will also fail the comparison
+if not saw_handoff:
+    raise SystemExit("missing PRIME 4+ running film handoff or custom scene")
 if any(expected.values()):
     raise SystemExit("incomplete PRIME 4+ start assets")
+print("PRIME 4+ splash: running-film shader and custom scene preserved; no legacy sprites or field components")
 print("PRIME 4+ start film, zero-sprite title and matching still verified; no legacy intro")
 PY
 set -- enginex-suite enginex-avdec enginex-dvsd enginex-bootvid fsck.hfsplus

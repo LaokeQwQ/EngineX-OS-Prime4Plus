@@ -247,6 +247,17 @@ sys.path.insert(0, sys.argv[1])
 from pack_delta import read_archive
 
 files = read_archive(sys.argv[2])
+# Check the reconstructed pages, not just the base language: delta packs
+# must not reintroduce a reference to removed artwork.
+for name, page in files.items():
+    if not name.endswith(".qml"):
+        continue
+    if b"icons/splash/" in page.replace(b"icons/splash/bootvid.frag.qsb", b""):
+        raise SystemExit(f"{name}: removed splash asset still referenced")
+    if name.endswith("/Items/SplashScreen.qml") and any(
+        x in page for x in (b"scBootAnimLandscape", b"scBootAnimPortrait", b"field_canvas", b"finale_bg", b"end_still")
+    ):
+        raise SystemExit(f"{name}: legacy field animation in UI pack")
 tabs = "Skins/Embedded/Views/ControlCenter/Tabs/"
 required = {
     "Preferences/PlaybackTabContent.qml": (
@@ -256,6 +267,9 @@ required = {
     "LayoutManagerTab.qml": ("EngineX_PerformanceSlot", "EngineX_PerformanceJob", "EngineX_PerformanceAssign"),
 }
 for lang in ("en", "zh-Hans", "zh-Hant", "es"):
+    splash = files[f"packs/{lang}/Skins/Embedded/Items/SplashScreen.qml"]
+    if b"scBootAnim.filmRuns ? scBootAnimRunning : null" not in splash or b"splashCustomScene" not in splash:
+        raise SystemExit(f"{lang}: PRIME 4+ film or custom handoff missing")
     driver = f"packs/{lang}/Skins/Common/Items/QmlWarnings.qml"
     if driver in files:
         raise SystemExit(f"Refusing to shadow a shipped file with the test driver: {driver}")

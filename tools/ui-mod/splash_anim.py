@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import Any
 
@@ -1426,13 +1427,28 @@ def build_splash_qml_snippet(
     base_url: str = "file:///data/enginex/ui/icons/splash/",
     include_video: bool = True,
 ) -> str:
-    """Return the dual-orientation QML Item block inserted into Skins/Embedded/Items/SplashScreen.qml."""
-    l_spec = load_spec(landscape_spec_path or DEFAULT_LANDSCAPE_SPEC, verify_assets=True)
-    p_spec = load_spec(portrait_spec_path or DEFAULT_PORTRAIT_SPEC, verify_assets=True)
+    """Emit the generic splash or the lean JC11S running-film handoff."""
     if not base_url.endswith("/"):
         base_url += "/"
-    ver_url = (base_url + "version.png") if include_version_overlay else None
     sh_url = (base_url + "bootvid.frag.qsb") if include_video else None
+
+    # The dedicated PRIME 4+ build never starts a second animation. A missing
+    # player/switch must leave the matching still, not fall back to a field.
+    # Omit those unused Components entirely, including their QML compilation.
+    scenes = []
+    if os.environ.get("PRIME4PLUS_FILM_ONLY") == "1":
+        if not include_video:
+            raise ValueError("PRIME 4+ running-film handoff requires the video shader")
+        scene = "scBootAnim.filmRuns ? scBootAnimRunning : null"
+    else:
+        l_spec = load_spec(landscape_spec_path or DEFAULT_LANDSCAPE_SPEC, verify_assets=True)
+        p_spec = load_spec(portrait_spec_path or DEFAULT_PORTRAIT_SPEC, verify_assets=True)
+        ver_url = (base_url + "version.png") if include_version_overlay else None
+        scene = "(PlanckGUI.views.isPortrait || parent.height > parent.width) ? scBootAnimPortrait : scBootAnimLandscape"
+        if include_video:
+            scene = "scBootAnim.filmRuns ? scBootAnimRunning : " + scene
+        scenes.extend(_emit_scene_component("scBootAnimLandscape", l_spec, base_url + "1280x800/", version_url=ver_url, shader_url=sh_url))
+        scenes.extend(_emit_scene_component("scBootAnimPortrait", p_spec, base_url + "800x1280/", version_url=ver_url, shader_url=sh_url))
 
     lines = [
         "\t\tItem {",
@@ -1462,10 +1478,9 @@ def build_splash_qml_snippet(
         "\t\t\t\tid: scBootAnimLoader",
         "\t\t\t\tanchors.fill: parent",
         "\t\t\t\tactive: scBootAnim.visible && splashscreenLoader.active",
-        "\t\t\t\tsourceComponent: " + ("scBootAnim.filmRuns ? scBootAnimRunning : " if include_video else "") + "(PlanckGUI.views.isPortrait || parent.height > parent.width) ? scBootAnimPortrait : scBootAnimLandscape",
+        "\t\t\t\tsourceComponent: " + scene,
         "\t\t\t}",
-        *_emit_scene_component("scBootAnimLandscape", l_spec, base_url + "1280x800/", version_url=ver_url, shader_url=sh_url),
-        *_emit_scene_component("scBootAnimPortrait", p_spec, base_url + "800x1280/", version_url=ver_url, shader_url=sh_url),
+        *scenes,
         *(_emit_running_component("scBootAnimRunning", sh_url) if include_video else []),
         # After the Loader: Qt completes the later object first, so the switch is read before the Loader would load a scene.
         "\t\t\tImage { id: scBootFilmSwitch; source: " + _qstr(FILM_SWITCH_URL) + "; asynchronous: false; cache: false; visible: false }",

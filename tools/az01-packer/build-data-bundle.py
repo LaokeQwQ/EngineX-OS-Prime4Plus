@@ -18,6 +18,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
 import sys
 import tarfile
@@ -2076,6 +2077,9 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
         if not any([p for p in m.name.split('/') if p not in ('', '.')][:1] == ['packs'] for m in members):
             fail(f'{path} has no packs/ directory')
 
+        # Only the dedicated build omits the generic animation components.
+        # Other models (and generic packs) keep their complete sprite sets.
+        film_only = prefix == 'PRIME4PLUS' and os.environ.get('PRIME4PLUS_FILM_ONLY') == '1'
         has_splash = any(m.name.lstrip('./').startswith('icons/splash/') for m in members)
         drop_prefixes = ('icons/splash/clips',)
         drop_exact = set()
@@ -2112,6 +2116,12 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
         with tarfile.open(fileobj=out, mode='w', format=tarfile.PAX_FORMAT) as dst:
             for m in members:
                 norm = m.name.lstrip('./')
+                # The handoff shader is the only splash file copied from the
+                # input archive. The clip, empty overlay and poster are added
+                # from the trusted model-specific set below, never from here.
+                if (film_only and m.isfile() and norm.startswith('icons/splash/')
+                        and norm != 'icons/splash/bootvid.frag.qsb'):
+                    continue
                 if norm in drop_exact or any(norm == p or norm.startswith(p + '/') for p in drop_prefixes):
                     continue
                 if clip_arc and norm == clip_arc:
