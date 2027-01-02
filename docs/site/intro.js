@@ -682,9 +682,9 @@ window.ENGINEX_INTRO = {
     "gen2": { "s": "二代机：第一次用安装器，之后用 U 盘或屏幕升级", "t": "二代機：第一次用安裝器，之後用隨身碟或螢幕升級", "e": "Second generation: the installer once, then USB stick or screen" },
     "installer": { "s": "EngineX 安装器（电脑）", "t": "EngineX 安裝器（電腦）", "e": "EngineX installer for your computer" },
     "film": {
-      "s": "{v} 的开机动画，可以在网页控制台打开或关闭。",
-      "t": "{v} 的開機動畫，可以在網頁主控台開啟或關閉。",
-      "e": "The start-up film of {v}. The Web Console switches it on and off."
+      "s": "PRIME 4+ 的内置默认开机动画（初音未来）。可以关闭或换成自己的动画。",
+      "t": "PRIME 4+ 的內建預設開機動畫（初音未來）。可以關閉或換成自己的動畫。",
+      "e": "The default PRIME 4+ start-up film (Hatsune Miku). You can turn it off or choose your own."
     },
     "every": { "s": "全部下载", "t": "全部下載", "e": "All downloads" },
     "back_title": { "s": "换回官方系统", "t": "換回官方系統", "e": "Going back to the official system" },

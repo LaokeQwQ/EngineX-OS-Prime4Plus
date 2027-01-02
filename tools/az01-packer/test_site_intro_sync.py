@@ -177,6 +177,8 @@ console.log(JSON.stringify(out));
             here = {p.stem for p in VIDEOS.iterdir() if p.suffix in (".mp4", ".webp", ".jpg")}
             self.assertEqual(here, set(recordings), "clips in docs/assets/videos and in intro.js")
         self.assertTrue((REPO_ROOT / self.intro["banner"]).is_file())
+        self.assertEqual((VIDEOS / "startup.mp4").read_bytes(),
+                         (REPO_ROOT / "tools/ui-mod/icons/splash/clips/prime4plus-start.mp4").read_bytes())
         self.assertLessEqual(len(self.intro["moving_on_github"]), 5, "GitHub: at most five moving pictures")
         for f in [self.intro["hero"]] + self.intro["features"]:
             for d in LANG_DIRS:
@@ -188,6 +190,10 @@ console.log(JSON.stringify(out));
         named = re.findall(r'(?:href|src|content)="(?:https://enginexdj\.com/|/)?((?:site|assets)[\w./-]+)(?:\?v=\d+)?"', page)
         named += re.findall(r"(site/header-mark-\d+\.png)", page)
         named += re.findall(r'"/(site/[\w./-]+)', (docs / "404.html").read_text(encoding="utf-8"))
+        # Shared previews must come from this fork, not an upstream copy of the mark.
+        social = "https://raw.githubusercontent.com/LaokeQwQ/EngineX-OS-Prime4Plus/main/docs/assets/social.png"
+        self.assertEqual(page.count(social + "?v="), 2)
+        named.append("assets/social.png")
         # A cached manifest must not bring back the old icons. Its paths should also resolve
         # when the guide is hosted in a subdirectory instead of at the site root.
         version = re.search(r'site\.webmanifest\?v=(\d+)', page)[1]
