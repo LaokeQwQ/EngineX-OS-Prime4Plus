@@ -136,6 +136,44 @@ ctx.fetch=async(url,opts={})=>{
  assert(html.includes('<script defer src="/performance_panel.js"></script>')&&html.includes('<script defer src="/performance_scenes.js"></script>'));
  const paintPrefs=()=>run('showUI('+JSON.stringify(ui)+')');
  assert(!el('rollShiftLayerRow').hidden&&el('rollShiftMap').hidden&&!el('performanceTabs').hidden);
+ // Search before assigning any Custom pads or enabling a layer. Use the actual
+ // Deck rows and their alias keys, not a second copy of the translation table.
+ {
+  const deck=html.split('id="s-deck"')[1].split('<section class="sec')[0],pages=[],targets=new Map();
+  const classes=()=>({contains:()=>false,toggle(k,v){this[k]=v}});
+  for(const part of deck.split('<div class="pg"').slice(1)){
+   const rows=[],pg={classList:classes(),querySelectorAll:q=>q==='.setting'?rows:[]};
+   for(const [,attrs,alias,title] of part.matchAll(/<div class="setting"([^>]*data-search="([^"]+)"[^>]*)>\s*<div class="txt"><b data-i18n="([^"]+)"/g)){
+    const id=attrs.match(/\bid="([^"]+)"/)?.[1];
+    const row={classList:classes(),dataset:{search:alias},hidden:id&&el(id).hidden,
+     querySelector:q=>q==='b',textContent:run("t('"+title+"')")};
+    rows.push(row);targets.set(title,{row,pg});
+   }
+   if(rows.length)pages.push(pg);
+  }
+  const input=el('find'),query=document.querySelectorAll,timer=ctx.setTimeout,prev=run('area');
+  document.querySelectorAll=q=>q==='#s-deck .pg'?pages:query(q);
+  ctx.setTimeout=f=>f(); // flush the input debounce without sleeping
+  run("area='s-deck'");
+  assert(el('customPadsRow').hidden&&!el('performanceSettings').hidden);
+  for(const [title,terms] of [
+   ['tVocalRadar',['人声雷达','双盘雷达','A/B Radar']],
+   ['tRollShiftLayer',['鼓组Roll','Vocal Roll','Drum Roll']],
+   ['tInstantStems',['即时分轨','Instant Stems']],
+   ['tPadModeSlot1',['模式键','Mode keys']],
+   ['tPadModeSlot4',['模式鍵','Pad modes']]
+  ]){
+   const target=targets.get(title);
+   assert(target,title+' missing from Deck search');
+   for(const term of terms){
+    input.value=term;input.oninput();
+    assert(target.pg.classList.on&&!target.row.hidden&&target.row.classList.miss===false,term+' → '+title);
+   }
+  }
+  input.value='no-such-deck-setting';input.oninput();
+  assert(!el('foundNone').hidden,'old matches must clear');
+  input.value='';document.querySelectorAll=query;ctx.setTimeout=timer;run('area='+JSON.stringify(prev));
+ }
  // The physical Shift + ROLL layer is independent of Custom and Echo.
  ui.rollShiftLayer=true;ui.stemsFx=false;paintPrefs();
  assert(toggle('rollShiftLayer').checked&&!el('rollShiftMap').hidden&&el('rollShiftNotice').hidden);

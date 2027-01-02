@@ -94,6 +94,10 @@ jobs:
         run: |
           set "PY=%USERPROFILE%\.enginex-stems\venv\Scripts\python.exe"
           "%PY%" tools\stems\real_run.py check S:\ 3 || exit /b 1
+          rem Decode with the actual installed AAC codec as well as the CBR test codec.
+          pushd tools\stems
+          "%PY%" -m unittest test_vocal_radar || exit /b 1
+          popd
           set "PYTHONPATH=%RUNNER_TEMP%\test-codec"
           "%PY%" -m pip install --target "%PYTHONPATH%" --require-hashes --only-binary=:all: -r .github\stems-test-codec.txt || exit /b 1
           "%PY%" -c "import av; assert av.__version__ == '19.1.0'" || exit /b 1
@@ -166,6 +170,8 @@ jobs:
         run: |
           ~/.enginex-stems/venv/bin/python tools/stems/real_run.py check "$STICK" 3
           test -z "$(find "$STICK/Engine Library" -name '._*')"
+          # Exercise the codec a DJ installs, before the isolated MP3 test fixture.
+          (cd tools/stems && ~/.enginex-stems/venv/bin/python -m unittest test_vocal_radar)
           export PYTHONPATH="$RUNNER_TEMP/test-codec"
           ~/.enginex-stems/venv/bin/python -m pip install --target "$PYTHONPATH" --require-hashes --only-binary=:all: -r .github/stems-test-codec.txt
           ~/.enginex-stems/venv/bin/python -c "import av; assert av.__version__ == '19.1.0'"

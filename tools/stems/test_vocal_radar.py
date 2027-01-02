@@ -198,13 +198,28 @@ class RadarSidecars(unittest.TestCase):
             self.assertEqual(d._radar_levels(f, rate, frames, sizes), self.levels)
             self.assertEqual(codec.Packet.call_count, 3)
             self.assertEqual(packed.to_ndarray.call_count, 2)
+            codec.AudioResampler.assert_called_once_with(format='flt', layout='octagonal', rate=rate)
+            frame.layout.name = '8 channels'
+            f.seek(44)
+            packed.to_ndarray.side_effect = [samples[:1024], samples[1024:]]
+            self.assertEqual(d._radar_levels(f, rate, frames, sizes), self.levels)
+            codec.AudioResampler.assert_called_with(format='flt', layout='8 channels', rate=rate)
             second = 44 + sizes[0]
             f = io.BytesIO(self.old[:second] + b'?' + self.old[second+1:])
             f.seek(44)
             with self.assertRaisesRegex(d.LeftOut, 'unmarked'):
                 d._radar_levels(f, rate, frames, sizes)
             f.seek(44)
-            frame.layout.name = 'stereo'
+            for wrong in ('stereo', '7.1'):
+                frame.layout.name = wrong
+                with self.assertRaisesRegex(d.LeftOut, 'layout'):
+                    d._radar_levels(f, rate, frames, sizes)
+                f.seek(44)
+            other = mock.Mock(sample_rate=8000, samples=1024, is_corrupt=False)
+            other.layout.name = 'octagonal'
+            other.layout.channels = frame.layout.channels
+            frame.layout.name = '8 channels'
+            codec.CodecContext.create.return_value.decode.side_effect = [[frame], [other]]
             with self.assertRaisesRegex(d.LeftOut, 'layout'):
                 d._radar_levels(f, rate, frames, sizes)
 

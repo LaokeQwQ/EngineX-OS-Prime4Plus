@@ -651,7 +651,10 @@ def _radar_levels(f, rate, frames, sizes):
     import av
     decoder = av.CodecContext.create('aac', 'r')
     decoder.extradata = sound_config(rate)
-    packed = av.AudioResampler(format='flt', layout='octagonal', rate=rate)
+    # _radar_index already verified the helper's fixed PCE byte for byte.
+    # FFmpeg also calls that order '8 channels' when it cannot give it a
+    # speaker mask. Preserve its native plane order; never map it to 7.1.
+    layout = packed = None
     radar = VocalEnvelope(rate)
     for i, size in enumerate(sizes):
         packet = f.read(size)
@@ -662,10 +665,13 @@ def _radar_levels(f, rate, frames, sizes):
             raise LeftOut('unexpected AAC packet')
         a = decoded[0]
         if (a.samples != FRAME or a.sample_rate != rate or len(a.layout.channels) != 8
-                or a.layout.name != 'octagonal' or getattr(a, 'is_corrupt', False)):
+                or a.layout.name not in ('octagonal', '8 channels') or getattr(a, 'is_corrupt', False)
+                or (i and a.layout.name != layout)):
             raise LeftOut('unexpected AAC frame size, rate or channel layout (%d, %d, %s)' %
                           (a.samples, a.sample_rate, a.layout.name))
         if i == 0:  # The edit list skips one frame of AAC encoder delay.
+            layout = a.layout.name
+            packed = av.AudioResampler(format='flt', layout=layout, rate=rate)
             continue
         # Older PyAV cannot expose eight planar channels; convert to packed floats, never remix.
         out, = packed.resample(a)
