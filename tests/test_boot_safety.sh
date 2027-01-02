@@ -228,7 +228,11 @@ SH
     card_launch
     [ ! -e "$BOOT_CARD_LOG" ] || fail 'reported a working interface as a boot error'
     printf 'ui-ready-timeout\n' > "$ENGINEX_UI_DIR/safe-mode"
-    card_launch
+    sh "$W/cards/bin/engine-ui-guard" pre
+    sleep .2
+    [ ! -e "$BOOT_CARD_LOG" ] && [ ! -e "$ENGINEX_GUARD_RUN_DIR/boot-error-shown" ] ||
+        fail 'ExecStartPre consumed the one-shot card before ExecStart'
+    sh "$W/cards/bin/engine-ui-guard" service "$W/bin/engine"
     has_text '^zh-Hans E01$' "$BOOT_CARD_LOG"
     card_launch
     [ "$(cat "$ENGINEX_UI_DIR/observed-preload")" = unset ] || fail 'display changed stock launch'
@@ -249,8 +253,9 @@ SH
     [ "$(wc -l < "$BOOT_CARD_LOG")" = 2 ] || fail 'duplicate, unknown or other-model card'
     printf 'JC11S\n' > "$ENGINEX_PRODUCT_CODE_FILE"
     printf 'lang=unknown\n' > "$ENGINEX_UI_DIR/settings.conf"
-    card_launch
+    sh "$W/cards/bin/engine-ui-guard" stock-card
     has_text '^en E03$' "$BOOT_CARD_LOG"
+    card_launch
     [ "$(wc -l < "$BOOT_CARD_LOG")" = 3 ] || fail 'unexpected number of cards'
     echo 'PASS JC11S: one independent diagnostic page per stock fallback boot'
 )

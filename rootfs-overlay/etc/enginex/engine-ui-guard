@@ -1033,8 +1033,15 @@ service)
         # updater children still need the hook on a normal EngineX start.
         [ -e "$cm_run" ] || begin_attempt
         export LD_PRELOAD=${ENGINEX_UI_HOOK:-/etc/enginex/libengine-ui-hook.so}
+    else
+        request_boot_error_card
     fi
     exec "$@"
+    ;;
+stock-card)
+    # An already-safe cold boot keeps the original service running, so it
+    # never goes through our service or launch wrapper.
+    if safe_mode; then request_boot_error_card; fi
     ;;
 launch)
     shift
@@ -1515,8 +1522,8 @@ pre|settings)
     if [ "$count" -ge "$failures" ]; then fallback crash-loop; fi
     if safe_mode; then
         quarantine
-        # A failed launcher setup can go straight to stock without "launch".
-        request_boot_error_card
+        # ExecStartPre children can be reaped between systemd commands.
+        # Leave the one-shot marker untouched for service or launch.
         # No EngineX database/account/assignment changes on a stock fallback.
         exit 0
     else

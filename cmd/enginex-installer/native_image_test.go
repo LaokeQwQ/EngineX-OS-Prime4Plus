@@ -86,6 +86,98 @@ func rewriteBundleFile(t *testing.T, src, member, replacement string) string {
 	return dest
 }
 
+// Exercise the verified archive and native ext4 writer without root, USB,
+// debugfs or a firmware lab. Synthetic bytes cross a 4 KiB boundary and
+// deliberately carry execute bits in the tar, never in the installed file.
+func TestNativeImagePrimeBootError(t *testing.T) {
+	const name = "boot-error.mp4"
+	const target = "enginex/bundle/" + name
+	if nativeBundleMode("SCLIVE4", name) != 0 || nativeBundleMode("PRIME4PLUS", "other/"+name) != 0 {
+		t.Fatal("the cards belong only to the root of the JC11S bundle")
+	}
+	ctx := ctxT(t)
+	dir := t.TempDir()
+	card := bytes.Repeat([]byte{0x5a}, 4097)
+	var payload bytes.Buffer
+	gz := gzip.NewWriter(&payload)
+	tw := tar.NewWriter(gz)
+	var sums strings.Builder
+	add := func(path string, data []byte) {
+		t.Helper()
+		h := tar.Header{Name: "PRIME4PLUS-5.4.0.6-EngineX-OS-Data-Bundle/" + path, Typeflag: tar.TypeReg, Size: int64(len(data)), Mode: 0o755}
+		if err := tw.WriteHeader(&h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if path != "SHA256SUMS" {
+			fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256(data), path)
+		}
+	}
+	add("model", []byte("PRIME4PLUS\n"))
+	add("version.txt", []byte("5.4.0.6\n"))
+	for _, path := range []string{"bin/enginex-suite", "lib/libengine-ui-hook.so", "boot-activate.sh", "99-enginex.conf"} {
+		add(path, []byte("fixture"))
+	}
+	add(name, card)
+	add("SHA256SUMS", []byte(sums.String()))
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	packaged := func(filename string, data []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, filename)
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	read := func(path string) (*bundleInfo, int64) {
+		t.Helper()
+		b, err := readBundle(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := nativePayloadBytes(ctx, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b, n
+	}
+	bundle := packaged("data.tar.gz", payload.Bytes())
+	old, before := read(rewriteBundleFile(t, bundle, name, ""))
+	modern, after := read(bundle)
+	if after-before != 8192 {
+		t.Fatalf("boot card allocation: +%d bytes, want 8192", after-before)
+	}
+	o := &options{WorkDir: dir, Key: filepath.Join(dir, "no-test-key")}
+	img, _, err := buildImage(ctx, o, old, azDataSize, "old.img", "az01-data")
+	if err != nil {
+		t.Fatalf("old bundle without cards: %v", err)
+	}
+	want := ext4.ChangeSet{Files: []ext4.Entry{imageBytes(target, card, 0o644)}}
+	header := make([]byte, gen2ImgHeader)
+	copy(header, fmt.Sprintf("ENGINEX_DATA_BUNDLE_IMG_V1\n%x\nPRIME4PLUS\n5.4.0.6\n", sha256.Sum256(payload.Bytes())))
+	wrapped, _ := read(packaged("Update.img", append(header, payload.Bytes()...)))
+	for _, tc := range []struct {
+		b      *bundleInfo
+		backup string
+	}{{modern, ""}, {wrapped, img}} {
+		o.Backup = tc.backup
+		out, _, err := buildImage(ctx, o, tc.b, azDataSize, "data.img", "az01-data")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ext4.VerifyFile(ctx, out, want); err != nil {
+			t.Fatalf("installed boot cards for %s: %v", tc.b.Path, err)
+		}
+	}
+}
+
 func TestNativeImageRequiresCompleteBundle(t *testing.T) {
 	bundle := buildBundle(t, "SCLIVE4", "5.3.0.5")
 	for _, member := range []string{"bin/enginex-suite", "lib/libengine-ui-hook.so", "boot-activate.sh", "99-enginex.conf"} {

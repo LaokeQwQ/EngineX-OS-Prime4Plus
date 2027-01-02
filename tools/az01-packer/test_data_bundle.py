@@ -827,12 +827,38 @@ class DataBundleTest(unittest.TestCase):
         hmod.inject(img, r3['bundle'])
         self.assertIsNone(hmod.image_kind(img, 'enginex/ui/safe-mode'))
 
+    def test_prime4plus_fallback_card_is_installed_on_device_and_offline(self):
+        r = self.build(prefix='PRIME4PLUS')
+        src = self.extract(r)
+        card = (HERE.parents[1] / 'tools/ui-mod/icons/splash/clips/prime4plus-boot-error.mp4').read_bytes()
+        digest = hashlib.sha256(card).hexdigest()
+        self.assertIn(f"{digest}  boot-error.mp4\n", (src / 'SHA256SUMS').read_text())
+        self.assertIn('engine-ui-guard" stock-card', (src / 'boot-activate.sh').read_text())
+        dest = self.tmp / 'data/enginex'
+        self.sh(src / 'install.sh', dest, alsa_dest=self.tmp / 'data/system/var/overlay/lib/alsa/conf.d')
+        self.assertEqual(hashlib.sha256((dest / 'bundle/boot-error.mp4').read_bytes()).hexdigest(), digest)
+        for tool in ('debugfs', 'mkfs.ext4'):
+            if not shutil.which(tool):
+                self.skipTest(f'{tool} not installed on this host')
+        img = self.tmp / 'userdata.img'
+        with img.open('wb') as f:
+            f.truncate(32 << 20)
+        subprocess.run(['mkfs.ext4', '-F', str(img)], check=True, capture_output=True)
+        spec = importlib.util.spec_from_file_location('host_install_userdata', HERE / 'host-install-userdata.py')
+        host = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(host)
+        host.inject(img, r['bundle'])
+        data = subprocess.run(['debugfs', '-R', 'cat /enginex/bundle/boot-error.mp4', str(img)],
+                              check=True, capture_output=True).stdout
+        self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+
     def test_prime4plus_release_helpers_and_usb_audio(self):
         source = HERE.parents[1] / 'rootfs-overlay/usr/sbin/enginex-usb-audio'
         original = self.extract(self.build(prefix='PRIME4PLUS'))
         self.assertEqual((original / 'bin/enginex-usb-audio').read_bytes(), source.read_bytes())
         generic = self.extract(self.build(out='generic'))
         self.assertFalse((generic / 'bin/enginex-usb-audio').exists())
+        self.assertFalse((generic / 'boot-error.mp4').exists())
         with self.assertRaisesRegex(SystemExit, 'only supported for PRIME4PLUS'):
             self.build(out='other-model', usb_audio=source)
         with self.assertRaisesRegex(SystemExit, 'missing or empty enginex-usb-audio'):

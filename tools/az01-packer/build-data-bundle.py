@@ -936,6 +936,13 @@ case $build_id in
         ;;
 esac
 
+# On an already-safe cold boot the vendor launcher stays running. Request a
+# card only after the active generation and base are known, never from a
+# per-service ExecStartPre helper. Neither launch nor rollback waits on it.
+if [ "$start_run" = 1 ] && safe_mode && [ -s "$bundle_dir/boot-error.mp4" ] && [ -x "$bin_dir/engine-ui-guard" ]; then
+    (unset LD_PRELOAD; ENGINEX_UI_DIR="$dest/ui" exec "$bin_dir/engine-ui-guard" stock-card) </dev/null >/dev/null 2>&1 &
+fi
+
 # Reclaim a staged official 5.4.0 base image once official 5.4.0 is running.
 if [ "$dest" = /data/enginex ] && ! pgrep -x az01-update >/dev/null 2>&1; then
     for stale_img in /data/az01-update.img /data/az01-update.img.part /data/az01-update.img.url; do

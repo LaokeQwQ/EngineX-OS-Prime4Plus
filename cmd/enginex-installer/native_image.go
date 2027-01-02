@@ -26,18 +26,28 @@ type bundleInfo struct {
 const azDataSafetyMargin = 16 << 20
 const az04DataPartitionBytes = 21812719 << 10
 
-// azDataImageSize returns a fresh transfer image size from the verified
-// payload.  The old 64 MiB profile left only about 14,287 free 4 KiB blocks
-// before injection; r5 could need 14,328 on that profile.  Keep the proven
-// 96 MiB minimum, and grow in 4 KiB units if a later bundle exceeds it.
-func azDataImageSize(ctx context.Context, b *bundleInfo) (int64, error) {
+// A single allowlist for both sizing and installation. Use only the
+// verified bundle's model and member name, never the archive's permissions.
+// A zero mode means host-only or not applicable to this model.
+func nativeBundleMode(prefix, path string) uint32 {
+	switch {
+	case strings.HasPrefix(path, "bin/"), strings.HasPrefix(path, "lib/"),
+		path == "boot-activate.sh", path == "install.sh", path == "uninstall.sh":
+		return 0o755
+	case path == "version.txt", path == "release-tag", path == "model",
+		path == "alsa-dir", path == "SHA256SUMS", path == "99-enginex.conf":
+		return 0o644
+	case prefix == "PRIME4PLUS" && path == "boot-error.mp4":
+		return 0o644 // optional: earlier JC11S bundles have no error cards
+	}
+	return 0
+}
+
+func nativePayloadBytes(ctx context.Context, b *bundleInfo) (int64, error) {
 	var bytes int64
 	add := func(n int64) { bytes += (n + 4095) &^ 4095 }
 	err := b.bundle.Walk(ctx, func(e azimg.Entry) error {
-		if strings.HasPrefix(e.Path, "bin/") || strings.HasPrefix(e.Path, "lib/") ||
-			e.Path == "boot-activate.sh" || e.Path == "install.sh" || e.Path == "uninstall.sh" ||
-			e.Path == "version.txt" || e.Path == "release-tag" || e.Path == "model" ||
-			e.Path == "alsa-dir" || e.Path == "SHA256SUMS" || e.Path == "99-enginex.conf" {
+		if nativeBundleMode(b.bundle.Model().Prefix, e.Path) != 0 {
 			add(e.Size)
 		}
 		return nil
@@ -46,6 +56,18 @@ func azDataImageSize(ctx context.Context, b *bundleInfo) (int64, error) {
 		return 0, err
 	}
 	if err := b.bundle.WalkUI(ctx, func(e azimg.Entry) error { add(e.Size); return nil }); err != nil {
+		return 0, err
+	}
+	return bytes, nil
+}
+
+// azDataImageSize returns a fresh transfer image size from the verified
+// payload.  The old 64 MiB profile left only about 14,287 free 4 KiB blocks
+// before injection; r5 could need 14,328 on that profile.  Keep the proven
+// 96 MiB minimum, and grow in 4 KiB units if a later bundle exceeds it.
+func azDataImageSize(ctx context.Context, b *bundleInfo) (int64, error) {
+	bytes, err := nativePayloadBytes(ctx, b)
+	if err != nil {
 		return 0, err
 	}
 	// Data blocks plus directory/inode metadata.  The Mode-C build gate uses
@@ -159,20 +181,14 @@ func imageChanges(ctx context.Context, o *options, b *bundleInfo, fs *ext4.Image
 		if e.Path == "bin/"+migration.Suite {
 			delete(missing, "bin/enginex-suite") // A bundle installed before the rename.
 		}
-		mode := uint32(0o644)
-		switch {
-		case strings.HasPrefix(e.Path, "bin/"), strings.HasPrefix(e.Path, "lib/"):
-			mode = 0o755
-		case e.Path == "boot-activate.sh", e.Path == "install.sh", e.Path == "uninstall.sh":
-			mode = 0o755
-		case e.Path == "version.txt", e.Path == "release-tag", e.Path == "model", e.Path == "alsa-dir", e.Path == "SHA256SUMS":
-		case e.Path == "99-enginex.conf":
-			delete(missing, "99-enginex.conf")
+		mode := nativeBundleMode(b.bundle.Model().Prefix, e.Path)
+		if mode == 0 {
+			return nil
+		}
+		if e.Path == "99-enginex.conf" {
 			for _, dir := range []string{"system/var/overlay/lib/alsa/conf.d", "system/var-lib/alsa/conf.d"} {
 				add(e, dir+"/"+e.Path, mode)
 			}
-		default:
-			return nil
 		}
 		add(e, root+"/bundle/"+e.Path, mode)
 		return nil
