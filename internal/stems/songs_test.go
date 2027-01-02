@@ -277,20 +277,33 @@ func TestTheUnitOfTheWorkflow(t *testing.T) {
 func TestASongMakesRoomForASession(t *testing.T) {
 	quick(t, &songQuiet, 200*time.Millisecond)
 	b := newSongBench(t, 1)
-	making, done := make(chan bool, 1000), make(chan error, 1)
-	var begun, waited atomic.Bool
+	events, done := make(chan float64, 64), make(chan error, 1)
 	go func() {
-		_, _, err := askSong(context.Background(), b.computer, "seconds=140 pace=50ms", 100, func(s *Song) {
-			s.At = func(x float64) {
-				begun.Store(begun.Load() || x > 0)
-				waited.Store(waited.Load() || x < 0 && begun.Load())
-				making <- true
-			}
+		_, _, err := askSong(t.Context(), b.computer, "seconds=140 pace=50ms", 100, func(s *Song) {
+			s.At = func(x float64) { events <- x }
 		})
 		done <- err
 	}()
-	<-making
-	<-making
+	until := func(what string, want func(float64) bool) {
+		t.Helper()
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		for {
+			select {
+			case x := <-events:
+				if want(x) {
+					return
+				}
+			case err := <-done:
+				t.Fatalf("song ended before %s: %v", what, err)
+			case <-deadline.C:
+				t.Fatalf("the unit was not told of %s", what)
+			}
+		}
+	}
+	// W and P(0) only mean admitted and started. Asking at that instant
+	// can legitimately pause the worker before any window is complete.
+	until("the first completed window", func(x float64) bool { return x > 0 })
 	resp, err := http.Get(b.computer.Endpoint + "/healthz")
 	if err != nil {
 		t.Fatal(err)
@@ -306,13 +319,15 @@ func TestASongMakesRoomForASession(t *testing.T) {
 	if !ok || time.Since(start) > 2*time.Second {
 		t.Fatalf("no place for a session: %v after %v", ok, time.Since(start))
 	}
-	time.Sleep(200 * time.Millisecond)
-	for len(making) > 0 {
-		<-making
-	}
-	time.Sleep(300 * time.Millisecond)
-	if n := len(making); n > 1 {
-		t.Errorf("the song went on beside the session (%d windows)", n)
+	release = sync.OnceFunc(release)
+	defer release()
+	until("a pause after positive progress", func(x float64) bool { return x < 0 })
+	select {
+	case x := <-events:
+		t.Errorf("progress while the session still owns the slot: %v", x)
+	case err := <-done:
+		t.Fatalf("song ended while the session held the slot: %v", err)
+	case <-time.After(300 * time.Millisecond):
 	}
 	// A second session while the first one works is refused, as ever.
 	if _, ok := b.takeSlot(context.Background()); ok {
@@ -330,8 +345,24 @@ func TestASongMakesRoomForASession(t *testing.T) {
 	if len(b.songs.all) != 1 || len(b.Slot) != 0 {
 		t.Error("the model was loaded again, or a place is still taken")
 	}
-	if !waited.Load() {
-		t.Error("the unit was not told that its song waits: it would take the computer for a slow one")
+}
+
+func TestOneSongCannotPromiseTwoLiveSlots(t *testing.T) {
+	b := &Backend{Slot: make(chan struct{}, 1)}
+	b.OfferSongs(nil)
+	if err := b.songs.turn(t.Context(), b, false); err != nil {
+		t.Fatal(err)
+	}
+	defer b.songs.leave(b)
+	b.songs.wanted = 1 // the sole background slot already has a live claimant
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if release, ok := b.takeSlot(ctx); ok {
+		release()
+		t.Fatal("oversubscribed the only slot")
+	}
+	if ctx.Err() != nil || b.songs.wanted != 1 {
+		t.Fatal("an extra session waited on a slot already promised to another session")
 	}
 }
 

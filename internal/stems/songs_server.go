@@ -66,12 +66,13 @@ func (b *Backend) SongAbility() *SongAbility {
 func (b *Backend) takeSlot(ctx context.Context) (release func(), ok bool) {
 	s := b.songs
 	release = func() {
-		<-b.Slot
+		// Publish the quiet period before a queued song can take the slot.
 		if s != nil {
 			s.mu.Lock()
 			s.other = time.Now()
 			s.mu.Unlock()
 		}
+		<-b.Slot
 	}
 	select {
 	case b.Slot <- struct{}{}:
@@ -82,7 +83,15 @@ func (b *Backend) takeSlot(ctx context.Context) (release func(), ok bool) {
 		return nil, false
 	}
 	s.mu.Lock()
-	if s.making == 0 {
+	// A slot may have opened while taking the lock. Never queue more
+	// live sessions than there are songs that can yield to them.
+	select {
+	case b.Slot <- struct{}{}:
+		s.mu.Unlock()
+		return release, true
+	default:
+	}
+	if s.making <= s.wanted {
 		s.mu.Unlock()
 		return nil, false
 	}
@@ -164,8 +173,8 @@ func (s *songWork) turn(ctx context.Context, b *Backend, first bool) error {
 func (s *songWork) leave(b *Backend) {
 	s.mu.Lock()
 	s.making--
-	s.mu.Unlock()
 	<-b.Slot
+	s.mu.Unlock()
 }
 
 // take reserves memory for a song, or for what was made of one; false: too much waits here already.
@@ -414,9 +423,11 @@ func (s *songWork) make(ctx context.Context, b *Backend, song [][]byte, size int
 				}
 				// Somebody else gets the place, and the song goes on afterwards. A held program says nothing, for as long as that takes.
 				silence.Stop()
-				out.say(nil)
+				// The worker has acknowledged the hold. A slow connection
+				// to the list's deck must not stall a live session's handoff.
 				s.leave(b)
 				slot = false
+				out.say(nil)
 				if err := s.turn(ctx, b, true); err != nil {
 					good = p.stop(n, paced(songStopWait, model))
 					return failed(err)
