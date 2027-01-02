@@ -78,6 +78,15 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      - name: Stage freshly compiled ARM libraries for this unsigned scratch preview only
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/prime4plus-r4-stage'
+        run: |
+          set -eu
+          (cd "$RUNNER_TEMP/prime-libs" && sha256sum --check SHA256SUMS)
+          for dir in rootfs-overlay/etc/enginex rootfs-overlay/usr/local/lib/enginex; do
+            cp "$RUNNER_TEMP/prime-libs/libengine-ui-hook.so" "$dir/libengine-ui-hook.so"
+          done
+
       - name: Static checks, ARMv7 build & shellcheck
         run: |
           set -eu
@@ -191,6 +200,14 @@ jobs:
           qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_roll_control"
           arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_stem_fx_hook.c -ldl -lpthread -lm -o "$RUNNER_TEMP/test_stem_fx_hook"
           qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_fx_hook"
+      - name: Boot scene selection and fallback (native ARM and armhf)
+        if: ${{ !cancelled() && matrix.suite == 'effects' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          gcc-14 -std=gnu11 -O2 tools/bootvid/test_bootvid_hook.c -ldl -lpthread -lm -o "$RUNNER_TEMP/test_bootvid_hook"
+          "$RUNNER_TEMP/test_bootvid_hook"
+          arm-linux-gnueabihf-gcc -std=gnu11 -O2 tools/bootvid/test_bootvid_hook.c -ldl -lpthread -lm -o "$RUNNER_TEMP/test_bootvid_hook32"
+          qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_bootvid_hook32"
       - name: ARMv7 feature switches and audio activity
         if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
         run: |
@@ -364,10 +381,12 @@ jobs:
             -ldl -lpthread -lm -o "$RUNNER_TEMP/rt-callback"
           "$RUNNER_TEMP/rt-callback"
           "$RUNNER_TEMP/rt-callback" selftest
+          gcc-14 -std=c11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_rt_budget.c -lm -o "$RUNNER_TEMP/rt-budget"
+          "$RUNNER_TEMP/rt-budget" stem-roll
       - name: Browse races, allocations and latency (ARM64 host, not device timings)
         run: |
           set -eu
-          go test -race -run '^Test(Browse|StemRoll|RuntimeTuning|ReclaimSkips|FanOnly|AutoScheduler|SchedulerProc|SchedulerPlayback|SchedulerCPU|PerformancePadWire|StreamStems)' -count=3 ./pkg/webui
+          go test -race -run '^Test(Browse|StemRoll|NativeMeter|PerformanceRadarNative|ThemeBootSplash|RuntimeTuning|ReclaimSkips|FanOnly|AutoScheduler|SchedulerProc|SchedulerPlayback|SchedulerCPU|PerformancePadWire|StreamStems)' -count=3 ./pkg/webui
           go test -race -run '^TestLiveSchedulerDecode' -count=3 ./internal/stems
           go test -run '^$' -bench '^Benchmark(Browse(Disk|Warm)|RuntimeTuning|Scheduler(Playback|CPUWake)|Performance(Settings|NextRank))' -benchmem -count=3 ./pkg/webui
           go test -run '^$' -bench '^BenchmarkLiveSchedulerDecode$' -benchmem -count=3 ./internal/stems

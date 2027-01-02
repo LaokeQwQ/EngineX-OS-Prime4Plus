@@ -57,23 +57,30 @@ The example wallpaper uses two extracted accents (`#fca887` and `#eedc13`), smok
 
 <a id="current"></a>
 
-## 5.4.0.6-r3 · On-device menus and Shift + ROLL
+## 5.4.0.6-r4 · Original Stems, AutoBuildUp and Shift + ROLL
 
-[Setup, controls and examples](./PRIME4PLUS-performance.en.md) · [Where did the old settings go?](./PRIME4PLUS-performance.en.md#menu-map) · [中文操作指南](./PRIME4PLUS-performance.zh-CN.md)
+[r4 release](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.6-r4) · [Setup, controls and examples](./PRIME4PLUS-performance.en.md) · [Where did the old settings go?](./PRIME4PLUS-performance.en.md#menu-map) · [中文操作指南](./PRIME4PLUS-performance.zh-CN.md)
 
 Open **Control Center → Profile → Playback** and choose a group at the top. There is no separate panel to open. Updating keeps your current mode buttons, pad assignments and Echo settings.
 
 **Try Vocal Roll:** Under **Profile → Playback → Roll**, select **Shift layer**. Play a track with Stems and an audible vocal. Press **Shift + the physical ROLL button**, release Shift, then hold pad 2 for a quarter-beat vocal repeat. Release it and hold pad 6 for the same length on drums. ROLL alone is unchanged. No custom pads needed.
 
+**Try AutoBuildUp:** Stay in the second layer with drums unmuted. Hold **Shift**, then hold **pad 6** on the bottom row for an eight-beat build. **Release the pad to stop.** Releasing Shift first will not turn it into Drum Roll. No custom mapping or Echo required.
+
+![Profile → Playback → Roll. The third line shows the bottom row with Shift held, not extra pads (ARM simulator).](./docs/assets/screenshots/en/prime4plus-performance-tools.png)
+
+**Original Engine DJ Stems:** Use file-based parts the deck has already loaded and decoded. Play the track and unmute the part. The effect never switches to the full mix if the part is unavailable. Paused pads no longer say “Play track” and will not trigger audio.
+
 | Task | Where to go |
 | --- | --- |
-| Preview a vocal or compare two decks | **Profile → Playback → A/B Radar**. Enable Vocal Radar. Select a deck with a beat grid and vocal analysis, and keep vocals unmuted. One paused deck is enough. Only analyzed sections are compared. Double Drop Guide and Vocal Radar share the Cue slot and default to off. |
-| Set pitch, builds and vocal repeats | **Profile → Playback → Key Play** for scales, glide and pitch behavior; **Stem FX** for AutoBuildUp (4, 8, 16 or 32 beats) and Last Word (pitch and decay). |
+| Check vocals or compare two decks | **Profile → Playback → A/B Radar**. Enable Vocal Radar, choose a deck and keep vocals unmuted. For original Stems without preview analysis, the **current level (0–100)** is available during playback. A blank reading is not zero. This meter cannot predict overlaps. With a grid and vocal analysis, one paused deck is enough to preview vocals. Only analyzed sections are compared. Double Drop Guide and Vocal Radar share the Cue slot and default to off. |
+| Set pitch, builds and vocal repeats | **Profile → Playback → Key Play** for scales, glide and pitch behavior; **Stem FX** for AutoBuildUp (curve and space) and Last Word (pitch and decay). |
 | Assign a mode button or a pad | **Layout → Mode keys** and **Layout → Custom pads**. Assign a build, Last Word or Stem Relay to hand parts between decks. |
 | Log transitions and track history | **Profile → Playback → Mix History**. Mix Memory logs transitions automatically. Artwork markers flag repeats. In the console, **Deck → Vocal Radar & history** shows the logs, Next Track suggestions from your local library and scenes to apply while stopped. |
 | Choose a Stems method and quality | **Profile → Library → Stems**. For Instant Stems, select Auto, LAN Computer or Server. Pair a computer that supports real-time processing, keep it online and enable Instant Stems. Automatic processing for eligible cached personal streams can be turned off separately. |
 | Switch to Standard mode | Stop playback and open **Settings → Device → Performance**. In Ultra, tap **Performance Mode** in the first row of **Settings → Device** instead. Select **Standard** and follow any restart prompt. |
 
+- **Startup and menus:** If the custom startup screen is not ready, the deck keeps the still logo instead of playing the factory movie. In Standard mode, Control Center follows your drag. On release or reversal the transition time adjusts to the distance left.
 - **Playback first:** Background work yields on playback or load; live decoding uses smaller blocks.
 - **rekordbox drives:** Changing or clearing a star rating twice in one second no longer causes write-back to miss the final rating.
 
@@ -103,9 +110,11 @@ Under **Profile → Playback → Key Play**, enable **Key Shift (Shift + HOT CUE
 | Top row · Vocal Roll | Pad 1 | Pad 2 | Pad 3 | Pad 4 |
 | Bottom row · Drum Roll | Pad 5 | Pad 6 | Pad 7 | Pad 8 |
 
+**Hold Shift + a bottom-row pad in the second layer**: pad 5 → 4 beats, 6 → 8 beats, 7 → 16 beats, 8 → 32 beats of AutoBuildUp. Each number sets the time to reach 1/32 beat, which repeats until you release the pad. The third line on the screen labels these same four physical pads.
+
 **Optional: custom lengths.** Use **Layout → Mode keys** and **Layout → Custom pads** to assign Vocal Roll or Drum Roll at `1/32`, `1/16`, `1/8`, `1/4`, `1/2` or `1` beat. For custom stem effects, Echo and vocal-only pitch, enable **Stems FX Pads** under **Profile → Playback → Stem FX**. Web controls are under **Deck → Pads, jog wheels & tempo**.
 
-- **Timing:** With global **Quantize** on and a valid beat grid, the roll starts on the grid set by **Cue/Loop Quantization**. A press just after a grid line can snap back to that line. With Quantize off or no valid grid, the roll starts immediately.
+- **Timing:** The Roll page shows global **Quantize** and the **Cue/Loop Quantization** setting. With Quantize on and a valid grid, Rolls and builds align their start without changing the pad length. A slightly late hit can snap back to the preceding grid line; otherwise the next line is used. With Quantize off or no usable grid, both start immediately.
 - **Length:** **Roll pad: hide triplets** does not change these six lengths. At very slow tempos or high sample rates, one cycle may exceed 96,000 source sample frames. The original audio then plays unchanged instead of switching to a different beat length. You can select a shorter length manually.
 - **Which part repeats:** Stem rolls have no effect without usable Stems. The **Stems and rolls** preset uses ordinary **Roll** for the entire track. Change those pads to Vocal Roll or Drum Roll to repeat just one part.
 
@@ -247,14 +256,14 @@ Use the [latest signed PRIME 4+ release](https://github.com/LaokeQwQ/EngineX-OS-
 - `PRIME4PLUS-<version>-EngineX-OS-Denon-PRIME-4-Plus-JC11S[-rNN]-Update.img` — update image.
 - `PRIME4PLUS-<version>-EngineX-OS-Data-Bundle.tar.gz` — Data Bundle. Its filename does **not** include the revision.
 - `EngineX-Installer-<version>[-rNN]-<platform>` — installer archive for Windows x64, macOS Intel or Apple Silicon, or Linux x86-64.
-- `RELEASE-TAG.txt` — exact tag. In filenames, the optional revision is padded (e.g. tag `-r1` becomes `-r01`). Keep the original filenames.
+- `RELEASE-TAG.txt` — exact tag. In filenames, the optional revision is padded (e.g. `v5.4.0.6-r4` uses `-r04-` for the image and installers). Keep the original filenames.
 - `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` — SHA-256 manifest and Ed25519 signature.
 
 ### Steps
 
 1. **Before installing:** Back up and check your music, library and settings on another device. Keep one release per folder. Confirm the unit is a **PRIME 4+ (JC11S)**, not a PRIME 4 or PRIME 4 G2.
 2. **First installation from stock:** Confirm official Engine OS **5.4.0 or newer** under **Settings → About / Update**. Remove USB drives and SD cards. Extract the matching desktop installer and follow its prompts for Firmware Update Mode and the USB-B connection. **Writing a fresh data partition over USB erases the music, library and settings on internal storage.** A USB stick alone cannot install this edition on a stock unit.
-3. **Later updates:** On a unit already running this edition, check **Settings → About / Update** (the **Updates** group in r3) or the `:8080` Web Console. Confirm the source is this fork. For offline updates or migration from another build, follow the selected PRIME 4+ release instructions.
+3. **Later updates:** On a unit already running this edition, check **Settings → About / Update** → **Updates** or the `:8080` Web Console. Confirm the source is this fork. For offline updates or migration from another build, follow the selected PRIME 4+ release instructions.
 
 ---
 

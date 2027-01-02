@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -332,22 +333,51 @@ static void bootvid_clear_stale_sentinel(void) {
     if (sp && sp[0]) unlink(sp);
 }
 
-/* Web Console switch "Start-up film" (#475): on unless settings.conf says boot_film=0 (stream-sync writes only the off state). */
+/* #475. Both the early framebuffer player and the QML hand-off use this
+ * decision. The built-in film defaults on in stock mode only. Other modes
+ * keep the still logo until their own QML scene is ready, even if the image
+ * or stream-sync's cached boot configuration is missing. */
 static int bv_film_on(const char *ui_root) {
     char path[256], line[128];
-    int on = 1;
-    if (snprintf(path, sizeof(path), "%s/settings.conf", ui_root) >= (int)sizeof(path)) return 1;
-    FILE *f = fopen(path, "re");
-    if (!f) return 1;
-    while (fgets(line, sizeof(line), f)) {
-        if (!strncmp(line, "boot_film=", 10)) on = line[10] != '0' && strncmp(line + 10, "false", 5);
+    int on = 1, stock = 1, continued = 0;
+    if (snprintf(path, sizeof(path), "%s/settings.conf", ui_root) >= (int)sizeof(path)) return 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) {
+        /* No settings on a fresh install. A missing /data tree or an orphaned
+         * splash snapshot, however, is not a reliable stock selection. */
+        if (errno != ENOENT || access(ui_root, F_OK)) return 0;
+        if (snprintf(path, sizeof(path), "%s/boot-splash-config.qml", ui_root) >= (int)sizeof(path)) return 0;
+        return access(path, F_OK) < 0 && errno == ENOENT;
     }
+    struct stat st;
+    FILE *f;
+    /* Never wait for a pipe or scan a corrupt image as text at startup.
+     * This is the 1 MiB settings import limit in webui/settings_file.go. */
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > (1 << 20) || !(f = fdopen(fd, "r"))) {
+        close(fd);
+        return 0;
+    }
+    while (fgets(line, sizeof(line), f)) {
+        const int tail = continued;
+        continued = strchr(line, '\n') == NULL && !feof(f);
+        if (tail || continued) continue; /* e.g. a long custom_pads= line */
+        char *key = line + strspn(line, " \t");
+        size_t n = strlen(key);
+        while (n && strchr(" \t\r\n", key[n - 1])) key[--n] = '\0';
+        if (!strncmp(key, "boot_film=", 10)) on = strcmp(key + 10, "0") && strcasecmp(key + 10, "false");
+        if (!strncmp(key, "boot_anim=", 10)) {
+            const char *mode = key + 10;
+            if (!strcmp(mode, "stock")) stock = 1;
+            else if (!strcmp(mode, "custom") || !strcmp(mode, "cyber") || !strcmp(mode, "vinyl") || !strcmp(mode, "minimal")) stock = 0;
+        }
+    }
+    const int play = stock && on && !ferror(f);
     fclose(f);
-    return on;
+    return play;
 }
 
 /* SplashScreen.qml (splash_anim.py) learns the choice from this picture: 1x1 plays the film, 2x1 leaves the still start
- * picture. It is written at every Engine start, before any QML of the UI pack is loaded; without it the film plays. */
+ * picture. Written before UI-pack QML loads; on PRIME 4+ a missing switch also leaves the still picture. */
 #define BV_FILM_SWITCH_PATH "/tmp/enginex-boot-film.png"
 static const unsigned char bv_film_play_png[] = {
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,

@@ -263,16 +263,32 @@ beat.unnormalized = 1.71;
 q.state = false;
 assert.equal(g.scStemRollStart(path(1)), -1);
 q.state = true;
-for (const [label, size] of [['1/8',.125],['1 / 4',.25],['½ 拍',.5],['1 Beat',1],['4 Beats',4]]) {
+for (const [label, size] of [['1/8',.125],['1 / 4',.25],['½ 拍',.5],['1 Beat',1],['4 Beats',4],
+                           ['1／16',1/16],['1⁄32',1/32],['0,125 tiempos',.125],['0.0625 拍',.0625],['2 Beats',2]]) {
     grid.string = label;
     assert.equal(g.scStemRollGrid(grid), size);
     beat.unnormalized = size * 0.75;
-    assert.equal(g.scStemRollStart(path(1)), 96000 + size * 6000);
+    assert.equal(g.scStemRollStart(path(1)), Math.round(96000 + size * 6000));
 }
 assert.equal(g.scStemRollGrid({entries:['4','1/2'], index:0}), 4);
 grid.string = '1';
 beat.unnormalized = 2.05;
 assert.equal(g.scStemRollStart(path(1)), 94800);
+beat.unnormalized = 2.2;
+assert.equal(g.scStemRollStart(path(1)), 91200);
+grid.string = '1/4';
+assert.equal(g.scStemRollStart(path(1)), 97200);
+q.state = false;
+assert.equal(g.scStemRollStart(path(1)), -1);
+q.state = true;
+const bpm = prop(path(1)+'OriginalBPM'), at = prop(path(1)+'Track/TrackPosition');
+bpm.unnormalized = 0;
+assert.equal(g.scStemRollStart(path(1)), -1);
+bpm.unnormalized = 120;
+at.unnormalized = 500;
+grid.string = '1';
+assert.equal(g.scStemRollStart(path(1)), 19700); // previous point predates the track
+at.unnormalized = 96000;
 beat.unnormalized = -1;
 assert.equal(g.scStemRollStart(path(1)), -1);
 beat.unnormalized = 2.5;

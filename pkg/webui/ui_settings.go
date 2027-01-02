@@ -1679,6 +1679,11 @@ func (s *Server) publishUIChange(prev, v uiSettings) {
 			break
 		}
 	}
+	// A later successful /data write may persist a previously /run-only
+	// boot choice even when this request changes an unrelated setting.
+	if prev.BootAnim != v.BootAnim || prev.SettingsUnsaved {
+		s.syncBootSplashConfigLocked(v.BootAnim)
+	}
 	if prev.UiTheme != v.UiTheme || prev.BootAnim != v.BootAnim {
 		s.notifyThemeWatchers()
 	}

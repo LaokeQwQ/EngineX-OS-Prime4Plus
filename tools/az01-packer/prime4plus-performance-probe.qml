@@ -184,11 +184,11 @@ Item {
         return buttons
     }
     function checkRollMap() {
-        // Check the installed diagram against the physical 2x4 bank. A
+        // Check both physical 4-pad rows and the shifted drum row. A
         // beautiful image of a clipped or reordered legend is still a failure.
         const diagram = find(menu, "EngineX_PerformanceRoll")
         let top = -1
-        for (const role of ["Vocal Roll", "Drum Roll"]) {
+        for (const role of ["Vocal Roll", "Drum Roll", "Shift: AutoBuildUp"]) {
             const ids = [], cells = []
             collect(diagram, x => x.visible && x.text === root.scT(role), ids)
             check(ids.length === 1 && exposed(ids[0]), "missing " + role)
@@ -202,11 +202,13 @@ Item {
                 const texts = []
                 collect(cells[i], x => x instanceof Text && exposed(x), texts)
                 const n = (role === "Vocal Roll" ? 1 : 5) + i
-                const beat = ["1/8", "1/4", "1/2", "1"][i]
+                const beat = role === "Shift: AutoBuildUp" ? ["4", "8", "16", "32"][i] : ["1/8", "1/4", "1/2", "1"][i]
                 check(exposed(cells[i]) && texts.length === 2 && texts.some(x => x.text === String(n))
                       && texts.some(x => x.text === beat), "bad pad " + n + " / " + beat)
             }
         }
+        const status = find(diagram, "EngineX_RollQuantize")
+        check(exposed(status) && !status.truncated && status.text.indexOf("Quantize") >= 0, "Roll Quantize status")
     }
 
     // Render synthetic probabilities through the real reply parser and
@@ -329,6 +331,48 @@ Item {
         for (let i = 0; i < modes.length; ++i) out.push(String(modes[i]))
         return out.join(",")
     }
+    // Exercise the installed Drawer before creating any of the individual
+    // screenshot pages. Wait for the real position, not just the logical
+    // open flag. Offscreen QEMU may skip frames: no wall-clock FPS claims.
+    function drawerStep() {
+        const views = PlanckGUI.views, cc = views.controlCenter
+        if (phase === "drawerBoot") {
+            if (ticks <= 6) {
+                // Only in this disposable sandbox, before opening the panel.
+                if (views.outOfBoxUpdateScreenShowing) views.outOfBoxUpdateScreenShowing = false
+                if (views.onBoardingController) views.onBoardingController.close()
+                views.prompts.drop("StemsDownload")
+                const close = Planck.getProperty("/GUI/CloseDialogs")
+                if (close && close.translator) close.translator.state = true
+                return
+            }
+            if (need(!cc.isOpen && cc.dragPosition === 0, "drawer startup")) enter("drawerOpen")
+            return
+        }
+        if (phase === "drawerClose" || phase === "drawerFinish") {
+            if (!need(!cc.isOpen && cc.dragPosition === 0, "drawer did not close")) return
+            if (phase === "drawerFinish") {
+                assertPads(false)
+                console.warn("P4PERF DRAWER|" + lang + "|open/close/settings/close|")
+                enter("page")
+            } else enter("drawerSettings")
+            return
+        }
+        const settings = phase === "drawerSettings"
+        const target = settings ? ControlCenterTabNameSettings : ControlCenterTabNameControlCenter
+        // Engine may ignore the first openTab while its startup panels are
+        // closing. Never issue a fresh open in the middle of a slide.
+        if (ticks === 1 || (ticks % 12 === 0 && !cc.isOpen && cc.dragPosition === 0))
+            cc.openTab(target)
+        if (!need(cc.isOpen && cc.dragPosition === 1, "drawer did not open")) return
+        const view = find(probe.Window.window.contentItem, "ControlCenterTabView")
+        const bar = find(view, "ControlCenter_TabBar")
+        if (!need(view && view.visible && bar && bar.visible && bar.currentIndex >= 0 &&
+                  bar.currentIndex === view.tabIndex(target), "drawer tab unavailable")) return
+        cc.close()
+        enter(settings ? "drawerFinish" : "drawerClose")
+    }
+
     function advance() {
         switch (phase) {
         case "boot":
@@ -340,7 +384,14 @@ Item {
                          + root.scPadModeSlots.join(",") + "|" + root.scRollShiftLayer + "|" + root.scVocalRadar + "|")
             assertPads(reload)
             check(root.scVocalRadar === reload && root.scRollShiftLayer === reload, "bad saved choices")
-            enter("page")
+            enter(lang === "en" && !reload ? "drawerBoot" : "page")
+            break
+        case "drawerBoot":
+        case "drawerOpen":
+        case "drawerClose":
+        case "drawerSettings":
+        case "drawerFinish":
+            drawerStep()
             break
         case "page":
             openPage()

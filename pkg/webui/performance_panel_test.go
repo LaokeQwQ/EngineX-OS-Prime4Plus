@@ -213,6 +213,29 @@ const markers = [...'●■○'];
   submit();
   await reply(selectedRadar,{ready:true,voiceA:[64],voiceB:[82],clash:[0]});
   assert.equal(count('pm-grid'),0,'invalid complete pair');
+  // Current native levels are snapshots, not the first forecast bar.
+  const native = {a:3,b:2,bars:16,at:42000,feedAt:41800,ready:false,playingA:true,playingB:true,
+                  reasonA:'native',reasonB:'native',nowA:0,nowB:100,delayBars:3};
+  submit();
+  await reply(selectedRadar,native);
+  assert.equal(count('pm-current'),2);
+  assert.equal(count('pm-none') + count('pm-hot') + count('pm-unknown'),0);
+  assert.ok(host.textContent.includes('Vocals now: 0/100') && host.textContent.includes('Vocals now: 100/100'));
+  assert.ok(host.textContent.includes('Snapshot at') && host.textContent.includes('No overlap forecast'));
+  assert.ok(!host.textContent.includes('No vocal data') && !host.textContent.includes('bars later'));
+  assert.equal(timers.size,0,'a native snapshot must not start web polling');
+  submit();
+  await reply(selectedRadar,{...native,nowA:undefined,reasonA:'short',voiceA:[38,77],nowB:54});
+  assert.equal(count('pm-current'),1);
+  assert.equal(count('pm-unknown'),14);
+  assert.ok(host.textContent.includes('Vocals now: 54/100') && host.textContent.includes('One bar per cell'));
+  assert.ok(!host.textContent.includes('One deck available') && !host.textContent.includes('No strong overlap'));
+  for (const bad of [{nowA:null},{nowA:'55'},{nowA:1.2},{nowA:-1},{nowB:101},{playingA:false},
+                     {reasonA:'muted'},{voiceA:[20]},{feedAt:100},{feedAt:42999},{at:undefined},{b:1}]) {
+    submit();
+    await reply(selectedRadar,{...native,...bad});
+    assert.equal(count('pm-grid'),0,'invalid current level: '+JSON.stringify(bad));
+  }
   lastUI.vocalRadar=false;
   window.refreshPerformancePanel();
   assert.equal(pending.length,0);

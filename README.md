@@ -50,23 +50,30 @@
 
 <a id="prime-news"></a>
 
-## 5.4.0.6-r3 · 机身菜单与 Shift + ROLL
+## 5.4.0.6-r4 · 原厂 Stems、自动加花与 Shift + ROLL
 
-[完整操作指南与示例](./PRIME4PLUS-performance.zh-CN.md) · [旧设置搬到哪里了？](./PRIME4PLUS-performance.zh-CN.md#menu-map) · [English guide](./PRIME4PLUS-performance.en.md)
+[r4 专版发布页](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.6-r4) · [完整操作指南与示例](./PRIME4PLUS-performance.zh-CN.md) · [旧设置搬到哪里了？](./PRIME4PLUS-performance.zh-CN.md#menu-map) · [English guide](./PRIME4PLUS-performance.en.md)
 
 从 **控制中心** 进入 **配置 → 播放**，顶部直接选分组，不用再打开单独的面板。原来的键位、垫映射和 Echo 设置都保留。
 
 **先试人声 Roll：** 在 **配置 → 播放 → Roll** 选 **Shift 二层**，播放一首已分轨且人声未静音的歌。按 **Shift + 实体 ROLL**，放开 Shift，再按住 2 号垫听人声每 1/4 拍重复。松开后按住 6 号垫，同样拍长就只循环鼓组。单按 ROLL 不变，不必配置自定义垫。
 
+**再试自动加花（AutoBuildUp）：** 留在二层，确保鼓组未静音。按住 **Shift**，再按住下排 **6 号垫**，听 8 拍加花。**松垫即停**，先松 Shift 不会变成鼓组 Roll。不用改自定义垫或开启 Echo。
+
+![配置 → 播放 → Roll：第三行是按住 Shift 时的下排功能，不是额外的垫（ARM 模拟器截图）](./docs/assets/screenshots/zh-CN/prime4plus-performance-tools.png)
+
+**原厂 Stems：** 可以直接用碟机已经载入、解码的 Engine DJ 分轨文件。目标声部须在播放且未静音。没有可用声部时不改用整轨。暂停时垫上不再显示“请播放曲目”，也不会触发声音。
+
 | 想做什么 | 去哪里 |
 | --- | --- |
-| 看人声与双盘重叠 | **配置 → 播放 → 双盘雷达**。开启 Vocal Radar，选中有节拍网格和人声分析的盘，保持人声未静音。单盘暂停可预览，双盘只比较已分析的区间。双 Drop 引导和雷达共用原 Cue 位置，默认关闭。 |
-| 设置变调、加花和回抓 | **配置 → 播放 → Key Play** 选音阶、滑音与变调方式；**分轨效果** 调整 AutoBuildUp（4、8、16、32 拍）和 Last Word（尾词音高、渐弱）。 |
+| 看人声与双盘重叠 | **配置 → 播放 → 双盘雷达**。打开 Vocal Radar，选盘并保持人声未静音。原厂分轨没有预览分析时，播放中可看**当前人声强度（0–100）**。空白并非 0，读数不预测未来。预览须有节拍网格和人声分析；单盘暂停也能预览，双盘只比较已分析的区间。双 Drop 引导和雷达共用原 Cue 位置，默认关闭。 |
+| 设置变调、加花和回抓 | **配置 → 播放 → Key Play** 选音阶、滑音与变调方式；**分轨效果** 调整 AutoBuildUp 的加速曲线、空间渐进和 Last Word（尾词音高、渐弱）。 |
 | 改键位或单个垫 | **布局 → 模式键**、**布局 → 自定义垫**，可分配加花、回抓或 Stem Relay（两盘交接声部）。 |
 | 自动记录转场与选歌 | **配置 → 播放 → 混音记录**。Mix Memory 自动记转场，全场选歌记忆用封面角标提示重复。网页 **碟机 → 人声雷达与记录** 可查记录、用 Next Track 找本地曲目，或停播后切换场景。 |
 | 选择分轨方式与质量 | **配置 → 曲库 → 分轨**。用即时 Stems 时选自动、局域网电脑或服务器，配对实时分轨电脑并保持在线，再开启即时 Stems。完整缓存后自动分析符合条件的个人流媒体曲目，可单独关闭。 |
 | 切回标准模式 | 停播后进入 **设置 → 设备 → 性能**。极速模式下直接点 **设置 → 设备** 首行的 **性能模式**，选 **标准**，按提示重启。 |
 
+- **开机与菜单**：自定义开机画面未就绪时保留静态标志，不改播原厂短片。标准模式下拖动控制中心仍跟手，松开或反向时按剩余距离调整过渡时间。
 - **播放优先**：后台调度在播放或加载开始时及时让路，实时分轨分块解码。
 - **rekordbox U 盘**：修复短时间内反复改星或清空星级时，因两次编辑落在同一秒而漏写最后一次评分的问题。
 
@@ -100,9 +107,11 @@
 | 上排 · 人声 Roll（Vocal Roll） | 垫 1 | 垫 2 | 垫 3 | 垫 4 |
 | 下排 · 鼓组 Roll（Drum Roll） | 垫 5 | 垫 6 | 垫 7 | 垫 8 |
 
+**二层内按住 Shift + 下排**：垫 5 → 4 拍、垫 6 → 8 拍、垫 7 → 16 拍、垫 8 → 32 拍自动加花。拍数是加速时长，到 1/32 拍后继续按住会保持该速度。屏幕第三行对应这四个实体垫。
+
 **可选：自定义拍长。** 仍可在 **布局 → 模式键** 和 **布局 → 自定义垫** 给自定义垫分配人声或鼓组 Roll，拍长可选 `1/32`、`1/16`、`1/8`、`1/4`、`1/2`、`1` 拍。自定义分轨效果、Echo 与仅人声变调需要在 **配置 → 播放 → 分轨效果** 开启 **分轨效果打击垫**。网页设置在 **碟机 → 打击垫、转盘与速度**。
 
-- **触发时机**：开启全局 **量化**（Quantize）且曲目有有效节拍网格时，Roll 起点按 **Cue/Loop 量化精度**（Cue/Loop Quantization）对齐。按下时如果刚过格点，起点也可能吸附到该格点。关闭量化或没有有效网格时，按下即触发。
+- **触发时机**：Roll 页直接显示全局 **量化（Quantize）** 状态和 **Cue/Loop 量化精度**。量化开启且网格有效时，Roll 和自动加花按该精度对齐起点，不改变垫上标的拍长。刚过格点时可吸附到上一格，否则对齐下一格；关闭量化或没有有效网格时，按下即触发。
 - **循环长度**：这六种长度不受 **Roll 打击垫：隐藏三连音** 影响。速度极慢或采样率极高时，一次循环可能超过 96,000 个原始采样帧。此时保留原声，不会自动改用其他拍长；可手动选择更短的长度。
 - **作用范围**：没有可用分轨时，分轨 Roll 不生效。现成组合 **分轨与 Roll** 中的普通 **Roll** 仍作用于整轨，需手动改为人声或鼓组 Roll 才能单独循环该声部。
 
@@ -234,13 +243,13 @@
 - `PRIME4PLUS-<版本>-EngineX-OS-Data-Bundle.tar.gz`（不带修订号的数据归档包）
 - `EngineX-Installer-<版本>[-rNN]-<平台>`（Windows / macOS Intel & Apple Silicon / Linux 安装器）
 - `SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig`（完整校验清单与本仓库 Ed25519 发布签名）
-- `RELEASE-TAG.txt`（完整发布标签，例如 `-r1` 在镜像和安装器文件名中写作 `-r01`）
+- `RELEASE-TAG.txt`（完整发布标签，例如 `v5.4.0.6-r4` 在镜像和安装器文件名中使用 `-r04-`，Data Bundle 不带修订号）
 
 ### 安装步骤
 
 1. **准备**：确认已完成异机备份，PRIME 4+ 运行原厂 Engine OS **5.4.0 或更高版本**，并核对所选发布版的具体要求。
 2. **首次安装或迁移**：从原厂系统首次安装时，先移除 U 盘和 SD 卡，按安装器提示进入 Firmware Update Mode 并连接 USB-B。选择适合电脑系统的 EngineX-Installer，按该发布版说明连接设备。确认识别结果为 **PRIME 4+ / JC11S**，校验清单和签名均通过再继续。机型或校验不符时停止安装。
-3. **后续更新**：通过碟机 `设置 → 关于 / 更新`（r3 进入「更新」分组） 或 `:8080` Web 控制台检查本分支更新，也可使用同一发布版的本地安装包。离线安装时每个版本单独放一个目录，保留原文件名和签名清单。镜像与数据包的用途不同，按发布说明选择。
+3. **后续更新**：通过碟机 `设置 → 关于 / 更新`，进入「更新」分组，或通过 `:8080` Web 控制台检查本分支更新，也可使用同一发布版的本地安装包。离线安装时每个版本单独放一个目录，保留原文件名和签名清单。镜像与数据包的用途不同，按发布说明选择。
 
 ---
 
@@ -297,7 +306,7 @@ sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
 
 Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same PRIME 4+ release, not the upstream catalog. Back up your music, library and settings first: initial installation may erase internal storage.
 
-**PRIME 4+ edition 5.4.0.6-r3:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer** for Shift + ROLL (vocals above, drums below). No remapping needed. Use **Profile → Playback → A/B Radar** for vocal previews (requires a beat grid and vocal analysis) and **Profile → Library → Stems** for Instant Stems and processing options.
+**PRIME 4+ edition 5.4.0.6-r4:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer**. Press Shift + ROLL and release Shift for vocals above and drums below. Hold Shift + pad 5, 6, 7 or 8 to build up over 4, 8, 16 or 32 beats (AutoBuildUp). Release the pad to stop. Both follow Quantize. No remapping needed. **Profile → Playback → A/B Radar** shows the current vocal level during playback of original Engine DJ Stems. Previews require a beat grid and vocal analysis. Choose Instant Stems and processing options in **Profile → Library → Stems**.
 
 <sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition. Paths may differ: on this edition use Settings → Mixer → DVS for timecode and Settings → Mixer → EQ for Output EQ.</sub>
 

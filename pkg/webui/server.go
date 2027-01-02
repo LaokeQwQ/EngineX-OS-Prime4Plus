@@ -446,6 +446,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.uiMu.Lock()
 	s.migrateLinkedViewLocked()
 	initUI := s.loadUI()
+	s.syncBootSplashConfigLocked(initUI.BootAnim)
 	s.uiMu.Unlock()
 	if isDeckStateDir(cfg.StateDir) && slices.Contains(initUI.Sources, "spotify") && !HookFeatureOff("gateway") { // on the deck, not in tests
 		go ensureSpotifyConnectService("/etc/avahi/services")

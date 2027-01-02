@@ -46,7 +46,10 @@ struct sc_roll_space {
 struct sc_roll_voice {
     int64_t next, first, repeat;
     uint32_t serial, div, history, period, copied, phase, wet;
-    uint32_t seam, bridge, lead;
+    uint32_t seam, bridge, lead, scheduled;
+    uint32_t cycle; /* playback length, not capacity: rounded per boundary */
+    int32_t slip, carry;
+    double build_beat;
     float seam_scale, last[2], edge[2];
     unsigned action, stage;
     int64_t change[4];
@@ -271,6 +274,43 @@ static inline struct sc_roll_pair sc_roll_room(struct sc_roll_space *s, struct s
     return (struct sc_roll_pair){a[0], a[1]};
 }
 
+/* Don't lose a fraction of a source frame on every wrap. For example at
+ * 44.1 kHz, 128 BPM a 1/32 beat is 645.996... frames. Other tempi can
+ * lose almost half a frame per wrap. Keep the captured period unchanged
+ * and occasionally shorten/extend the seam by one sample. No division,
+ * floating point or clock query on the per-wrap path. */
+#define SC_ROLL_UNIT 1048576
+static inline void sc_roll_next_cycle(struct sc_roll_voice *v)
+{
+    const int32_t half = SC_ROLL_UNIT / 2;
+    v->cycle = v->period;
+    v->carry += v->slip;
+    if (v->carry >= half) { v->carry -= SC_ROLL_UNIT; ++v->cycle; }
+    else if (v->carry < -half) { v->carry += SC_ROLL_UNIT; --v->cycle; }
+}
+
+static inline void sc_roll_align(struct sc_roll_voice *v, double exact, uint32_t elapsed)
+{
+    const double offset = (exact - v->period) * SC_ROLL_UNIT;
+    v->slip = (int32_t)(offset + (offset < 0.0 ? -0.5 : 0.5));
+    if (!v->slip) {
+        v->cycle = v->period;
+        v->carry = 0;
+        v->phase = elapsed % v->period;
+        return;
+    }
+    /* Locate the last rounded boundary, including a command a few blocks
+     * late. A floor at an exact half-frame belongs to the earlier cycle. */
+    uint32_t turns = (uint32_t)(((double)elapsed + 0.5) / exact);
+    double pos = (double)turns * exact;
+    if (turns && pos + 0.5 >= (double)elapsed + 1.0) pos = (double)--turns * exact;
+    const uint32_t rounded = (uint32_t)(pos + 0.5);
+    v->phase = elapsed - rounded;
+    v->carry = (int32_t)((pos - rounded) * SC_ROLL_UNIT);
+    sc_roll_next_cycle(v);
+    if (v->phase >= v->cycle) v->phase = v->cycle - 1;
+}
+
 /* One shot per serial. No work proportional to the requested beat length.
  * The anchor is an absolute source frame. Quantised Last Word ends there,
  * whereas a fixed Roll and a Build begin recording there. */
@@ -284,7 +324,9 @@ static inline int sc_roll_press(struct sc_roll_voice *v, struct sc_roll_storage 
     if (!action || at - grid > SC_ROLL_LATE || grid - at > (int64_t)(4.0 * beat + 1.0)) return 0;
     const int legato = action == SC_ROLL_KEY && v->action == action && v->wet && grid <= at;
     int64_t first = grid, repeat = grid;
-    uint32_t period = 1;
+    uint32_t period = 1, reuse = 0, old_lead = v->lead;
+    const int changing = action == SC_ROLL_FIXED && v->action == SC_ROLL_FIXED &&
+                         v->div && v->wet && grid <= at;
     v->stage = v->lead = v->decay = 0;
     v->space.inv = 0.0f;
     v->level = 1.0f;
@@ -315,8 +357,17 @@ static inline int sc_roll_press(struct sc_roll_voice *v, struct sc_roll_storage 
     } else {
         period = sc_roll_period(bpm, rate, action == SC_ROLL_BUILD ? 2 : value);
         if (!period || at - grid > v->history) return 0;
-        repeat += period;
+        if (changing && v->copied >= period) {
+            // A shorter subdivision of the same held phrase: keep its
+            // attack, even when it has long since left the history ring.
+            reuse = v->copied;
+        } else if (changing && grid >= period && at - grid + period <= v->history) {
+            // The longer period wasn't captured. Its complete previous
+            // cycle is still in the ring. Record it incrementally in place.
+            first -= period;
+        } else repeat += period; // a fresh Roll starts on the selected sound
         if (action == SC_ROLL_BUILD) {
+            v->build_beat = beat;
             /* Eighths of total duration. The final stage is held until up. */
             static const unsigned change[][4] = {{2, 4, 6, 8}, {4, 6, 7, 8}, {1, 2, 4, 8}};
             for (unsigned i = 0; i < 4; ++i) {
@@ -340,12 +391,20 @@ static inline int sc_roll_press(struct sc_roll_voice *v, struct sc_roll_storage 
     v->repeat = repeat;
     v->period = period;
     v->phase = at > repeat ? (uint32_t)(at - repeat) % period : 0;
-    v->copied = 0;
+    v->copied = reuse;
+    v->cycle = period;
+    v->scheduled = v->slip = v->carry = 0;
     if (action != SC_ROLL_KEY) sc_roll_seam(v);
+    if (reuse && old_lead >= v->seam) v->lead = old_lead;
+    if (action == SC_ROLL_FIXED || action == SC_ROLL_BUILD) {
+        const uint32_t age = at > repeat ? (uint32_t)(at - repeat) : 0;
+        sc_roll_align(v, beat / (action == SC_ROLL_BUILD ? 2 : value),
+                      age + (repeat > grid ? period : 0));
+    }
     return 1;
 }
 
-static inline void sc_roll_render(struct sc_roll_voice *v, struct sc_roll_storage *m,
+static inline void sc_roll_piece(struct sc_roll_voice *v, struct sc_roll_storage *m,
                                   struct sc_roll_command cmd, int64_t at, uint32_t n,
                                   double bpm, double rate, float gain, const float *l, const float *r,
                                   float *out_l, float *out_r)
@@ -396,7 +455,8 @@ static inline void sc_roll_render(struct sc_roll_voice *v, struct sc_roll_storag
                      * Never halve rounded periods; each is grid-derived. */
                     while (v->stage < 4 && at + i >= v->change[v->stage]) {
                         v->period = v->shorter[v->stage];
-                        v->phase = (uint32_t)(at + i - v->change[v->stage]) % v->period;
+                        sc_roll_align(v, v->build_beat / (double)(4u << v->stage),
+                                      (uint32_t)(at + i - v->change[v->stage]));
                         ++v->stage;
                         sc_roll_seam(v);
                     }
@@ -411,7 +471,7 @@ static inline void sc_roll_render(struct sc_roll_voice *v, struct sc_roll_storag
                     const uint32_t left = v->period - v->phase;
                     sc_roll_land(v, m, left, &p);
                     if (left == 1) v->pitch.phase = 0.5f * (float)v->pitch.span;
-                } else p = sc_roll_play(v, m, v->phase);
+                } else p = sc_roll_play(v, m, v->phase < v->period ? v->phase : v->period - 1);
                 if (v->space.inv > 0.0f) {
                     if (v->stage == 4) v->space.inv = 0.0f; /* back at unity for the final hold */
                     else p = sc_roll_room(&v->space, m, (uint32_t)(at + i - v->repeat), p);
@@ -420,8 +480,9 @@ static inline void sc_roll_render(struct sc_roll_voice *v, struct sc_roll_storag
                     const float edge = sc_roll_curve((float)(v->seam + 1 - (v->period - v->phase)) * v->seam_scale);
                     level *= 1.0f - edge * (v->decay == 1 ? 1.0f : 0.5f);
                 }
-                if (++v->phase == v->period) {
+                if (++v->phase == v->cycle) {
                     v->phase = 0;
+                    if (v->slip) sc_roll_next_cycle(v);
                     if (v->decay) {
                         v->level *= 0.5f;
                         if (!--v->decay) v->period = v->div = v->wet = 0;
@@ -451,5 +512,45 @@ static inline void sc_roll_render(struct sc_roll_voice *v, struct sc_roll_storag
         out_r[i] += dr;
         if (!v->period && !v->bridge) break;
     }
+}
+
+/* The output clock may see a new pad before the source renderer does.
+ * Use one admission rule for the cached and freshly rendered frames. */
+static inline int sc_roll_future_fixed(const struct sc_roll_voice *v, struct sc_roll_command cmd,
+                                       int64_t at, double bpm, double rate)
+{
+    return v->wet && v->div && v->action == SC_ROLL_FIXED && cmd.serial && cmd.serial != v->serial &&
+           cmd.start != UINT32_MAX && at >= 0 && cmd.start > at && sc_roll_action(cmd.div, 0) == SC_ROLL_FIXED &&
+           bpm >= 20.0 && bpm <= 400.0 && rate >= 8000.0 && rate <= 192000.0 &&
+           cmd.start - at <= (int64_t)(240.0 * rate / bpm + 1.0);
+}
+
+/* A second pad for the same part owns the lease immediately, but not the
+ * sound before its grid point. Split at that point once, never per sample.
+ * Releasing the new pad beforehand releases the old sound instead. */
+static inline void sc_roll_render(struct sc_roll_voice *v, struct sc_roll_storage *m,
+                                  struct sc_roll_command cmd, int64_t at, uint32_t n,
+                                  double bpm, double rate, float gain, const float *l, const float *r,
+                                  float *out_l, float *out_r)
+{
+    if (n && n <= SC_ROLL_PIECE && sc_roll_future_fixed(v, cmd, at, bpm, rate)) {
+        const uint32_t wait = (uint32_t)(cmd.start - at), count = wait < n ? wait : n;
+        const struct sc_roll_command old = {v->serial, v->div, UINT32_MAX};
+        const uint32_t owner = v->serial;
+        v->scheduled = cmd.serial;
+        sc_roll_piece(v, m, old, at, count, bpm, rate, gain, l, r, out_l, out_r);
+        if (v->serial != owner || !v->scheduled) {
+            sc_roll_forget(v, cmd.serial);
+            return;
+        }
+        if (count == n) return;
+        at += count;
+        n -= count;
+        l += count; r += count;
+        out_l += count; out_r += count;
+    }
+    if (v->scheduled && !cmd.div) v->serial = v->scheduled;
+    v->scheduled = 0;
+    sc_roll_piece(v, m, cmd, at, n, bpm, rate, gain, l, r, out_l, out_r);
 }
 #endif
