@@ -741,7 +741,7 @@ r3 之后的小修复。已经是 5.4.0.5 的碟机也在 `设置 → 关于 / �
 
 ## 三步安装
 
-1. **下载适合你机型的文件。** 每款机型一个 `*-Update.img`，文件名不要改。原厂二代机还需要电脑上的 EngineX 安装器。
+1. **下载适合你机型的文件。** 每款机型一个 `*-Update.img`，文件名不要改。原厂二代机还需要电脑上的 EngineX 桌面安装器；它打开图形界面，自动找机、显示进度，不用命令行。
 2. **写入设备。** 一代机：复制到 U 盘，打开 `设置 → 关于 / 更新 → 固件更新模式 → 选项 → USB/SD`。二代机：先升级到官方 Engine OS 5.4.0，拔掉 U 盘和 SD 卡，再连接电脑运行安装器，它会解锁并写入。第一次解锁会清空内置存储，请先备份。
 3. **以后在屏幕上升级。** 连上网络，点 `设置 → 关于 / 更新 → 更新`。音乐、曲库和设置都会保留。
 <!-- intro:end install -->
@@ -755,7 +755,7 @@ r3 之后的小修复。已经是 5.4.0.5 的碟机也在 `设置 → 关于 / �
 - [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/download/v5.4.0.6/EngineX-Installer-5.4.0.6-macos-amd64.zip)
 - [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/download/v5.4.0.6/EngineX-Installer-5.4.0.6-linux-amd64.tar.gz)
 
-原厂二代机请先升级到官方 Engine OS `5.4.0+`，拔掉所有 U 盘/SD 卡并备份内置音乐（首次 USB 解锁会清空机身内置存储）。解压后运行 `Install-EngineX.bat` / `.command` / `./install-enginex.sh`。`PRIME 4 G2` 与 `SYSTEM ONE` 写入完成后需手动关机再开机。
+原厂二代机请先升级到官方 Engine OS `5.4.0+`，拔掉所有 U 盘/SD 卡并备份内置音乐（首次 USB 解锁会清空机身内置存储）。解压后双击 `Install-EngineX.bat` / `EngineX-Installer-GUI.bat` / `.command`，或运行 `./install-enginex.sh` / `./enginex-installer-gui.sh`，打开图形安装器；它自动通过 USB 或 Wi-Fi/局域网找机，不用命令行。需要时可用 `--cli` 终端模式。`PRIME 4 G2` 与 `SYSTEM ONE` 写入完成后需手动关机再开机。
 
 #### 2. 一代机——U 盘直刷（`*-Update.img`）
 
@@ -786,7 +786,7 @@ r3 之后的小修复。已经是 5.4.0.5 的碟机也在 `设置 → 关于 / �
 <!-- intro:begin support -->
 ### 换回官方系统
 
-二代机：在网页控制台点 **卸载恢复原厂**，音乐和设置都会保留。一代机：运行安装器文件夹里的 `Restore-Official-Firmware`。
+二代机：在网页控制台点 **卸载恢复原厂**，音乐和设置都会保留。一代机：用图形安装器恢复，或运行安装器文件夹里的 `Restore-Official-Firmware`。
 
 ## 帮助与支持
 

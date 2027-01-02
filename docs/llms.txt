@@ -48,10 +48,10 @@ DVS: turntables go on CH3 and CH4 of PRIME 4, PRIME 4+ and PRIME 4 G2; on SC LIV
 
 ## Install in three steps
 
-1. Download the file for your model. One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX installer on a computer.
+1. Download the file for your model. One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX Desktop Installer: it opens a guided GUI, finds the deck and shows progress, with no command line needed.
 2. Put it on the unit. First generation: copy it to a USB stick and open `Settings → About / Update → Firmware Update Mode → Options → USB/SD`. Second generation: update it to the official Engine OS 5.4.0 first, take out USB sticks and SD cards, connect it to a computer and run the installer, which unlocks it and writes the file. The first unlock erases the internal storage, so back it up.
 3. Update on the screen from then on. Connect the unit to the network and tap `Settings → About / Update → Update`. Music, library and settings are kept.
 
-Going back to the official system: Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: run `Restore-Official-Firmware` from the installer folder.
+Going back to the official system: Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: use the graphical installer's restore action or run `Restore-Official-Firmware` from the installer folder.
 
 GPL-3.0-or-later. EngineX OS is an independent open-source project and is not affiliated with inMusic Brands, Denon DJ, Numark or Rane. This repository contains no official firmware.

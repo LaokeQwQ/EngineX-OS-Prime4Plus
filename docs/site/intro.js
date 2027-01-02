@@ -646,9 +646,9 @@ window.ENGINEX_INTRO = {
       {
         "t": { "s": "下载适合你机型的文件", "t": "下載適合你機型的檔案", "e": "Download the file for your model" },
         "d": {
-          "s": "每款机型一个 `*-Update.img`，文件名不要改。原厂二代机还需要电脑上的 EngineX 安装器。",
-          "t": "每款機型一個 `*-Update.img`，檔名不要改。原廠二代機還需要電腦上的 EngineX 安裝器。",
-          "e": "One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX installer on a computer."
+          "s": "每款机型一个 `*-Update.img`，文件名不要改。原厂二代机还需要电脑上的 EngineX 桌面安装器；它打开图形界面，自动找机、显示进度，不用命令行。",
+          "t": "每款機型一個 `*-Update.img`，檔名不要改。原廠二代機還需要電腦上的 EngineX 桌面安裝器；它開啟圖形介面，自動找機、顯示進度，不用命令列。",
+          "e": "One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX Desktop Installer: it opens a guided GUI, finds the deck and shows progress, with no command line needed."
         }
       },
       {
@@ -671,7 +671,7 @@ window.ENGINEX_INTRO = {
     "pick": { "s": "选择你的机型", "t": "選擇你的機型", "e": "Choose your model" },
     "gen1": { "s": "一代机：U 盘直接安装", "t": "一代機：隨身碟直接安裝", "e": "First generation: installs from a USB stick" },
     "gen2": { "s": "二代机：第一次用安装器，之后用 U 盘或屏幕升级", "t": "二代機：第一次用安裝器，之後用隨身碟或螢幕升級", "e": "Second generation: the installer once, then USB stick or screen" },
-    "installer": { "s": "EngineX 安装器（电脑）", "t": "EngineX 安裝器（電腦）", "e": "EngineX installer for your computer" },
+    "installer": { "s": "EngineX 桌面安装器（图形界面）", "t": "EngineX 桌面安裝器（圖形介面）", "e": "EngineX Desktop Installer (GUI)" },
     "film": {
       "s": "{v} 的开机动画，可以在网页控制台打开或关闭。",
       "t": "{v} 的開機動畫，可以在網頁主控台開啟或關閉。",
@@ -680,9 +680,9 @@ window.ENGINEX_INTRO = {
     "every": { "s": "全部下载", "t": "全部下載", "e": "All downloads" },
     "back_title": { "s": "换回官方系统", "t": "換回官方系統", "e": "Going back to the official system" },
     "back": {
-      "s": "二代机：在网页控制台点 **卸载恢复原厂**，音乐和设置都会保留。一代机：运行安装器文件夹里的 `Restore-Official-Firmware`。",
-      "t": "二代機：在網頁主控台點 **解除安裝恢復原廠**，音樂和設定都會保留。一代機：執行安裝器資料夾裡的 `Restore-Official-Firmware`。",
-      "e": "Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: run `Restore-Official-Firmware` from the installer folder."
+      "s": "二代机：在网页控制台点 **卸载恢复原厂**，音乐和设置都会保留。一代机：用图形安装器恢复，或运行安装器文件夹里的 `Restore-Official-Firmware`。",
+      "t": "二代機：在網頁主控台點 **解除安裝恢復原廠**，音樂和設定都會保留。一代機：用圖形安裝器恢復，或執行安裝器資料夾裡的 `Restore-Official-Firmware`。",
+      "e": "Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: use the graphical installer's restore action or run `Restore-Official-Firmware` from the installer folder."
     }
   },
   "support": {

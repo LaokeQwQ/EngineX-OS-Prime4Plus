@@ -741,7 +741,7 @@ Full changelog and release assets: [GitHub Releases](https://github.com/Cd1s/Eng
 
 ## Install in three steps
 
-1. **Download the file for your model.** One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX installer on a computer.
+1. **Download the file for your model.** One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX Desktop Installer: it opens a guided GUI, finds the deck and shows progress, with no command line needed.
 2. **Put it on the unit.** First generation: copy it to a USB stick and open `Settings → About / Update → Firmware Update Mode → Options → USB/SD`. Second generation: update it to the official Engine OS 5.4.0 first, take out USB sticks and SD cards, connect it to a computer and run the installer, which unlocks it and writes the file. The first unlock erases the internal storage, so back it up.
 3. **Update on the screen from then on.** Connect the unit to the network and tap `Settings → About / Update → Update`. Music, library and settings are kept.
 <!-- intro:end install -->
@@ -755,7 +755,7 @@ Full changelog and release assets: [GitHub Releases](https://github.com/Cd1s/Eng
 - [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/download/v5.4.0.6/EngineX-Installer-5.4.0.6-macos-amd64.zip)
 - [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/download/v5.4.0.6/EngineX-Installer-5.4.0.6-linux-amd64.tar.gz)
 
-Update stock Gen-2 decks to official Engine OS `5.4.0+` first, unplug USB/SD drives, and back up internal music (first-time USB unlock erases internal storage). Unzip and run `Install-EngineX.bat` / `.command` / `./install-enginex.sh`. On `PRIME 4 G2` and `SYSTEM ONE`, power off and back on when writing finishes.
+Update stock Gen-2 decks to official Engine OS `5.4.0+` first, unplug USB/SD drives, and back up internal music (first-time USB unlock erases internal storage). Unzip and double-click `Install-EngineX.bat` / `EngineX-Installer-GUI.bat` / `.command`, or `./install-enginex.sh` / `./enginex-installer-gui.sh`, for the guided graphical installer: it finds the deck over USB or Wi-Fi/LAN and needs no command line. Use `--cli` for terminal mode. On `PRIME 4 G2` and `SYSTEM ONE`, power off and back on when writing finishes.
 
 #### 2. First-Generation Models — Direct USB Stick (`*-Update.img`)
 
@@ -786,7 +786,7 @@ Once unlocked with `EngineX-Installer`, update from a USB stick below or tap **S
 <!-- intro:begin support -->
 ### Going back to the official system
 
-Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: run `Restore-Official-Firmware` from the installer folder.
+Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: use the graphical installer's restore action or run `Restore-Official-Firmware` from the installer folder.
 
 ## Help and support
 

@@ -75,7 +75,7 @@
             t: L("用 USB 线连接碟机和电脑，在碟机上进入 **设置 → 关于 / 更新 → 固件更新模式**。", "用 USB 線連接播放機與電腦，在播放機上進入 **設定 → 關於 / 更新 → 韌體更新模式**。", "Connect the deck to your computer over USB and enter **Settings → About / Update → Firmware Update Mode**."),
           },
           {
-            t: L("运行 `Install-EngineX.bat`（Windows）、`Install-EngineX.command`（macOS）或 `./install-enginex.sh`（Linux），按屏幕提示完成。", "執行 `Install-EngineX.bat`（Windows）、`Install-EngineX.command`（macOS）或 `./install-enginex.sh`（Linux），依畫面提示完成。", "Run `Install-EngineX.bat` (Windows), `Install-EngineX.command` (macOS), or `./install-enginex.sh` (Linux) and follow the prompts."),
+            t: L("双击 `Install-EngineX.bat` / `EngineX-Installer-GUI.bat`（Windows）、`Install-EngineX.command` / `EngineX-Installer-GUI.command`（macOS）或 `./install-enginex.sh` / `./enginex-installer-gui.sh`（Linux），打开图形安装器；它会自动找到 USB 或 Wi-Fi / 局域网里的碟机，逐步显示进度并在危险操作前确认，不需要命令行。需要时仍可用 `--cli` 终端模式。", "雙擊 `Install-EngineX.bat` / `EngineX-Installer-GUI.bat`（Windows）、`Install-EngineX.command` / `EngineX-Installer-GUI.command`（macOS）或 `./install-enginex.sh` / `./enginex-installer-gui.sh`（Linux），開啟圖形安裝器；它會自動找到 USB 或 Wi-Fi / 區域網路裡的播放機，逐步顯示進度並在危險操作前確認，不需要命令列。需要時仍可用 `--cli` 終端模式。", "Double-click `Install-EngineX.bat` / `EngineX-Installer-GUI.bat` (Windows), `Install-EngineX.command` / `EngineX-Installer-GUI.command` (macOS), or `./install-enginex.sh` / `./enginex-installer-gui.sh` (Linux) to open the graphical installer. It finds the deck over USB or Wi-Fi / LAN, guides you with progress and confirmations, and needs no command line. Terminal mode remains available with `--cli`."),
             d: L("刷写过程中请勿断电或拔线。`PRIME 4 G2` 与 `SYSTEM ONE` 写入完成后需手动关机再开机。", "刷寫過程中請勿斷電或拔線。`PRIME 4 G2` 與 `SYSTEM ONE` 寫入完成後需手動關機再開機。", "Keep power and USB connected while writing. On `PRIME 4 G2` and `SYSTEM ONE`, power off and back on when finished."),
           },
         ] },
@@ -93,7 +93,7 @@
           `目前版本：**EngineX OS ${TAG.slice(1).replace("-", " ")}**（基於官方 Engine OS 5.4.0）。16 款機型統一使用 \`*-Update.img\` 升級包。`,
           `Current version: **EngineX OS ${TAG.slice(1).replace("-", " ")}** (on official Engine OS 5.4.0). All 16 models use unified \`*-Update.img\` files.`
         ) },
-        { k: "h", id: "installer-dl", x: L("电脑安装器（二代机首次安装 / 恢复原厂）", "電腦安裝器（二代機首次安裝 / 恢復原廠）", "Desktop Installer (first-time Gen-2 & restore)") },
+        { k: "h", id: "installer-dl", x: L("电脑桌面安装器（图形界面：二代机首次安装 / 恢复原厂）", "電腦桌面安裝器（圖形介面：二代機首次安裝 / 恢復原廠）", "Desktop Installer (GUI — first-time Gen-2 & restore)") },
         { k: "installers" },
         { k: "h", id: "models", x: L("16 款机型固件（*-Update.img）", "16 款機型韌體（*-Update.img）", "All 16 Models (*-Update.img)") },
         { k: "models" },
@@ -125,7 +125,7 @@
             t: L("**二代机**：打开网页控制台（`:8080`），点 **?**，打开 **二代机底层 .img 刷机解锁**，再点 **卸载恢复原厂**（保留曲库与设置）。", "**二代機**：開啟網頁主控台（`:8080`），點 **?**，開啟 **二代機底層 .img 刷機解鎖**，再點 **解除安裝恢復原廠**（保留曲庫與設定）。", "**Second-gen decks**: open the Web Console (`:8080`), tap **?**, open **Gen-2 .img Flash Unlock** and tap **Revert to Stock** (keeps your music and settings)."),
           },
           {
-            t: L("**一代机**：让碟机和电脑连在同一网络，运行安装器文件夹里的 `Restore-Official-Firmware` 按提示刷回官方 5.4.0。", "**一代機**：讓播放機與電腦連在同一網路，執行安裝器資料夾裡的 `Restore-Official-Firmware` 依提示刷回官方 5.4.0。", "**First-gen decks**: connect the deck and computer to the same network and run `Restore-Official-Firmware` from the installer folder."),
+            t: L("**一代机**：让碟机和电脑连在同一网络，用图形安装器的恢复功能，或运行安装器文件夹里的 `Restore-Official-Firmware`，按提示刷回官方 5.4.0。", "**一代機**：讓播放機與電腦連在同一網路，用圖形安裝器的恢復功能，或執行安裝器資料夾裡的 `Restore-Official-Firmware`，依提示刷回官方 5.4.0。", "**First-gen decks**: connect the deck and computer to the same network, then use the graphical installer's restore action or run `Restore-Official-Firmware` from the installer folder to return to official 5.4.0."),
           },
         ] },
       ],
