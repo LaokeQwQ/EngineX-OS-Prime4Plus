@@ -57,19 +57,24 @@ The example wallpaper uses two extracted accents (`#fca887` and `#eedc13`), smok
 
 <a id="current"></a>
 
-## 5.4.0.6-r2 · Performance tools on the unit
+## 5.4.0.6-r3 · On-device menus and Shift + ROLL
 
 [Setup, controls and examples](./PRIME4PLUS-performance.en.md) · [中文操作指南](./PRIME4PLUS-performance.zh-CN.md)
 
-**On the unit, go to Profile → Playback. Tap Open next to Performance tools on the first row.** In r2, edit Pads, Key Play, Stem FX, A / B and Memory without a phone. In r1 the entry was in the Web Console only. Check the revision as well as the base version `5.4.0.6`.
+Open **Control Center → Profile → Playback** and choose a group at the top. There is no separate panel to open. Updating keeps your current mode buttons, pad assignments and Echo settings.
 
-**Try one pad:** Choose a mode button and a pad under Pads, select Performance pads → AutoBuildUp → 8 and confirm the assignment. Turn on Stems FX Pads under Stem FX. Play a prepared track with audible drums. Release Shift, tap the chosen physical mode button and hold the assigned pad. Updating and opening the menu leave your layout alone. Switch from Ultra to Standard to use the editor.
+**Try Vocal Roll:** Under **Profile → Playback → Roll**, select **Shift layer**. Play a track with Stems and an audible vocal. Press **Shift + the physical ROLL button**, release Shift, then hold pad 2 for a quarter-beat vocal repeat. Release it and hold pad 6 for the same length on drums. ROLL alone is unchanged. No custom pads needed.
 
-- **Custom pads:** Hold AutoBuildUp for a 4, 8, 16 or 32 beat drum build. Last Word recalls the preceding vocal with optional pitch and decay. Stem Relay hands individual parts between two selected decks.
-- **Key Play:** Keep the four Key Shift banks or use major/minor scales, hold/latch, glide and vocal-only pitch.
-- **Double Drop Guide and Vocal Radar:** Opt in to hints in the existing Cue slot. Vocal predictions require an EngineX stem file with activity data from the updated desktop tool; older files show no prediction.
-- **Mix Memory and gig history:** Transitions are recorded automatically. Small artwork markers flag repeats. Next Track suggests local tracks only. Preview and apply saved performance scenes while stopped.
-- **Playback first:** With Instant Stems enabled and a paired computer, eligible personal streams are queued asynchronously after caching. You can turn this off. Background work yields on playback or load; live decoding uses smaller blocks.
+| Task | Where to go |
+| --- | --- |
+| Preview a vocal or compare two decks | **Profile → Playback → A/B Radar**. Enable Vocal Radar to preview even one paused deck. Each row explains missing data. Only known sections are compared. Double Drop Guide and Vocal Radar share the existing Cue slot and default to off. |
+| Set pitch, builds and vocal repeats | **Profile → Playback → Key Play** for scales, glide and pitch behavior; **Stem FX** for AutoBuildUp (4, 8, 16 or 32 beats) and Last Word (pitch and decay). |
+| Assign a mode button or a pad | **Layout → Mode keys** and **Layout → Custom pads**. Assign a build, Last Word or Stem Relay to hand parts between decks. |
+| Log transitions and track history | **Profile → Playback → Mix History**. Mix Memory logs transitions automatically. Artwork markers flag repeats. In the console, **Deck → Vocal Radar & history** shows the logs, Next Track suggestions from your local library and scenes to apply while stopped. |
+| Choose a Stems method and quality | **Profile → Library → Stems**. With Instant Stems enabled and a paired computer, eligible personal streams are queued after caching. Turn automatic processing off separately. |
+| Switch to Standard mode | Stop playback first, then go to **Settings → Device → Performance**. |
+
+- **Playback first:** Background work yields on playback or load; live decoding uses smaller blocks.
 - **rekordbox drives:** Changing or clearing a star rating twice in one second no longer causes write-back to miss the final rating.
 
 > Check quantization, pad releases and two-deck behavior with a backed-up library before a show. CI and emulation do not replace on-unit listening tests.
@@ -78,7 +83,7 @@ The example wallpaper uses two extracted accents (`#fca887` and `#eedc13`), smok
 
 ### Key Shift: CUE for the original key, pads 1–8 for +1 to +8
 
-In the Web Console, enable **Shift + HOT CUE: Key Shift**. Press **Shift + HOT CUE**, then use the **Parameter** buttons or on-screen arrows to select a bank. The existing `−7…0`, `−3…+4` and `0…+7` banks are still available. From `0…+7`, step right once more to reach the new `0..+8` bank:
+Under **Profile → Playback → Key Play**, enable **Key Shift (Shift + HOT CUE)**. Press **Shift + HOT CUE**, then use the **Parameter** buttons or on-screen arrows to select a bank. The existing `−7…0`, `−3…+4` and `0…+7` banks are still available. From `0…+7`, step right once more to reach the new `0..+8` bank:
 
 | Control | Physical CUE | Pad 1 | Pad 2 | Pad 3 | Pad 4 | Pad 5 | Pad 6 | Pad 7 | Pad 8 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -89,11 +94,16 @@ In the Web Console, enable **Shift + HOT CUE: Key Shift**. Press **Shift + HOT C
 
 ### Vocal Roll and Drum Roll
 
-In Custom mode, hold a pad to repeat just the vocal or drum part while the other parts keep playing. Release it to rejoin the song at its **current position**, not where you pressed the pad. The existing Echo pads in Stems mode remain available.
+1. Under **Profile → Playback → Roll**, select **Original** (default, keeps the existing shortcut) or **Shift layer** for stem rolls. ROLL alone always uses its existing mapping. The second layer does not require Stems FX Pads.
+2. In Standard mode, enable Stems and keep DSP Guards on. Play a track with usable Stems and unmute the target part. Press **Shift + the physical ROLL button** to enter the layer and release Shift.
+3. Hold a pad below to repeat just that part while the others keep playing. Release it to rejoin the song at its **current position**. Press **Shift + ROLL** again or select another mode to exit.
 
-1. **On the unit**, enable Stems, load a track with usable Stems and turn on **Profile → Playback → Stems FX Pads**.
-2. **In the Web Console**, leave DSP Guards (`dsp-guards`, on by default) enabled under **EngineX features → Audio and system**. Open **Deck → Jog wheels, tempo, pads**. Set a **Pad mode slot** to **Custom**. Under **Pads in Custom**, select the pad to assign. Turn on **Left and right different** if you want separate layouts.
-3. Choose **Vocal Roll** or **Drum Roll** and set a length of `1/32`, `1/16`, `1/8`, `1/4`, `1/2` or `1` beat. Select that Custom mode on the unit, play the track and make sure the target stem is unmuted. Hold the assigned pad.
+| Repeat length | 1/8 beat | 1/4 beat | 1/2 beat | 1 beat |
+| --- | --- | --- | --- | --- |
+| Top row · Vocal Roll | Pad 1 | Pad 2 | Pad 3 | Pad 4 |
+| Bottom row · Drum Roll | Pad 5 | Pad 6 | Pad 7 | Pad 8 |
+
+**Optional: custom lengths.** Use **Layout → Mode keys** and **Layout → Custom pads** to assign Vocal Roll or Drum Roll at `1/32`, `1/16`, `1/8`, `1/4`, `1/2` or `1` beat. For custom stem effects, Echo and vocal-only pitch, enable **Stems FX Pads** under **Profile → Playback → Stem FX**. Web controls are under **Deck → Pads, jog wheels & tempo**.
 
 - **Timing:** With global **Quantize** on and a valid beat grid, the roll starts on the grid set by **Cue/Loop Quantization**. A press just after a grid line can snap back to that line. With Quantize off or no valid grid, the roll starts immediately.
 - **Length:** **Roll pad: hide triplets** does not change these six lengths. At very slow tempos or high sample rates, one cycle may exceed 96,000 source sample frames. The original audio then plays unchanged instead of switching to a different beat length. You can select a shorter length manually.

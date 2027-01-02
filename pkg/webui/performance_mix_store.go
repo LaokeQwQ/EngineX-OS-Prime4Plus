@@ -227,10 +227,12 @@ func (d mixInput) state(at int64) deckState {
 }
 
 type radarDeckSample struct {
-	state   deckState
-	trackID int64
-	uuid    string
-	muted   bool
+	streamID  int64
+	fileStems bool
+	state     deckState
+	trackID   int64
+	uuid      string
+	muted     bool
 }
 
 // Both decks and their vocal masks must come from the very same frame.
@@ -246,7 +248,7 @@ func (s *Server) performanceRadarSnapshot(decks [2]int) (result [2]radarDeckSamp
 			continue
 		}
 		d := m.set.voices[deck].sample
-		result[i] = radarDeckSample{state: d.state(m.set.stamp), trackID: d.TrackID, uuid: d.UUID,
+		result[i] = radarDeckSample{state: d.state(m.set.stamp), trackID: d.TrackID, uuid: d.UUID, streamID: d.StreamID, fileStems: d.FileStems,
 			muted: d.Stems && d.Parts != nil && *d.Parts&1 == 0}
 	}
 	return result

@@ -34,6 +34,7 @@ type liveFeedOwner struct {
 
 type liveDeckFeed struct {
 	path       string
+	net        string // original local deck witness; never an audio path supplied by the radar API
 	lastFrame  int64
 	loop       stems.FrameRange
 	rate       int
@@ -118,6 +119,7 @@ func (s *Server) ensureLiveStems() *http.ServeMux {
 		OpenSliceReader: stems.NewMultiFormatSliceOpener(analyzer.FindAVDecBinary()),
 		NumSlots:        stems.LiveSlotsForDecks(liveStemsDecks(imagePrefix(deviceCompatible()))),
 		IndexPath:       s.cfg.LiveStemsIndexPath,
+		VocalRadar:      imagePrefix(deviceCompatible()) == "PRIME4PLUS",
 	})
 	ctrl := NewLiveStemsController(LiveStemsControllerOptions{
 		Scheduler:         sched,
@@ -365,7 +367,7 @@ func (s *Server) feedLiveStemsDecks(decks []deckState) {
 		if prev.owner == nil {
 			loadCtx, loadCancel := context.WithCancel(svc.ctx)
 			owner := &liveFeedOwner{epoch: clearEpoch}
-			*prev = liveDeckFeed{path: path, lastFrame: frame, rate: rate, owner: owner, loadCancel: loadCancel}
+			*prev = liveDeckFeed{path: path, net: cmp.Or(d.rawNet, d.Net), lastFrame: frame, rate: rate, owner: owner, loadCancel: loadCancel}
 			ctrl := svc.ctrl
 			svc.wg.Add(1)
 			go func() {
@@ -376,6 +378,7 @@ func (s *Server) feedLiveStemsDecks(decks []deckState) {
 			continue
 		}
 		prev.rate = rate
+		prev.net = cmp.Or(d.rawNet, d.Net)
 		svc.ctrl.advanceLiveFeed(idx, prev, d, frame)
 	}
 }

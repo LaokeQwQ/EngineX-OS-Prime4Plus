@@ -12,7 +12,7 @@
 #      EmbeddedMain/ControlCenter/SplashScreen QML tree with zero QML load/type/runtime
 #      errors, dismisses SplashScreen, and acknowledges boot-ready == boot-token
 #      (boot-stage == ui-ready, safe-mode absent).
-#   3. The first Profile > Playback screen shows a working performance entry in all 4 languages.
+#   3. Grouped Control Center pages load, accept changes and retain existing mappings in all four languages.
 #
 # Usage:
 #   bash tools/az01-packer/verify-prime4plus-qml-boot.sh \
@@ -239,7 +239,7 @@ ENGINEX_ALSA_DIR="$WORK/installed-data/alsa" \
 [ -d "$WORK/installed-data/enginex/ui/packs/zh-Hans" ] || die "install.sh did not unpack zh-Hans UI pack"
 
 # The Update.img payload was compared byte for byte to this bundle by build-prime4plus.sh.
-# Reconstruct the shipped pages (three are normally deltas) before any sandbox overlays.
+# Reconstruct the shipped pages (three languages normally use deltas) before sandbox overlays.
 # A damaged delta can otherwise look like a working page via the English fallback.
 python3 -I -B - "$ROOT/tools/ui-mod" "$BUNDLE_TOP/ui-packs.tar" <<'PY'
 import re, sys
@@ -247,19 +247,29 @@ sys.path.insert(0, sys.argv[1])
 from pack_delta import read_archive
 
 files = read_archive(sys.argv[2])
-page = "Skins/Embedded/Views/ControlCenter/Tabs/Preferences/PlaybackTabContent.qml"
+tabs = "Skins/Embedded/Views/ControlCenter/Tabs/"
+required = {
+    "Preferences/PlaybackTabContent.qml": (
+        "EngineX_RollMode", "EngineX_VocalRadar", "EngineX_RadarPreview",
+        "EngineX_PerformanceKey", "EngineX_PerformanceFX", "EngineX_PerformancePair", "EngineX_PerformanceMemory",
+    ),
+    "LayoutManagerTab.qml": ("EngineX_PerformanceSlot", "EngineX_PerformanceJob", "EngineX_PerformanceAssign"),
+}
 for lang in ("en", "zh-Hans", "zh-Hant", "es"):
     driver = f"packs/{lang}/Skins/Common/Items/QmlWarnings.qml"
     if driver in files:
         raise SystemExit(f"Refusing to shadow a shipped file with the test driver: {driver}")
-    path = f"packs/{lang}/{page}"
-    if path not in files:
-        raise SystemExit(f"Missing {path} in UI archive")
-    names = re.findall(r'\bobjectName\s*:\s*"([^"]+)"', files[path].decode("utf-8"))
-    for name in ("EngineX_PerformanceTools", "EngineX_PerformanceSection", "EngineX_PerformanceSlot"):
-        if names.count(name) != 1:
-            raise SystemExit(f"{path}: expected one {name}, found {names.count(name)}")
-    print(f"    {lang}: Profile > Playback performance controls present in bundle")
+    for page, controls in required.items():
+        path = f"packs/{lang}/{tabs}{page}"
+        if path not in files:
+            raise SystemExit(f"Missing {path} in UI archive")
+        names = re.findall(r'\bobjectName\s*:\s*"([^"]+)"', files[path].decode("utf-8"))
+        if {"EngineX_PerformanceTools", "EngineX_PerformanceSection"}.intersection(names):
+            raise SystemExit(f"{path}: obsolete extra Performance tools menu")
+        for name in controls:
+            if names.count(name) != 1:
+                raise SystemExit(f"{path}: expected one {name}, found {names.count(name)}")
+    print(f"    {lang}: direct Roll, radar and custom pads controls present in bundle")
 PY
 
 # Helper to mount chroot sandbox inside unshare -Urmnpf.
@@ -389,8 +399,7 @@ PY
 }
 
 run_qml_engine() {
-    local mode=$1 lang=$2 sbx=$3 limit=180
-    if [ "$mode" = performance ]; then limit=120; fi
+    local mode=$1 lang=$2 sbx=$3 limit=180 pass=${4:-initial}
     local runner=""
     if [ "$USE_QEMU" = "1" ] && [ "$HAS_BINFMT" = "0" ]; then
         runner="/usr/bin/qemu-arm"
@@ -423,6 +432,9 @@ engine=(chroot "\$R" /usr/bin/env -i \
 if [ "$mode" = performance ]; then
     # End this disposable player after its last assertion, as in the boot
     # gate. A watchdog expiry or an early crash is not a successful run.
+    # Truncate synchronously. The reload uses the same sandbox; otherwise
+    # grep can read the previous PASS before the background redirect runs.
+    : > "\$SBX/engine.log"
     "\${engine[@]}" > "\$SBX/engine.log" 2>&1 &
     player_pid=\$!
     rc=124
@@ -443,15 +455,24 @@ if [ "$mode" = performance ]; then
     done
     kill "\$player_pid" 2>/dev/null || true
     kill "\$SS_PID" 2>/dev/null || true
-    printf '    Profile > Playback ($lang), probe rc=%s, elapsed=%ss\n' "\$rc" "\$elapsed"
+    printf '    Control Center ($lang/$pass), probe rc=%s, elapsed=%ss\n' "\$rc" "\$elapsed"
     grep -aF 'P4PERF ' "\$SBX/engine.log" || true
-    if [ "\$rc" != 0 ] || ! grep -aFq 'P4PERF START|$lang|' "\$SBX/engine.log" || \
-       ! grep -aFq 'P4PERF ENTRY|$lang|' "\$SBX/engine.log" || \
-       ! grep -aFq 'P4PERF OPEN|$lang|pads|' "\$SBX/engine.log" || \
-       ! grep -aFq 'P4PERF PASS|$lang|' "\$SBX/engine.log" || \
-       grep -aEq 'P4PERF (ERROR|FAIL)|ReferenceError|TypeError|Syntax error|Component is not ready|Cannot assign to non-existent' "\$SBX/engine.log"; then
-        echo "Profile > Playback performance controls failed for $lang:" >&2
-        grep -aE 'PlaybackTabContent|QmlWarnings.qml|ReferenceError|TypeError|Syntax error|Component is not ready|Cannot assign to non-existent|engine-ui-hook: (pack|.*delta)' "\$SBX/engine.log" | tail -n 30 >&2 || true
+    if [ "$pass" = reload ]; then
+        marks=(RELOAD)
+    else
+        marks=(ROLL RADAR ASSIGN)
+        if [ "$lang" = en ]; then marks+=(SYNTHETIC); fi
+        for page in Playback Layout Library Device Mixer Services About; do
+            grep -aFq "P4PERF PAGE|$lang|\$page|" "\$SBX/engine.log" || rc=1
+        done
+    fi
+    for mark in START "\${marks[@]}" PASS; do
+        grep -aFq "P4PERF \$mark|$lang|" "\$SBX/engine.log" || rc=1
+    done
+    if [ "\$rc" != 0 ] || \
+       grep -aEq 'P4PERF (ERROR|FAIL)|ReferenceError|TypeError|Syntax error|Component is not ready|Cannot assign to non-existent|possible QQuickItem::polish|called polish\(\) inside updatePolish|(TabContent|LayoutManagerTab|QmlWarnings)\.qml.*Binding loop detected' "\$SBX/engine.log"; then
+        echo "Control Center verification failed for $lang/$pass:" >&2
+        grep -aE 'TabContent.qml|LayoutManagerTab.qml|QmlWarnings.qml|ReferenceError|TypeError|Syntax error|Component is not ready|Cannot assign to non-existent|engine-ui-hook: (pack|.*delta)' "\$SBX/engine.log" | tail -n 40 >&2 || true
         tail -n 30 "\$SBX/engine.log" >&2
         grep -aE '^(Stream Sync:|[^ ]+ [^ ]+ (stream-sync:|mods:))' "\$SBX/stream-sync.log" | tail -n 10 >&2 || true
         exit 1
@@ -519,6 +540,10 @@ CRITICAL_READY = (
     "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/Base/FlickableTabContent.qml",
     "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/PlaybackTabContent.qml",
     "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/AboutTabContent.qml",
+    "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/LibraryTabContent.qml",
+    "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/MixerTabContent.qml",
+    "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/Preferences/ServicesTabContent.qml",
+    "qrc:/Skins/Embedded/Views/ControlCenter/Tabs/LayoutManagerTab.qml",
     "qrc:/Skins/Embedded/Items/SplashScreen.qml",
     "qrc:/Skins/Embedded/Items/Keyboard.qml",
 )
@@ -649,33 +674,54 @@ fi
 # can vanish before Qt reads it. Use a new file in the disposable language
 # pack instead. The archive check above ensures this is a stock-only path;
 # no shipped page, row or EmbeddedMain is replaced. Phase 1 has no service.
-log "Phase 3/3: Opening Profile > Playback performance controls in each installed language..."
+log "Phase 3/3: Opening grouped Playback, Layout and settings in all installed languages..."
+# Keep shots even on a failed assertion, to make geometry regressions diagnosable.
+copy_previews() {
+    local dir=$1 lang=$2 out="${GITHUB_WORKSPACE:-$ROOT}/performance-preview"
+    local shot suffix
+    mkdir -p "$out"
+    for shot in "$dir"/data/performance-preview-*.png; do
+        [ -s "$shot" ] || continue
+        suffix=${shot##*/performance-preview-}
+        cp "$shot" "$out/$lang-$suffix"
+    done
+}
 for lang in zh-Hans zh-Hant en es; do
     sbx="$WORK/performance-$lang"
     mkdir -p "$sbx/root" "$sbx/data"
     cp -a "$WORK/installed-data/enginex" "$sbx/data/enginex"
     cp "$WORK/identity540.so" "$sbx/data/enginex/identity540.so"
-    printf 'lang=%s\nperformance_mode=standard\n' "$lang" > "$sbx/data/enginex/ui/settings.conf"
+    settings="$sbx/data/enginex/ui/settings.conf"
+    printf 'lang=%s\nperformance_mode=standard\n' "$lang" > "$settings"
     probe="$sbx/data/enginex/ui/packs/$lang/Skins/Common/Items/QmlWarnings.qml"
     [ ! -e "$probe" ] || die "Performance: test driver would overwrite an installed file ($lang)"
     mkdir -p "$(dirname "$probe")"
-    sed "s/@LANG@/$lang/g" "$SCRIPT_DIR/prime4plus-performance-probe.qml" > "$probe"
-    run_qml_engine performance "$lang" "$sbx"
+    sed "s/@LANG@/$lang/g; s/@RELOAD@/false/g" "$SCRIPT_DIR/prime4plus-performance-probe.qml" > "$probe"
+    if ! run_qml_engine performance "$lang" "$sbx"; then
+        copy_previews "$sbx" "$lang"
+        die "Control Center exercise failed ($lang)"
+    fi
+    copy_previews "$sbx" "$lang"
     [ -s "$probe" ] || die "Performance: sandbox driver disappeared ($lang)"
-    settings="$sbx/data/enginex/ui/settings.conf"
+    for suffix in Playback-0 Roll Key FX Radar Memory Layout-0 Pads Assign; do
+        [ -s "$sbx/data/performance-preview-$suffix.png" ] || die "Missing preview: $lang-$suffix"
+    done
+    grep -Fxq 'roll_shift_layer=1' "$settings" || die "Performance: Shift + ROLL not saved ($lang)"
+    grep -Fxq 'vocal_radar=1' "$settings" || die "Performance: vocal radar not saved ($lang)"
     grep -Fxq 'pad_mode_slots=Default,Default,Default,CUSTOM' "$settings" || die "Performance: mode button 4 not saved ($lang)"
     bank='CUE1,LOOP_4,STEM_DRUMS,STEM_VOCAL,CUE2,ROLL_1/2,JUMP_BACK,JUMP_FWD'
     grep -Fxq "custom_pads=AUTO_BUILD_UP_8,${bank#*,},$bank" "$settings" || die "Performance: first pad or other mappings differ ($lang)"
-    log "Verified $lang: persisted slot 4 and pad 1; all other slots and 15 pads retained"
-    previews="${GITHUB_WORKSPACE:-$ROOT}/performance-preview"
-    for suffix in '' -Entry -Assign -Key -FX -Pair -Memory; do
-        picture="$sbx/data/performance-preview$suffix.png"
-        [ -s "$picture" ] || continue
-        if ! (mkdir -p "$previews" && cp "$picture" "$previews/$lang$suffix.png"); then
-            log "Optional $lang$suffix preview not saved"
+    log "Verified $lang: Shift + ROLL, radar, persisted slot 4 and pad 1; all other slots and 15 pads retained"
+    if [ "$lang" = en ]; then
+        # A new Engine and service must restore the choices from the same
+        # /data. The second probe reads only; it sends no settings writes.
+        sed "s/@LANG@/$lang/g; s/@RELOAD@/true/g" "$SCRIPT_DIR/prime4plus-performance-probe.qml" > "$probe"
+        if ! run_qml_engine performance "$lang" "$sbx" reload; then
+            copy_previews "$sbx" "$lang"
+            die "Control Center reload failed ($lang)"
         fi
-    done
+    fi
     rm -rf "$sbx"
 done
 
-log "PASS: All 4 UI packs compile and open performance controls; PRIME 4+ Engine 5.4.0 reached ui-ready with 0 QML errors."
+log "PASS: All 4 UI packs compile and open grouped controls; PRIME 4+ Engine 5.4.0 reached ui-ready with 0 QML errors."

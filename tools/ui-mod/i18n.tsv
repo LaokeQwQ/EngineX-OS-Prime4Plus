@@ -1243,3 +1243,26 @@ Auto Stems uses a paired computer and Instant Stems for fully cached personal tr
 In Ultra, select Standard to use Performance tools in Profile → Playback.	极速模式未加载演出助手。如需使用，请选择「标准」，再到「配置 → 播放」打开。	極速模式未載入演出助手。如需使用，請選取「標準」，再到「設定檔 → 播放」開啟。	En Ultra, elige Estándar para acceder a las herramientas de actuación en Perfil → Reproducción.
 Performance tools are in Profile → Playback.	演出助手位于「配置 → 播放」。	演出助手位於「設定檔 → 播放」。	Las herramientas de actuación están en Perfil → Reproducción.
 Shift vocal only	仅人声变调	僅人聲變調	Transponer solo la voz
+
+# PRIME 4+ / Grouped Control Center
+ROLL button	ROLL 键	ROLL 鍵	Botón ROLL
+Original	原版	原版	Original
+Shift layer	Shift 二层	Shift 第二層	Capa Shift
+Check stems / DSP	检查分轨 / DSP	檢查分軌 / DSP	Revisa Stems / DSP
+Need stems	请加载分轨	請載入分軌	Carga Stems
+Play track	请播放曲目	請播放曲目	Reproduce la pista
+Unmute vocal	请开启人声	請開啟人聲	Activa la voz
+Unmute drums	请开启鼓组	請開啟鼓組	Activa la batería
+Select Standard in Settings → Device → Performance.	请在「设置 → 设备 → 性能」中选择「标准」。	請在「設定 → 裝置 → 效能」中選取「標準」。	Elige Estándar en Ajustes → Dispositivo → Rendimiento.
+Enable Stems FX Pads in Profile → Playback → Stem FX.	请在「配置 → 播放 → 分轨效果」开启分轨效果打击垫。	請在「設定檔 → 播放 → 分軌效果」開啟分軌效果打擊墊。	Activa los pads de FX de Stems en Perfil → Reproducción → FX de Stems.
+Enable DVS and DSP Guards in the web console.	请在网页控制台开启 DVS 与 DSP 保护。	請在網頁控制台開啟 DVS 與 DSP 保護。	Activa DVS y las protecciones DSP en la consola web.
+Original keeps your pads. Choose Shift layer for Vocal Roll and Drum Roll.	原版保留现有操作。选择「Shift 二层」即可使用人声 Roll 和鼓组 Roll。	原版保留現有操作。選取「Shift 第二層」即可使用人聲 Roll 與鼓組 Roll。	Original mantiene tus pads. Elige Capa Shift para el Roll vocal y de batería.
+Enable Stems and DSP Guards in the web console. Then load a track with Stems.	请在网页控制台开启分轨与 DSP 保护，再载入已分轨的曲目。	請在網頁控制台開啟分軌與 DSP 保護，再載入已分軌的曲目。	Activa Stems y las protecciones DSP en la consola web y carga una pista con Stems.
+Shift + ROLL enters or leaves the layer. Release Shift, then hold a pad. ROLL alone stays unchanged.	按 Shift + ROLL 进入或退出二层。松开 Shift，再按住打击垫。单按 ROLL 不变。	按 Shift + ROLL 進入或退出第二層。放開 Shift，再按住打擊墊。單按 ROLL 不變。	Shift + ROLL entra y sale de la capa. Suelta Shift y mantén pulsado el pad. ROLL solo no cambia.
+Play an audible stem. Follows Quantize. Release to return to the timeline.	播放已分轨的曲目，保持目标分轨有声。跟随量化，松手回到原播放进度。	播放已分軌的曲目，保持目標分軌有聲。跟隨量化，放開回到原播放進度。	Reproduce una pista con el Stem activo. Respeta Quantize. Suelta para volver a la posición actual.
+Choose actions and beats in Layout → Custom pads. Hold a pad to play; release to return.	在「布局 → 自定义垫」选择功能和拍长。按住触发，松手返回。	在「版面 → 自訂墊」選取功能與拍長。按住觸發，放開返回。	Elige acción y duración en Disposición → Pads propios. Mantén pulsado para activar y suelta para volver.
+One deck previews vocals in teal. Red marks overlap across two decks. Double Drop needs two Hot Cues.	单盘即可预览：青色代表人声，红色代表两盘人声重叠。双 Drop 需两盘各有一个 Hot Cue。	單盤即可預覽：青色代表人聲，紅色代表兩盤人聲重疊。雙 Drop 需兩盤各有一個 Hot Cue。	Un deck muestra la voz en turquesa. El rojo indica voces superpuestas. Double Drop necesita dos Hot Cues.
+Mix Memory logs transitions automatically. View history and suggestions in the web console.	混音记录自动保存接歌过程。在网页控制台查看历史和建议。	混音記錄自動儲存接歌過程。在網頁控制台查看歷史與建議。	Mix Memory guarda las transiciones automáticamente. Consulta el historial y las sugerencias en la consola web.
+Requires Instant Stems and a paired computer. Analysis runs in the background after a personal track is cached.	需先配对电脑并开启「即时 Stems」。个人曲目缓存完成后自动在后台分析。	需先配對電腦並開啟「即時 Stems」。個人曲目快取完成後自動在背景分析。	Requiere Instant Stems y un ordenador vinculado. El análisis se ejecuta en segundo plano al completar la caché de una pista personal.
+Select Standard to restore Roll, Radar and grouped menus.	切换至「标准」即可恢复 Roll、双盘雷达及分组菜单。	切換至「標準」即可恢復 Roll、雙盤雷達及分組選單。	Elige Estándar para recuperar Roll, Radar y los menús agrupados.
+Roll and Radar: Profile → Playback. Pad mapping: Layout → Custom pads.	Roll 和双盘雷达在「配置 → 播放」。打击垫分配在「布局 → 自定义垫」。	Roll 與雙盤雷達在「設定檔 → 播放」。打擊墊指派在「版面 → 自訂墊」。	Roll y Radar: Perfil → Reproducción. Asigna pads en Disposición → Pads propios.

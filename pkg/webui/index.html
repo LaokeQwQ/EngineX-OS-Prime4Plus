@@ -41,7 +41,21 @@ body:not(.sub1) #s-music .pgs .pausedHint{display:none!important}.offline .rib d
 .rg .txt{display:flex;flex-wrap:wrap;gap:0 12px;flex:1 1 100%}.rg input[type=range]{flex:1 1 40%;min-width:0}.nu{flex:none;font-size:24px}.rg .txt b,.rg .txt .ex{flex:1}.rg .txt .ex b{flex:0 1 auto}.rg .txt .sub{margin:0;font-size:16px;font-weight:600;color:var(--tx);white-space:nowrap}.rg .txt .sub[data-i18n]{order:1;flex:1 1 100%;font-weight:400;color:var(--dim);white-space:normal}#beatFxHideRow:not(.open)+#beatFxHideList{display:none}#failRing{flex:none}#stemsProblems .row::before{content:"×";flex:none;width:30px;height:30px;border-radius:50%;background:var(--s2);font:700 24px/27px var(--ui);text-align:center}#stemsProblems>b{display:block;margin:0 4px 6px}.kid{padding-left:30px}.kid::before{content:"";position:absolute;left:14px;top:14px;bottom:14px;width:5px;border-radius:3px;background:var(--a)}
 .chips,.multi,.seg{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 100%}.chip,.seg button,.multi label,.langs button{min-height:46px;padding:10px 15px;border-radius:12px;background:var(--s2);font-weight:600;font-size:15px;line-height:1.2;display:inline-flex;align-items:center;gap:8px;cursor:pointer}.chip[aria-pressed=true],.seg button.on,.langs button.on{background:var(--a);color:var(--ink)}
 .chip[aria-pressed=true]::before,.seg button.on::before,.langs button.on::before{content:"";flex:none;width:9px;height:9px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 2.5px var(--a),0 0 0 5px var(--ink);margin:0 4px}.chip{min-width:46px}.hero>span{min-width:0}.chip,.tag,.multi label,.hero>span{max-width:100%;word-break:break-word}.chip:disabled{opacity:.45;cursor:default}#cfUrl{padding:12px 0}.two .chip,.langs button{flex:1 1 calc(50% - 6px);min-height:56px}.four{display:grid;grid-template-columns:repeat(4,1fr)}.four .chip{padding:10px 6px;justify-content:center}.long .chip{flex:1 1 100%;min-height:54px}
-.finding #performancePanel,.finding #performanceScenes,.finding #performanceSettings>.gt,.finding #performanceSettings>.lead,.finding #relaySettings{display:none}#performanceSettings>.gt,#performanceSettings>.lead{display:block;margin:14px 0 8px}#performanceSettings>.lead{margin:0 0 12px}#customPadsPick .chip{overflow-wrap:anywhere;max-width:100%}
+.finding #performancePanel,.finding #performanceScenes,.finding #performanceTabs,.finding #performanceSettings>.lead,.finding #relaySettings,.finding .pg[data-pg=hands] .gt,.finding #padModeHint{display:none}
+#s-deck:not(.finding) #performanceSettings .pm-away{display:none}
+#performanceTabs .chips{margin-bottom:12px;flex-wrap:wrap}#performanceTabs .chip{flex:1 1 auto;min-height:44px;justify-content:center;padding:9px;overflow-wrap:anywhere}
+#performanceSettings>.lead,#padModeHint{display:block;margin:0 0 12px}
+#performanceSettings .set,#handsPads .set,#handsMotion .set{margin-bottom:16px}
+#performanceSettings .chips .chip{justify-content:center;flex:1 1 auto;min-height:44px}
+#groups .grp+.gt{margin-top:10px}
+#rollShiftMap{flex:1 1 100%;min-width:0}
+#rollShiftMap small{display:block;overflow-wrap:anywhere}
+#rollShiftNotice{margin-bottom:6px}
+.roll-map{display:grid;grid-template-columns:minmax(70px,1.6fr) repeat(4,minmax(0,1fr));gap:4px;margin:10px 0}
+.roll-map span{display:grid;place-items:center;background:var(--s2);border-radius:8px;min-height:38px;padding:4px;font-size:14px;font-variant-numeric:tabular-nums;text-align:center;overflow-wrap:anywhere}
+.roll-map span:nth-child(5n+1){font-weight:700}
+@media(max-width:440px){.roll-map{grid-template-columns:repeat(4,minmax(0,1fr))}.roll-map span:nth-child(5n+1){grid-column:1/-1;min-height:0;background:none;justify-self:start}}
+#customPadsPick .chip{overflow-wrap:anywhere;max-width:100%}
 .cpads,.cpick{display:grid;gap:10px;flex:1 1 100%;min-width:0}.cpads small,.cpick small{display:block}#customPadsRow .chips{display:flex}.cpr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:4px}.cpr+.cpr{margin-top:6px}.cpad{min-height:64px;padding:8px 4px;border-radius:8px;background:var(--s2);border-bottom:5px solid var(--k,var(--edge));font-size:13px;line-height:1.2;text-align:center;overflow-wrap:anywhere}.cpad b{display:block;font-size:15px}.cpad.dark{opacity:.6}.cpad[aria-pressed=true]{outline:3px solid var(--tx);outline-offset:-3px}
 .sw{position:relative;width:60px;height:44px;flex:none;display:block}.sw input{position:absolute;top:0;left:0;opacity:0;width:100%;height:100%;margin:0;cursor:pointer}.sw span{position:absolute;left:1px;right:1px;top:6px;height:32px;border-radius:16px;background:var(--s2);pointer-events:none;transition:background-color .15s}.sw span::after{content:"";position:absolute;left:4px;top:4px;width:24px;height:24px;border-radius:50%;border:5px solid var(--tx);transition:transform .15s}.sw input:checked+span{background:var(--a)}.sw input:checked+span::after{transform:translateX(26px);border-color:var(--ink)}.sw input:focus-visible+span{outline:3px solid var(--tx);outline-offset:3px}.sw input:disabled+span{opacity:.4}
 .ck,.multi input{-webkit-appearance:none;appearance:none;position:relative;flex:none;width:44px;height:44px;margin:-4px 0 -4px -8px;cursor:pointer}.ck::before{content:"";position:absolute;left:8px;top:8px;width:28px;height:28px;border-radius:50%;border:3px solid var(--edge)}.ck:checked::before{border:0;background:var(--a)}.ck:checked::after,.multi input:checked::after{content:"";position:absolute;left:18px;top:13px;width:9px;height:15px;border:solid var(--ink);border-width:0 3.6px 3.6px 0;transform:rotate(43deg)}.ck:disabled{cursor:default}.ck:disabled::before{border-style:dotted;opacity:.6}
@@ -290,10 +304,27 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <select data-chips="two" id="performanceMode" data-i18n-aria="tPerfMode"><option value="standard" data-i18n="perfStandard"></option><option value="club" data-i18n="perfClub"></option><option value="minimal" data-i18n="perfMinimal"></option><option value="ultra" data-i18n="perfUltra"></option></select><small id="perfNote" style="margin:10px 4px 0"></small></section>
  <label class="find"><svg class="i" aria-hidden="true"><use href='#i-find'/></svg><input id="find" type="search" data-i18n-ph="nFind" data-i18n-aria="nFind" autocomplete="off"></label>
  <small id="foundNone" data-i18n="nNothing" style="margin:0 6px 12px" hidden></small>
- <div class="grp" id="groups"><button class="to" type="button" data-go="s-deck.sound"><span><b data-i18n="nSound"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.fx"><span><b data-i18n="nFx"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.stems"><span><b data-i18n="padStems"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.dvs"><span><b data-i18n="nDvs"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.hands"><span><b data-i18n="nHands"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.performance" id="performanceLink" hidden><span><b data-i18n="nPerformance"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.screen"><span><b data-i18n="nScreen"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.drives"><span><b data-i18n="nDrives"></b><small></small></span></button><button class="to" type="button" data-go="s-deck.share"><span><b data-i18n="nShare"></b><small></small></span></button>
-  <button class="to" type="button" data-go="s-deck.thermal"><span><b data-i18n="thermalTitle"></b><small></small></span></button>
-  <button class="to" type="button" data-go="s-deck.theme"><span><b data-i18n="themeTitle"></b><small></small></span></button>
-  <button class="to" type="button" data-go="s-deck.network"><span><b data-i18n="netTitle"></b><small></small></span></button>
+ <div id="groups">
+  <h3 class="gt" data-i18n="pPlayMenu"></h3><div class="grp">
+   <button class="to" type="button" data-go="s-deck.hands"><span><b data-i18n="nHands"></b><small></small></span></button>
+   <button class="to" type="button" data-go="s-deck.performance" id="performanceLink" hidden><span><b data-i18n="nPerformance"></b><small></small></span></button>
+   <button class="to" type="button" data-go="s-deck.stems"><span><b data-i18n="padStems"></b><small></small></span></button>
+  </div>
+  <h3 class="gt" data-i18n="pAudioMenu"></h3><div class="grp">
+   <button class="to" type="button" data-go="s-deck.sound"><span><b data-i18n="nSound"></b><small></small></span></button>
+   <button class="to" type="button" data-go="s-deck.fx"><span><b data-i18n="nFx"></b><small></small></span></button>
+   <button class="to" type="button" data-go="s-deck.dvs"><span><b data-i18n="nDvs"></b><small></small></span></button>
+  </div>
+  <h3 class="gt" data-i18n="pUnitMenu"></h3><div class="grp">
+   <button class="to" type="button" data-go="s-deck.screen"><span><b data-i18n="nScreen"></b><small></small></span></button>
+   <button class="to" type="button" data-go="s-deck.theme"><span><b data-i18n="themeTitle"></b><small></small></span></button>
+   <button class="to" type="button" data-go="s-deck.thermal"><span><b data-i18n="thermalTitle"></b><small></small></span></button>
+   <button class="to" type="button" data-go="s-deck.drives"><span><b data-i18n="nDrives"></b><small></small></span></button>
+  </div>
+  <h3 class="gt" data-i18n="pShareMenu"></h3><div class="grp">
+   <button class="to" type="button" data-go="s-deck.network"><span><b data-i18n="netTitle"></b><small></small></span></button>
+   <button class="to" type="button" data-go="s-deck.share"><span><b data-i18n="nShare"></b><small></small></span></button>
+  </div>
  </div>
  <div class="grp" style="margin-top:16px"><button class="to" type="button" data-go="s-deck.copy"><span><b data-i18n="nCopy"></b></span></button><button class="to" type="button" data-go="s-help"><span><b data-i18n="nSystem"></b><small data-i18n="hfTitle"></small></span></button></div>
  <small id="uiState"></small>
@@ -364,7 +395,9 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting" data-sound="dvs4"><div class="txt"><b id="dvsStartT4" data-i18n="tDvsStart"></b><span class="sub" data-val="dvsStart4"></span></div><input type="range" min="0" max="30" step="1" data-num="dvsStart4" aria-labelledby="dvsT4 dvsStartT4"></div>
   <div class="setting" id="dvsStatusRow"><div class="txt"><b data-i18n="dvsStatus"></b><span class="sub" data-i18n="dvsStatusHint"></span><span class="sub" id="dvsStatusText" role="status"></span></div></div>
  </div><small class="lead end full" id="dvsMicsHint" data-i18n="sDvsMics" hidden></small><small class="lead end full" id="dvsStartHint" data-i18n="sDvsStart" hidden></small><small class="lead end" data-lack hidden></small></div>
- <div class="pg" data-pg="hands" data-t="nHands"><h2 class="pt" data-i18n="nHands"></h2><div class="set">
+ <div class="pg" data-pg="hands" data-t="nHands"><h2 class="pt" data-i18n="nHands"></h2>
+  <div id="handsMotion">
+   <h3 class="gt" data-i18n="pTempoMix"></h3><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="tRestoreBpm"></b><span class="sub" data-i18n="sRestoreBpm"></span></div><label class="sw"><input type="checkbox" data-toggle="restoreBpmOnUnsync"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGlide"></b><span class="sub" data-i18n="sGlide"></span></div><label class="sw"><input type="checkbox" data-toggle="glideToOriginal"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGlideRate"></b><span class="sub" data-i18n="sGlideRate"></span></div><select id="glideRate" data-i18n-aria="tGlideRate"><option value="0.5">0.5 BPM</option><option value="1">1 BPM</option><option value="2">2 BPM</option><option value="5">5 BPM</option><option value="10">10 BPM</option><option value="15">15 BPM</option></select></div>
@@ -374,6 +407,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting" data-automix="style" hidden><div class="txt"><b data-i18n="autoMixStyle"></b><span class="sub" data-i18n="autoMixStyleHint"></span></div><select id="autoMixStyle" data-i18n-aria="autoMixStyle"><option value="fade" data-i18n="autoMixFade"></option><option value="light" data-i18n="autoMixLight"></option><option value="eq">EQ</option></select></div>
   <div class="setting" data-automix="range" hidden><div class="txt"><b data-i18n="autoMixRange"></b><span class="sub" data-i18n="autoMixRangeHint"></span></div><select id="autoMixRange" data-i18n-aria="autoMixRange"><option value="deck" data-i18n="autoMixRangeDeck"></option><option value="20">±20 %</option><option value="50">±50 %</option></select></div>
   <div class="setting" data-automix="back" hidden><div class="txt"><b data-i18n="autoMixReturn"></b></div><select id="autoMixReturn" data-i18n-aria="autoMixReturn"><option value="0" data-i18n="trackGainOff"></option><option value="auto" data-i18n="autoMixBackAuto"></option><option value="2" data-i18n="autoMixBack2"></option><option value="4" data-i18n="autoMixBack4"></option><option value="8" data-i18n="autoMixBack8"></option><option value="16" data-i18n="autoMixBack16"></option></select></div>
+  </div><h3 class="gt" data-i18n="pJogControls"></h3><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertLeft"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertLeft"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogInvertRight"></b><span class="sub" data-i18n="sJogInvert"></span></div><label class="sw"><input type="checkbox" data-toggle="jogInvertRight"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tJogNudgeCurve"></b><span class="sub" data-i18n="sJogNudgeCurve"></span></div><select id="jogNudgeCurve" data-i18n-aria="tJogNudgeCurve"><option value="stock" data-i18n="jogCurveStock"></option><option value="cdj">CDJ</option></select></div>
@@ -382,13 +416,30 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting"><div class="txt"><b data-i18n="tFineTempoMode"></b><span class="sub" data-i18n="sFineTempoMode"></span></div><label class="sw"><input type="checkbox" data-toggle="fineTempoMode"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tFineTempoRange"></b><span class="sub" data-i18n="sFineTempoRange"></span></div><select id="fineTempoRange" data-i18n-aria="tFineTempoRange"><option value="1">±1%</option><option value="2">±2%</option><option value="4">±4%</option><option value="6">±6%</option><option value="8">±8%</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tDeckBarAction"></b><span class="sub" data-i18n="sDeckBarAction"></span></div><select id="deckBarAction" data-i18n-aria="tDeckBarAction"><option value="slip" data-i18n="deckBarSlip"></option><option value="beatjump" data-i18n="deckBarBeatJump"></option><option value="off" data-i18n="deckBarOff"></option></select></div>
+  </div></div>
+  <div id="handsPads">
+   <h3 class="gt" data-i18n="pRollKeys"></h3><div class="set">
+  <div class="setting" id="rollShiftLayerRow" data-search="vocal roll drum roll shift+roll" hidden>
+   <div class="txt"><b data-i18n="tRollShiftLayer"></b><span class="sub" id="rollShiftHint" data-i18n="sRollShiftLayer"></span></div>
+   <label class="sw"><input type="checkbox" data-toggle="rollShiftLayer" data-i18n-aria="tRollShiftLayer" aria-describedby="rollShiftHint"><span></span></label>
+   <div id="rollShiftMap" hidden>
+    <small class="warnt" id="rollShiftNotice" role="status" hidden></small>
+    <small data-i18n="rollLayerStart"></small>
+    <div class="roll-map">
+     <span data-i18n="cpVocalRoll"></span><span>1 · 1/8</span><span>2 · 1/4</span><span>3 · 1/2</span><span>4 · 1</span>
+     <span data-i18n="cpDrumRoll"></span><span>5 · 1/8</span><span>6 · 1/4</span><span>7 · 1/2</span><span>8 · 1</span>
+    </div>
+    <small data-i18n="rollLayerHold"></small>
+   </div>
+  </div>
   <div class="setting"><div class="txt"><b data-i18n="tRollHideTriplets"></b><span class="sub" data-i18n="sRollHideTriplets"></span></div><label class="sw"><input type="checkbox" data-toggle="rollHideTriplets"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tKeyShiftPads"></b><span class="sub" data-i18n="sKeyShiftPads"></span></div><label class="sw"><input type="checkbox" data-toggle="keyShiftPads"><span></span></label></div>
-  <div class="setting"><div class="txt"><b data-i18n="tKeyShiftCue"></b><span class="sub" data-i18n="sKeyShiftCue"></span></div><select id="keyShiftCue" data-i18n-aria="tKeyShiftCue"><option value="0" data-i18n="keyShiftCueOff"></option><option value="1">Cue 1</option><option value="2">Cue 2</option><option value="3">Cue 3</option><option value="4">Cue 4</option><option value="5">Cue 5</option><option value="6">Cue 6</option><option value="7">Cue 7</option><option value="8">Cue 8</option></select></div>
+  <div class="setting kid" id="keyShiftCueRow"><div class="txt"><b data-i18n="tKeyShiftCue"></b><span class="sub" data-i18n="sKeyShiftCue"></span></div><select id="keyShiftCue" data-i18n-aria="tKeyShiftCue"><option value="0" data-i18n="keyShiftCueOff"></option><option value="1">Cue 1</option><option value="2">Cue 2</option><option value="3">Cue 3</option><option value="4">Cue 4</option><option value="5">Cue 5</option><option value="6">Cue 6</option><option value="7">Cue 7</option><option value="8">Cue 8</option></select></div>
   <div class="setting kid" id="keyPlayHoldRow" hidden><div class="txt"><b data-i18n="tKeyPlayHold"></b><span class="sub" data-i18n="sKeyPlayHold"></span></div><label class="sw"><input type="checkbox" data-toggle="keyPlayHold" data-i18n-aria="tKeyPlayHold"><span></span></label></div>
   <div class="setting kid" id="keyPlayScaleRow" hidden><div class="txt"><b data-i18n="tKeyPlayScale"></b></div><select id="keyPlayScale" data-i18n-aria="tKeyPlayScale"><option value="chromatic" data-i18n="keyPlayChromatic"></option><option value="major" data-i18n="keyPlayMajor"></option><option value="minor" data-i18n="keyPlayMinor"></option></select></div>
   <div class="setting kid" id="keyPlayGlideRow" hidden><div class="txt"><b data-i18n="tKeyPlayGlide"></b></div><select id="keyPlayGlide" data-i18n-aria="tKeyPlayGlide"><option value="off" data-i18n="off"></option><option value="short" data-i18n="keyPlayShort"></option><option value="long" data-i18n="keyPlayLong"></option></select></div>
   <div class="setting kid" id="keyPlayVocalRow" hidden><div class="txt"><b data-i18n="tKeyPlayVocal"></b><span class="sub" data-i18n="sKeyPlayVocal"></span><span class="sub warnt" id="keyPlayVocalHint" hidden></span></div><label class="sw"><input type="checkbox" data-toggle="keyPlayVocal" data-i18n-aria="tKeyPlayVocal"><span></span></label></div>
+  </div><h3 class="gt" data-i18n="pModePads"></h3><small class="lead full" id="padModeHint" data-i18n="sModePads" hidden></small><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot1"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot1" data-i18n-aria="tPadModeSlot1"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot2"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot2" data-i18n-aria="tPadModeSlot2"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPadModeSlot3"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot3" data-i18n-aria="tPadModeSlot3"></select></div>
@@ -400,24 +451,35 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting kid" id="wordDecayRow" hidden><div class="txt"><b data-i18n="tWordDecay"></b><span class="sub" data-i18n="sWordDecay"></span></div><label class="sw"><input type="checkbox" data-toggle="wordDecay" data-i18n-aria="tWordDecay"><span></span></label></div>
   <button class="to" type="button" id="relaySettings" data-go="s-deck.performance" hidden><span><b data-i18n="cpRelaySettings"></b></span></button>
   <div class="setting" id="customSplitRow" hidden><div class="txt"><b data-i18n="tCustomSplit"></b><span class="sub" data-i18n="sCustomSplit"></span></div><label class="sw"><input type="checkbox" data-toggle="customPadsSplit"><span></span></label></div>
- </div><small class="lead end" data-lack hidden></small></div>
+  </div></div>
+  <small class="lead end" data-lack hidden></small>
+ </div>
  <div class="pg" data-pg="performance" data-t="nPerformance"><h2 class="pt" data-i18n="nPerformance"></h2>
-  <div id="performancePanel" hidden></div><div id="performanceScenes" hidden></div>
+  <div id="performanceTabs" hidden></div>
   <div id="performanceSettings" hidden>
-  <h3 class="gt" data-i18n="pDeckPair"></h3><small class="lead full" data-i18n="sDeckPair"></small><div class="set">
-  <div class="setting" id="guideARow" hidden><div class="txt"><b data-i18n="tGuideA"></b></div><select id="guideA" data-i18n-aria="tGuideA"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></div>
-  <div class="setting" id="guideBRow" hidden><div class="txt"><b data-i18n="tGuideB"></b></div><select id="guideB" data-i18n-aria="tGuideB"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></div>
+   <div class="set" data-pm="radar">
+  <div class="setting" id="vocalRadarRow" data-search="vocal radar a/b radar" hidden><div class="txt"><b data-i18n="tVocalRadar"></b><span class="sub" id="vocalRadarHint" data-i18n="sVocalRadar"></span></div><label class="sw"><input type="checkbox" data-toggle="vocalRadar" data-i18n-aria="tVocalRadar"><span></span></label></div>
+  <div class="setting kid" id="radarBarsRow" data-direct hidden><div class="txt"><b data-i18n="tRadarBars"></b></div><select id="radarBars" data-i18n-aria="tRadarBars"><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
+   </div>
+   <small class="lead full" data-i18n="sDeckPair" data-pm="pair"></small>
+   <div class="set" data-pm="pair" role="group" data-i18n-aria="pDeckPair">
+  <div class="setting" id="guideARow" data-direct hidden><div class="txt"><b data-i18n="tGuideA"></b></div><select id="guideA" data-i18n-aria="tGuideA"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></div>
+  <div class="setting" id="guideBRow" data-direct hidden><div class="txt"><b data-i18n="tGuideB"></b></div><select id="guideB" data-i18n-aria="tGuideB"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option></select></div>
   <div class="setting" id="relayLatchRow" hidden><div class="txt"><b data-i18n="tRelayLatch"></b><span class="sub" data-i18n="sRelayLatch"></span></div><label class="sw"><input type="checkbox" data-toggle="relayLatch" data-i18n-aria="tRelayLatch"><span></span></label></div>
-  </div><div class="set">
+   </div><div class="set" data-pm="pair">
   <div class="setting" id="dropGuideRow" hidden><div class="txt"><b data-i18n="tDropGuide"></b><span class="sub" data-i18n="sDropGuide"></span></div><label class="sw"><input type="checkbox" data-toggle="dropGuide" data-i18n-aria="tDropGuide"><span></span></label></div>
   <div class="setting kid" id="guideCueARow" hidden><div class="txt"><b data-i18n="tGuideCueA"></b></div><select id="guideCueA" data-i18n-aria="tGuideCueA"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></div>
   <div class="setting kid" id="guideCueBRow" hidden><div class="txt"><b data-i18n="tGuideCueB"></b></div><select id="guideCueB" data-i18n-aria="tGuideCueB"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></div>
-  <div class="setting" id="vocalRadarRow" hidden><div class="txt"><b data-i18n="tVocalRadar"></b><span class="sub" data-i18n="sVocalRadar"></span></div><label class="sw"><input type="checkbox" data-toggle="vocalRadar" data-i18n-aria="tVocalRadar"><span></span></label></div>
-  <div class="setting kid" id="radarBarsRow" hidden><div class="txt"><b data-i18n="tRadarBars"></b></div><select id="radarBars" data-i18n-aria="tRadarBars"><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
-  </div><h3 class="gt" data-i18n="pSessionLog"></h3><div class="set">
-  <div class="setting" id="mixMemoryRow" hidden><div class="txt"><b data-i18n="tMixMemory"></b><span class="sub" data-i18n="sMixMemory"></span></div><label class="sw"><input type="checkbox" data-toggle="mixMemory" data-i18n-aria="tMixMemory"><span></span></label></div>
-  <div class="setting" id="gigMemoryRow" hidden><div class="txt"><b data-i18n="tGigMemory"></b><span class="sub" data-i18n="sGigMemory"></span></div><label class="sw"><input type="checkbox" data-toggle="gigMemory" data-i18n-aria="tGigMemory"><span></span></label></div>
-  </div></div>
+   </div>
+   <div class="set" data-pm="mix">
+  <div class="setting" id="mixMemoryRow" data-search="mix history mix memory" hidden><div class="txt"><b data-i18n="tMixMemory"></b><span class="sub" data-i18n="sMixMemory"></span></div><label class="sw"><input type="checkbox" data-toggle="mixMemory" data-i18n-aria="tMixMemory"><span></span></label></div>
+   </div>
+   <div class="set" data-pm="play">
+  <div class="setting" id="gigMemoryRow" data-search="gig memory" hidden><div class="txt"><b data-i18n="tGigMemory"></b><span class="sub" data-i18n="sGigMemory"></span></div><label class="sw"><input type="checkbox" data-toggle="gigMemory" data-i18n-aria="tGigMemory"><span></span></label></div>
+   </div>
+  </div>
+  <div id="performancePanel" hidden></div>
+  <div id="performanceScenes" hidden></div>
  </div>
  <div class="pg" data-pg="screen" data-t="nScreen"><h2 class="pt" data-i18n="nScreen"></h2><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="deckLang"></b><span class="sub" data-i18n="deckLangSub"></span></div><select id="deckLang" data-seg="lang" data-i18n-aria="deckLang"><option value="en">English</option><option value="zh-Hans">简体中文</option><option value="zh-Hant">繁體中文</option><option value="es">Español</option></select></div>
@@ -701,7 +763,11 @@ reclaimBtn:['Reclaim RAM','立即释放内存','立即釋放記憶體','Liberar 
 memHealthSummary:['{0} MB free of {1} MB ({2}% used) · Go heap {3} MB','可用 {0} MB / 共 {1} MB（已用 {2}%）· Go 堆 {3} MB','可用 {0} MB / 共 {1} MB（已用 {2}%）· Go 堆疊 {3} MB','{0} MB libres de {1} MB ({2}% usado) · Heap Go {3} MB'],
 reclaimDone:['Memory reclaimed: +{0} MB · {1} MB free','已释放内存：+{0} MB · 当前剩余 {1} MB','已釋放記憶體：+{0} MB · 目前剩餘 {1} MB','Memoria liberada: +{0} MB · {1} MB libres'],
 reclaimDonePlaying:['Memory reclaimed (playback-safe): {0} MB free ({1} deck(s) playing)','已安全释放内存（播放保护中）：当前剩余 {0} MB（{1} 路正在播放）','已安全釋放記憶體（播放保護中）：目前剩餘 {0} MB（{1} 路正在播放）','Memoria liberada (seguro en reproducción): {0} MB libres ({1} deck(s) en marcha)'],
-nPerformance:['Performance tools','演出助手','演出助手','Herramientas de sesión'],
+pPlayMenu:['Performance & Stems','演奏与分轨','演奏與分軌','Interpretación y stems'],
+pAudioMenu:['Audio & FX','声音与效果','聲音與效果','Audio y efectos'],
+pUnitMenu:['Display & device','显示与设备','顯示與裝置','Pantalla y dispositivo'],
+pShareMenu:['Network & sharing','网络与共享','網絡與共享','Red y uso compartido'],
+nPerformance:['Vocal Radar & history','人声雷达与记录','人聲雷達與記錄','Radar vocal e historial'],
 tKeyPlayHold:['Key Play · Hold','Key Play · 按住变调','Key Play · 按住變調','Key Play · Mantener'],
 sKeyPlayHold:['Release to restore the previous key. When off, each pad sets a new key.','松手恢复之前的调。关闭时，按垫后保持新调。','放開後回到先前的調。關閉時，按墊後保持新調。','Suelta el pad para volver al tono anterior. Si está desactivado, se mantiene el tono elegido.'],
 tKeyPlayScale:['Key Play · Scale','Key Play · 音阶','Key Play · 音階','Key Play · Escala'],
@@ -732,7 +798,8 @@ cpRelayHint:['Mute the selected stem here and open it on the other deck. Play de
 cpMashupHint:['Keep this vocal over the other deck’s backing track. Both decks need Stems, sync and open faders.','保留本盘人声和对盘伴奏。两盘需有分轨、同步播放且推子打开。','保留本盤人聲和對盤伴奏。兩盤需有分軌、同步播放且推子開啟。','Conserva esta voz sobre el acompañamiento del otro deck. Ambos necesitan Stems, sincronización y faders abiertos.'],
 cpRelaySettings:['Choose decks & relay mode','选择双盘和接力方式','選擇雙盤和接力方式','Elegir decks y modo de relevo'],
 tStreamStemsAuto:['Auto Stems for streaming','流媒体自动分轨','串流自動分軌','Stems automáticos en streaming'],
-sStreamStemsAuto:['Instant Stems must be on and the paired computer online. Processes only personal tracks loaded on a deck and fully cached, not subscription streams. Paused in Club, Minimal and Ultra.','需启用即时分轨，且配对的实时分轨电脑在线。仅处理已上盘并完整缓存的个人曲目，不处理订阅流媒体。Club、Minimal 和 Ultra 模式下暂停。','需啟用即時分軌，且配對的即時分軌電腦在線。僅處理已上盤並完整快取的個人曲目，不處理訂閱串流。Club、Minimal 和 Ultra 模式下暫停。','Activa Instant Stems y conecta el ordenador vinculado. Solo procesa pistas personales cargadas en un deck y en caché completa, no servicios de suscripción. En pausa en Club, Minimal y Ultra.'],
+sStreamStemsAuto:['Enable Instant Stems in Profile → Library → Stems. Keep the paired computer online. Processes only personal tracks loaded on a deck and fully cached, not subscription streams. Paused in Club, Minimal and Ultra.','机身：配置 → 曲库 → 分轨。启用即时分轨，保持配对电脑在线。仅处理已上盘并完整缓存的个人曲目，不处理订阅流媒体。Club、Minimal 和 Ultra 模式下暂停。','機身：設定檔 → 曲庫 → 分軌。啟用即時分軌，保持配對電腦在線。僅處理已上盤並完整快取的個人曲目，不處理訂閱串流。Club、Minimal 和 Ultra 模式下暫停。','Activa los stems instantáneos en Perfil → Biblioteca → Stems y conecta el ordenador vinculado. Solo procesa pistas personales cargadas en un deck y en caché completa, no servicios de suscripción. En pausa en Club, Minimal y Ultra.'],
+pNextTrack:['Next Track','下一首','下一首','Siguiente pista'],
 pDeckPair:['Deck pair','双盘组合','雙盤組合','Par de decks'],
 sDeckPair:['Shared by Stem Relay, Drop Guide and Vocal Radar. Choose two different decks.','分轨接力、双 Drop 引导和人声雷达共用。请选择两个不同的盘。','分軌接力、雙 Drop 引導和人聲雷達共用。請選擇兩個不同的盤。','El relevo, la guía de drops y el radar vocal comparten dos decks distintos.'],
 tGuideA:['Deck A','A 盘','A 盤','Deck A'],
@@ -744,15 +811,14 @@ sDropGuide:['Compare the time left to the selected Hot Cue on each deck.','对�
 tGuideCueA:['A · Hot Cue','A 盘 · Hot Cue','A 盤 · Hot Cue','A · Hot Cue'],
 tGuideCueB:['B · Hot Cue','B 盘 · Hot Cue','B 盤 · Hot Cue','B · Hot Cue'],
 tVocalRadar:['Vocal Radar','人声雷达','人聲雷達','Radar vocal'],
-sVocalRadar:['Watch for overlapping vocals on the two decks. Requires Stems.','提示两盘即将重叠的人声。需要可用分轨。','提示兩盤即將重疊的人聲。需要可用分軌。','Anticipa cuándo se superponen las voces de los dos decks. Requiere Stems.'],
+sVocalRadar:['On deck: Profile → Playback → A/B Radar. Show one analyzed vocal stem, compare two. Select decks under Deck pair.','机身：配置 → 播放 → 双盘雷达。单盘可看人声强度，两盘可对比重叠。在“双盘组合”中选盘。','機身：設定檔 → 播放 → 雙盤雷達。單盤可看人聲強度，兩盤可比較重疊。在「雙盤組合」中選盤。','En el equipo: Perfil → Reproducción → Radar A/B. Consulta un deck con análisis vocal o compara dos. Elígelos en Par de decks.'],
 tRadarBars:['Look ahead · Bars','预览小节数','預覽小節數','Anticipación · Compases'],
-pSessionLog:['Session history','演出记录','演出記錄','Historial de la sesión'],
-tMixMemory:['Mix Memory','接歌记忆','接歌記憶','Memoria de mezclas'],
-sMixMemory:['Log transitions and pad actions automatically.','自动记录接歌过程和打击垫操作。','自動記錄接歌過程和打擊墊操作。','Guarda automáticamente las transiciones y acciones de los pads.'],
+tMixMemory:['Mix History','混音记录','混音記錄','Historial de mezclas'],
+sMixMemory:['Automatically log transitions and pad actions. On the deck: Profile → Playback.','自动记录接歌过程和打击垫操作。机身：配置 → 播放 → 混音记录。','自動記錄接歌過程和打擊墊操作。機身：設定檔 → 播放 → 混音記錄。','Registra transiciones y acciones de pads. En el equipo: Perfil → Reproducción.'],
 tGigMemory:['Gig Memory','全场选歌记忆','全場選歌記憶','Historial de pistas'],
-sGigMemory:['Log played tracks independently of Mix Memory.','自动记录播放过的曲目，与接歌记忆分开保存。','自動記錄播放過的曲目，與接歌記憶分開儲存。','Registra las pistas reproducidas por separado de las mezclas.'],
+sGigMemory:['Log played tracks independently of Mix History.','自动记录播放过的曲目，与混音记录分开保存。','自動記錄播放過的曲目，與混音記錄分開儲存。','Registra las pistas reproducidas por separado de las mezclas.'],
 tKeyShiftPads:['Shift + HOT CUE: Key Shift','Shift + HOT CUE 键位变调','Shift + HOT CUE 鍵位變調','Shift + HOT CUE: Key Shift'],
-sKeyShiftPads:['Shift + HOT CUE toggles Key Shift. Select 0..+8 with Parameter: in Chromatic, pads 1–8 raise the key by 1–8 semitones. CUE resets the key and keeps its normal cue action.','Shift + HOT CUE 切换变调模式。用 Parameter 选 0..+8 档：半音阶下，打击垫 1–8 分别升 1–8 个半音。实体 CUE 回原调，并保留原来的 CUE 操作。','Shift + HOT CUE 切換變調模式。用 Parameter 選 0..+8 檔：半音階下，打擊墊 1–8 分別升 1–8 個半音。實體 CUE 回原調，並保留原來的 CUE 操作。','Shift + HOT CUE activa o desactiva Key Shift. Elige 0..+8 con Parameter: en escala cromática, los pads 1–8 suben de 1 a 8 semitonos. CUE restablece el tono sin perder su función normal.'],
+sKeyShiftPads:['On deck: Profile → Playback → Key Play. Shift + HOT CUE toggles Key Shift. Select 0..+8 with Parameter: in Chromatic, pads 1–8 raise the key by 1–8 semitones. CUE resets the key and keeps its normal cue action.','机身：配置 → 播放 → Key Play。Shift + HOT CUE 切换变调模式。用 Parameter 选 0..+8 档：半音阶下，打击垫 1–8 分别升 1–8 个半音。实体 CUE 回原调，并保留原来的 CUE 操作。','機身：設定檔 → 播放 → Key Play。Shift + HOT CUE 切換變調模式。用 Parameter 選 0..+8 檔：半音階下，打擊墊 1–8 分別升 1–8 個半音。實體 CUE 回原調，並保留原來的 CUE 操作。','En el equipo: Perfil → Reproducción → Key Play. Shift + HOT CUE activa o desactiva Key Shift. Elige 0..+8 con Parameter: en escala cromática, los pads 1–8 suben de 1 a 8 semitonos. CUE restablece el tono sin perder su función normal.'],
 tKeyShiftCue:['Key Shift Designated Hot Cue','Key Shift 指定触发 Hot Cue','Key Shift 指定觸發 Hot Cue','Hot Cue designado de Key Shift'],
 sKeyShiftCue:['Hot Cue jumped simultaneously when pressing Key Shift pads (also editable directly on the deck screen)','踩下 Key Shift 打击垫时同步跳转并触发指定 Hot Cue（也可在设备屏幕上直接切换）','按下 Key Shift 打擊墊時同步跳轉並觸發指定 Hot Cue（也可在裝置螢幕上直接切換）','Hot Cue al que salta al pulsar pads de Key Shift (también editable en pantalla)'],
 keyShiftCueOff:['Off (Key Only)','关闭（仅变调不跳转）','關閉（僅變調不跳轉）','Desactivado (solo tono)'],
@@ -1306,6 +1372,16 @@ sDeckBarAction:['Chooses Slip, Beat Jump controls, or nothing.','选择显示 Sl
 deckBarSlip:['Slip','Slip','Slip','Slip'],
 deckBarBeatJump:['Beat Jump ×1/2 ×2','Beat Jump ×1/2 ×2','Beat Jump ×1/2 ×2','Beat Jump ×1/2 ×2'],
 deckBarOff:['Off','关闭','關閉','Desactivado'],
+pTempoMix:['Tempo and Auto Mix','速度与自动混音','速度與自動混音','Tempo y mezcla automática'],
+pJogControls:['Jog wheels and buttons','转盘与按键','轉盤與按鍵','Jog wheels y botones'],
+pRollKeys:['Roll and Key Play','Roll 与变调','Roll 與變調','Roll y Key Play'],
+pModePads:['Mode buttons and custom pads','模式键与自定义打击垫','模式鍵與自訂打擊墊','Botones de modo y pads personalizados'],
+sModePads:['Only for custom mappings. Choose Custom for a mode key, then assign pads. On the deck: Layout → Mode keys / Custom pads.','仅自定义映射需要。将一个模式键设为“自定义”，再分配打击垫。机身：布局 → 模式键 / 自定义垫。','僅自訂對應需要。將一個模式鍵設為「自訂」，再分配打擊墊。機身：版面 → 模式鍵 / 自訂墊。','Solo para mapas personalizados. Asigna Personalizado a una tecla de modo antes de editar los pads. En el equipo: Disposición → Teclas de modo / Pads personalizados.'],
+tRollShiftLayer:['Shift + ROLL stem layer','Shift + ROLL 分轨二层','Shift + ROLL 分軌二層','Capa de stems de Shift + ROLL'],
+sRollShiftLayer:['Off: original. On: Shift + ROLL adds Vocal Roll above and Drum Roll below. ROLL alone is unchanged. No mapping or Echo required. On deck: Profile → Playback → Roll.','关：原版。开：Shift + ROLL 上排人声 Roll、下排鼓组 Roll。单按 ROLL 不变，不用改键或启用 Echo。机身：配置 → 播放 → Roll。','關：原版。開：Shift + ROLL 上排人聲 Roll、下排鼓組 Roll。單按 ROLL 不變，不用改鍵或啟用 Echo。機身：設定檔 → 播放 → Roll。','Desactivada: original. Activa: Shift + ROLL añade voz arriba y batería abajo. ROLL solo no cambia. No requiere reasignar pads ni usar Echo. En el equipo: Perfil → Reproducción → Roll.'],
+rollLayerStart:['Play a track with Stems. Keep the target stem audible. Press Shift + ROLL, release Shift, then hold a pad.','播放已有分轨的曲目，确保目标声部未静音。按 Shift + ROLL，松开 Shift，再按住打击垫。','播放已有分軌的曲目，確保目標聲部未靜音。按 Shift + ROLL，放開 Shift，再按住打擊墊。','Reproduce una pista con stems y la parte deseada activa. Pulsa Shift + ROLL, suelta Shift y mantén un pad pulsado.'],
+rollLayerHold:['Pad · beats. Follows Cue/Loop Quantize. Release to rejoin the track. Press Shift + ROLL again or another mode to exit.','垫号 · 拍长。跟随 Cue/Loop 量化，松手回到歌曲当前进度。再按 Shift + ROLL 或切换模式退出。','墊號 · 拍長。跟隨 Cue/Loop 量化，放開後回到歌曲目前進度。再按 Shift + ROLL 或切換模式退出。','Pad · tiempos. Sigue la cuantización Cue/Loop. Suelta para volver al punto actual. Pulsa Shift + ROLL de nuevo u otro modo para salir.'],
+rollLayerStandard:['Stop playback. In Settings → Device → Performance, select Standard to use Stems.','请先停播，在设置 → 设备 → 性能中选择标准模式以使用分轨。','請先停播，在設定 → 裝置 → 效能中選擇標準模式以使用分軌。','Detén la reproducción. En Ajustes → Dispositivo → Rendimiento, elige Estándar para usar stems.'],
 tRollHideTriplets:['Roll pad: hide triplets','Roll 打击垫：隐藏三连音','Roll 打擊墊：隱藏三連音','Pad Roll: ocultar tresillos'],
 sRollHideTriplets:['Hides 1/4T, 1/2T, 1T Roll pads; restarts Engine.','隐藏 1/4T、1/2T、1T Roll 打击垫；需重启 Engine。','隱藏 1/4T、1/2T、1T Roll 打擊墊；需重新啟動 Engine。','Oculta los pads Roll 1/4T, 1/2T, 1T; reinicia Engine.'],
 tPadModeSlot1:['Pad mode slot 1','打击垫模式槽位 1','打擊墊模式槽位 1','Ranura de modo de pad 1'],
@@ -1359,7 +1435,7 @@ cpAcapella:['Vocal only','只留人声','只留人聲','Solo voz'],
 cpInstrumental:['No vocal','去掉人声','去掉人聲','Sin voz'],
 cpBeats:['Lengths are in beats.','长度以拍为单位。','長度以拍為單位。','Las longitudes son en tiempos.'],
 cpNoRoll:['This pad stays dark: the unit has this Roll length only with “Roll pad: hide triplets” the other way.','这个打击垫不亮：需要切换“Roll 打击垫：隐藏三连音”后，碟机才有这个 Roll 长度。','這個打擊墊不亮：需要切換「Roll 打擊墊：隱藏三連音」後，碟機才有這個 Roll 長度。','Este pad queda apagado: el equipo solo tiene esta longitud de Roll con “Pad Roll: ocultar tresillos” al revés.'],
-cpNoFx:['This pad stays dark until Stems FX Pads is on: on the unit, Profile → Playback.','在碟机上打开“分轨效果打击垫”（配置 → 播放）后，这个打击垫才会亮。','在碟機上開啟「分軌效果打擊墊」（設定檔 → 播放）後，這個打擊墊才會亮。','Este pad queda apagado hasta activar Pads de Stems FX: en el equipo, Perfil → Reproducción.'],
+cpNoFx:['This pad needs Stems FX Pads. Enable it on the deck under Profile → Playback → Stem FX.','此垫需在机身「配置 → 播放 → 分轨效果」启用“分轨效果打击垫”。','此墊需在機身「設定檔 → 播放 → 分軌效果」啟用「分軌效果打擊墊」。','Activa Pads de Stems FX en Perfil → Reproducción → FX de Stems.'],
 tCustomSplit:['Left and right different','左右两侧不同','左右兩側不同','Izquierda y derecha distintas'],
 sCustomSplit:['Off: both decks have the same pads.','关闭：两侧的打击垫相同。','關閉：兩側的打擊墊相同。','Desactivado: los dos decks tienen los mismos pads.'],
 tBtOut:['Bluetooth speaker output','蓝牙音箱输出','藍牙喇叭輸出','Salida para altavoz Bluetooth'],
@@ -1938,7 +2014,7 @@ nNothing:['Nothing found','没有找到','找不到','Nada encontrado'],
 nSound:['Sound','声音','聲音','Sonido'],
 nFx:['Effects','效果器','效果器','Efectos'],
 nDvs:['Turntables (DVS)','唱盘（DVS）','唱盤（DVS）','Platos (DVS)'],
-nHands:['Jog wheels, tempo, pads','转盘、速度、打击垫','轉盤、速度、打擊墊','Jogs, tempo y pads'],
+nHands:['Pads, jog wheels & tempo','打击垫、转盘与速度','打擊墊、轉盤與速度','Pads, jogs y tempo'],
 nScreen:['Screen and language','屏幕与语言','螢幕與語言','Pantalla e idioma'],
 nDrives:['Drives and library','磁盘与曲库','磁碟與曲庫','Unidades y biblioteca'],
 nShare:['Other players and software','其他碟机与软件','其他碟機與軟體','Otros decks y programas'],
@@ -2286,29 +2362,52 @@ function dvsTooLoud(v){const d=(Array.isArray(v&&v.decks)?v.decks:[]).filter(x=>
 setInterval(()=>{if(lastUI&&!document.hidden)showDvsStatus().catch(()=>{})},1000)
 // PRIME 4+ performance controls. Keep hidden selections when their parent mode is off.
 const playDefaults={keyPlayScale:'chromatic',keyPlayGlide:'off',buildCurve:'even',wordPitch:0,guideA:1,guideB:2,guideCueA:1,guideCueB:1,radarBars:16};
+function showRollLayer(v){
+ const plus=v.board==='PRIME4PLUS',on=plus&&!!v.rollShiftLayer;
+ const pads=$('handsPads'),motion=$('handsMotion');
+ // Change the actual reading and keyboard order once, never on a routine repaint.
+ if(pads.parentElement&&motion.parentElement===pads.parentElement){
+  if(plus&&motion.nextElementSibling===pads)motion.before(pads);
+  if(!plus&&pads.nextElementSibling===motion)pads.before(motion)
+ }
+ $('rollShiftLayerRow').hidden=$('padModeHint').hidden=!plus;
+ $('rollShiftMap').hidden=!on;
+ // The Shift layer is separate from Echo and the custom-pad slots.
+ const why=on&&(v.safeMode?'safeModeApply':['club','minimal','ultra'].includes(v.performanceMode)?'rollLayerStandard':
+  padFeatureOff(v,'stems')?'cpStemRollOff':padFeatureOff(v,'dsp-guards')?'cpStemRollDsp':'');
+ const note=$('rollShiftNotice');
+ note.hidden=!why;note.textContent=why?t(why):''
+}
 function showPlaySettings(v){
+ showRollLayer(v);
  const plus=v.board==='PRIME4PLUS',key=plus&&!!v.keyShiftPads;
  for(const [id,fallback] of Object.entries(playDefaults))setVal(id,String(v[id]??fallback));
  for(const id of ['keyPlayHold','keyPlayScale','keyPlayGlide','keyPlayVocal'])$(id+'Row').hidden=!key;
+ $('keyShiftCueRow').hidden=plus&&!key;
  $('keyShiftCue').disabled=key&&!!v.keyPlayVocal;
  const why=key&&v.keyPlayVocal&&stemActionBlock(v),hint=$('keyPlayVocalHint');
  hint.hidden=!why;hint.textContent=why?t(why):'';
  $('streamStemsAutoRow').hidden=!plus||v.capabilities?.remoteStems===false||padFeatureOff(v,'stems');
- $('performanceLink').hidden=$('performancePanel').hidden=$('performanceScenes').hidden=$('performanceSettings').hidden=!plus;
+ $('performanceLink').hidden=$('performanceTabs').hidden=$('performancePanel').hidden=$('performanceScenes').hidden=$('performanceSettings').hidden=!plus;
  for(const id of ['guideA','guideB','relayLatch','dropGuide','vocalRadar','mixMemory','gigMemory'])$(id+'Row').hidden=!plus;
  $('guideCueARow').hidden=$('guideCueBRow').hidden=!plus||!v.dropGuide;
  $('radarBarsRow').hidden=!plus||!v.vocalRadar
 }
 for(const id of Object.keys(playDefaults))$(id).onchange=()=>action(async()=>{
+ const pair=id==='guideA'||id==='guideB';
+ if(pair&&$(id).disabled)return;
  let query=id+'='+encodeURIComponent($(id).value);
- if(id==='guideA'||id==='guideB'){
+ if(pair){
   // The API rejects duplicate decks. Picking the partner swaps both in one request.
   let a=Number(lastUI?.guideA??1),b=Number(lastUI?.guideB??2);
   const next=Number($(id).value);
   if(id==='guideA'){if(next===b)b=a;a=next}else{if(next===a)a=b;b=next}
-  query='guideA='+a+'&guideB='+b
+  query='guideA='+a+'&guideB='+b;
+  // Both selectors depend on the last acknowledged pair. Do not let a
+  // second tap re-submit a stale partner while the first swap is pending.
+  $('guideA').disabled=$('guideB').disabled=true
  }
- showUI(await post('ui?'+query))
+ try{showUI(await post('ui?'+query))}finally{if(pair)$('guideA').disabled=$('guideB').disabled=false}
 });
 let lastHttps=null;
 // The deck numbers its answers: an older one that arrives last does not paint over a newer one.
@@ -2396,7 +2495,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
  tg('apfsShadow').closest('.setting').hidden=!caps.apfsShadow;
  const padSlots=Array.isArray(v.padModeSlots)&&v.padModeSlots.length===4?v.padModeSlots:['Default','Default','Default','Default'];
  for(let i=1;i<=4;i++)setVal('padModeSlot'+i,padSlots[i-1]||'Default');
- showPlaySettings(v);renderCustomPads(v);window.refreshPerformanceScenes?.();
+ showPlaySettings(v);renderCustomPads(v);window.refreshPerformancePanel?.();window.refreshPerformanceScenes?.();
  // Color FX rows only where the hook installed the channel knobs (its ready marker), and only for the Sweep FX buttons this
  // model has (CFX_BOARD_TYPES; a saved color_fx_slot of a missing button still shows). Per Sweep FX: the global style is
  // disabled and shows Off (its saved value is kept), the per-button rows are enabled only then.
@@ -2527,7 +2626,7 @@ async function showGen2(){const v=await api('unlock-gen2');$('gen2Card').hidden=
 function firstPart(s){s=s.replace(/^(Service|\u670d\u52a1|\u670d\u52d9|Servicio)[:：]\s*/,'').replace(/[,，]?\s*(i\.e\.|\u5373)\s.*$/,'');const m=/^([\s\S]{10,96}?)(?:[.。;；:：](?=\s|$|[^\x00-\x7f])|\s\()/.exec(s),h=m?m[1]:s.length>92?s.slice(0,86).replace(/\s\S*$/,'')+'…':s;return h.charAt(0).toUpperCase()+h.slice(1)}
 const HF_GROUPS=['streaming','engine','drives','audio','data','ui','services'];let lastHF=null;
 async function showHF(){lastHF=await api('hook-features');renderHF()}
-function renderHF(){const v=lastHF;if(!v)return;const box=$('hfList');box.textContent='';for(const g of HF_GROUPS){const fs=v.features.filter(f=>f.group===g);if(!fs.length)continue;const h=document.createElement('h3'),set=document.createElement('div');h.className='gt';h.textContent=t(`hfg_${g}`);set.className='set';box.append(h,set);for(const f of fs){const row=document.createElement('div');row.className='setting';const txt=document.createElement('div');txt.className='txt';const b=document.createElement('b'),sub=document.createElement('span'),more=document.createElement('span');sub.className='sub';more.className='sub more';row.className='setting';if(f.depth)row.style.paddingLeft=(f.depth*22)+'px';const about=t(`hfd_${f.name.replace(/-/g,'_')}`);let d=f.name+(f.needs&&f.needs.length?' · '+t('hfNeeds',f.needs.join(', ')):'');b.textContent=firstPart(about);more.textContent=about;if(f.build)d+=' · '+t('hfBuild');else if(f.reboot)d+=' · '+t('hfReboot');else if(f.running&&(f.running==='off')!==f.off)d+=' · '+t('hfPending');sub.textContent=d;const x=document.createElement('button');x.type='button';x.className='ex';x.setAttribute('aria-expanded','false');if(about.replace(/[.。]$/,'')===b.textContent)txt.append(b,sub);else{x.append(b);row.classList.add('fold');x.onclick=()=>x.setAttribute('aria-expanded',String(row.classList.toggle('open')));txt.append(x,sub,more)}const sw=document.createElement('label');sw.className='sw';const i=document.createElement('input');i.type='checkbox';i.dataset.hf=f.name;i.setAttribute('aria-label',b.textContent);i.checked=(!f.off||!!f.along)&&!f.build;i.disabled=!!f.build;i.dataset.needs=(f.needs||[]).join(',');i.onchange=hfNeedsApply;sw.append(i,document.createElement('span'));row.append(txt,sw);set.append(row)}}hfNeedsApply();$('hfState').textContent=t(v.rebootNeeded?'hfReboot':!v.engineKnown?'hfUnknown':v.restartNeeded?'hfRestartNeeded':'hfInSync');if(lastUI)lacks(lastUI)}
+function renderHF(){const v=lastHF;if(!v)return;if(typeof lastUI!=='undefined'&&lastUI?.board==='PRIME4PLUS')showRollLayer(lastUI);const box=$('hfList');box.textContent='';for(const g of HF_GROUPS){const fs=v.features.filter(f=>f.group===g);if(!fs.length)continue;const h=document.createElement('h3'),set=document.createElement('div');h.className='gt';h.textContent=t(`hfg_${g}`);set.className='set';box.append(h,set);for(const f of fs){const row=document.createElement('div');row.className='setting';const txt=document.createElement('div');txt.className='txt';const b=document.createElement('b'),sub=document.createElement('span'),more=document.createElement('span');sub.className='sub';more.className='sub more';row.className='setting';if(f.depth)row.style.paddingLeft=(f.depth*22)+'px';const about=t(`hfd_${f.name.replace(/-/g,'_')}`);let d=f.name+(f.needs&&f.needs.length?' · '+t('hfNeeds',f.needs.join(', ')):'');b.textContent=firstPart(about);more.textContent=about;if(f.build)d+=' · '+t('hfBuild');else if(f.reboot)d+=' · '+t('hfReboot');else if(f.running&&(f.running==='off')!==f.off)d+=' · '+t('hfPending');sub.textContent=d;const x=document.createElement('button');x.type='button';x.className='ex';x.setAttribute('aria-expanded','false');if(about.replace(/[.。]$/,'')===b.textContent)txt.append(b,sub);else{x.append(b);row.classList.add('fold');x.onclick=()=>x.setAttribute('aria-expanded',String(row.classList.toggle('open')));txt.append(x,sub,more)}const sw=document.createElement('label');sw.className='sw';const i=document.createElement('input');i.type='checkbox';i.dataset.hf=f.name;i.setAttribute('aria-label',b.textContent);i.checked=(!f.off||!!f.along)&&!f.build;i.disabled=!!f.build;i.dataset.needs=(f.needs||[]).join(',');i.onchange=hfNeedsApply;sw.append(i,document.createElement('span'));row.append(txt,sw);set.append(row)}}hfNeedsApply();$('hfState').textContent=t(v.rebootNeeded?'hfReboot':!v.engineKnown?'hfUnknown':v.restartNeeded?'hfRestartNeeded':'hfInSync');if(lastUI)lacks(lastUI)}
 // A feature whose need is off is off too: unchecked, greyed out, kept as the user set it to come back (the server marks it along and turns it back on with its need).
 function hfNeedsApply(){const all=[...document.querySelectorAll('[data-hf]')];const on=n=>{const i=all.find(x=>x.dataset.hf===n);return !i||(i.checked&&!i.dataset.blocked)};for(const i of all){if(!i.dataset.needs)continue;const blocked=i.dataset.needs.split(',').some(n=>!on(n));if(blocked&&!i.dataset.blocked){i.dataset.was=i.checked?'1':'';i.checked=false}else if(!blocked&&i.dataset.blocked){i.checked=i.dataset.was==='1'}if(blocked)i.dataset.blocked='1';else delete i.dataset.blocked;i.disabled=blocked||(lastHF&&lastHF.features.some(f=>f.name===i.dataset.hf&&f.build));i.closest('.setting').style.opacity=blocked?'.5':''}}
 $('hfSave').onclick=()=>action(async()=>{let now=false;const off=[...document.querySelectorAll('[data-hf]')].filter(i=>i.dataset.blocked?i.dataset.was!=='1':!i.checked&&!i.disabled).map(i=>i.dataset.hf);const reboot=lastHF.rebootNeeded||lastHF.features.some(f=>f.reboot&&off.includes(f.name)!==f.off);lastHF=await post('hook-features',{off,restart:now=!reboot&&await confirm(t('hfRestartAsk'),'perfRestart')});if(now)restarted(true);renderHF();if(lastHF.rebootNeeded)notice(t('hfReboot'))});
@@ -3083,16 +3182,22 @@ function fillRange(e){const a=Number(e.min),z=Number(e.max),p=(e.value-a)/(z-a)*
 // Rows show name and value; the explanation and the choices come with a tap on the name.
 function dressRows(){let n=0;for(const r of qs('#s-deck .set .setting,#s-help .ms .setting,#s-remote .grid .set .setting,#s-music .set .setting')){const x=r.querySelector('.txt'),b=x&&x.querySelector('b'),sel=r.querySelector('select'),c=r.querySelector('input[type=checkbox]');if(!b)continue;
   if(r.dataset.sound&&!['eq','phones','mic'].includes(r.dataset.sound)||['sync','bars','style','range','back'].includes(r.dataset.automix))r.classList.add('kid');if(r.querySelector('input[type=range]'))r.classList.add('rg');for(const f of r.querySelectorAll('input,select'))if(!f.getAttribute('data-i18n-aria')&&!f.getAttribute('aria-labelledby')&&!f.closest('.multi')){b.id=b.id||'row'+(++n);f.setAttribute('aria-labelledby',b.id)}
-  if(!sel&&!x.querySelector('.sub[data-i18n]:not([id])')||r.closest('#s-music'))continue;const e=document.createElement('button');e.type='button';e.className='ex';e.setAttribute('aria-expanded','false');b.before(e);e.append(b);r.classList.add('fold');if(sel||r.id==='beatFxHideRow'){const v=document.createElement('span');v.className='val';x.after(v)}
+  if(r.dataset.direct!==undefined||!sel&&!x.querySelector('.sub[data-i18n]:not([id])')||r.closest('#s-music'))continue;const e=document.createElement('button');e.type='button';e.className='ex';e.setAttribute('aria-expanded','false');b.before(e);e.append(b);r.classList.add('fold');if(sel||r.id==='beatFxHideRow'){const v=document.createElement('span');v.className='val';x.after(v)}
   if(!sel&&r.id!=='beatFxHideRow')r.classList.add('only');e.onclick=()=>e.setAttribute('aria-expanded',String(r.classList.toggle('open')))}
  for(const e of qs('.to'))if(!e.querySelector('.i'))e.append(icon('r'))}
 // Long help: its first sentence, the rest after a tap.
 function foldLeads(){for(const e of qs('.lead[data-i18n]')){const s=t(e.dataset.i18n),m=(lang[0]==='z'?/^([\s\S]{9,}?[.。!！])(?=\s|[^\x00-\x7f])\s*([\s\S]+)$/:/^([\s\S]{24,}?[.!])(?=\s)\s*([\s\S]+)$/).exec(s);if(!m||e.classList.contains('full')||m[2].length<(lang[0]==='z'?14:44)){e.textContent=s;continue}e.textContent=m[1]+' ';const b=document.createElement('button');b.type='button';b.className='mo';b.textContent=t('nMore');b.setAttribute('aria-label',t('nMoreAbout',m[1].slice(0,40)));b.onclick=()=>{e.textContent=s};e.append(b)}}
 // Rows this model lacks are named, so nobody looks for them in vain.
 // What only the running Engine reports (Color FX, the list of Beat FX) is no fault of the model while it is not running.
-function lacks(v){const off=(Array.isArray(v.featuresOff)&&v.featuresOff.length)>0,caps=v.capabilities||{},asleep=caps.mixer!==false&&(!!v.safeMode||!!lastHF&&lastHF.engineKnown===false);let said=false;for(const p of qs('#s-deck .pg')){const e=p.querySelector('[data-lack]'),n=[];if(!e)continue;for(const r of p.querySelectorAll('.setting')){const b=r.querySelector('b');if(!r.hidden||!b||r.classList.contains('kid')||r.id==='stemsQualityRow'&&caps.remoteStems!==false||r.querySelector('[data-seg=keyboardLayout]'))continue;if(asleep&&(r.id==='beatFxHideRow'||r.querySelector('#colorFxSlot,[id^=pioneerFx]'))){said=p;continue}n.push(b.textContent)}
+function lacks(v){const off=(Array.isArray(v.featuresOff)&&v.featuresOff.length)>0,caps=v.capabilities||{},asleep=caps.mixer!==false&&(!!v.safeMode||!!lastHF&&lastHF.engineKnown===false);let said=false;for(const p of qs('#s-deck .pg')){const e=p.querySelector('[data-lack]'),n=[];if(!e)continue;for(const r of p.querySelectorAll('.setting')){const b=r.querySelector('b');if(!r.hidden||!b||r.classList.contains('kid')||r.id==='customPadsRow'||r.id==='customSplitRow'&&caps.mixer!==false||r.id==='stemsQualityRow'&&caps.remoteStems!==false||r.querySelector('[data-seg=keyboardLayout]'))continue;if(asleep&&(r.id==='beatFxHideRow'||r.querySelector('#colorFxSlot,[id^=pioneerFx]'))){said=p;continue}n.push(b.textContent)}
   e.hidden=!n.length;e.textContent=n.length?t(off?'nLackOff':'nLack',modelName()||t('nThisDeck'))+': '+n.join(' · '):'';if(said===p){e.hidden=false;e.textContent=t('hfUnknown')+(n.length?' '+e.textContent:'')}}
- for(const g of qs('#groups .to')){const p=document.querySelector('#s-deck [data-pg='+g.dataset.go.split('.')[1]+']'),r=[...p.querySelectorAll('.setting:not([hidden]):not(.kid) b')].slice(0,3).map(b=>b.textContent);g.querySelector('small').textContent=r.join(' · ');g.hidden=!r.length}
+ for(const g of qs('#groups .to')){
+  const name=g.dataset.go.split('.')[1],p=document.querySelector('#s-deck [data-pg='+name+']');
+  const r=[...p.querySelectorAll('.setting:not([hidden]):not(.kid) b')].slice(0,3).map(b=>b.textContent);
+  // A/B deck numbers are not a useful summary of everything in this menu.
+  if(name==='performance'&&r.length)r.splice(0,r.length,t('pDeckPair'),t('pNextTrack'),t('tGigMemory'));
+  g.querySelector('small').textContent=r.join(' · ');g.hidden=!r.length
+ }
  const s=t('sPerfMode').split(/(?:\. |。)/),l=t({club:'perfLvlClub',minimal:'perfLvlMinimal',ultra:'perfLvlUltra'}[v.performanceMode]||'perfStandard');setText('perfNote',s.find(x=>x.indexOf(l)===0)||t('sPerfMode'));const fx=qs('#beatFxHideList input'),bv=$('beatFxHideRow').querySelector('.val');if(bv)bv.textContent=[...fx].filter(x=>x.checked).length+' / '+fx.length}
 // What lives outside Deck comes as links under the results: logs, HTTPS, streaming quality, copying settings.
 function elsewhere(q){const box=$('elseBox');box.replaceChildren();if(!q)return 0;const has=s=>s.toLowerCase().includes(q);
@@ -3103,7 +3208,7 @@ function elsewhere(q){const box=$('elseBox');box.replaceChildren();if(!q)return 
  for(const r of qs('[data-for=spotify] .setting'))if(has(r.textContent)){put(r.querySelector('b').textContent,'Spotify','s-music.spotify');break}
  return box.children.length}
 function finding(q){q=q.trim().toLowerCase();const s=$('s-deck'),on=!!q&&area==='s-deck';if(!on&&!s.classList.contains('finding')){if(!q)$('find').value='';return}s.classList.toggle('finding',on);let hits=0;
- for(const p of qs('#s-deck .pg')){let any=false,up=false;for(const r of p.querySelectorAll('.setting')){const kid=r.classList.contains('kid'),hit=on&&!!r.querySelector('b')&&(r.textContent.toLowerCase().includes(q)||kid&&up);if(!kid)up=hit;r.classList.toggle('miss',on&&!hit);if(hit&&!r.hidden){any=true;hits++}}if(on)p.classList.toggle('on',any)}
+ for(const p of qs('#s-deck .pg')){let any=false,up=false;for(const r of p.querySelectorAll('.setting')){const kid=r.classList.contains('kid'),hit=on&&!!r.querySelector('b')&&(r.textContent.toLowerCase().includes(q)||(r.dataset.search||'').includes(q)||kid&&up);if(!kid)up=hit;r.classList.toggle('miss',on&&!hit);if(hit&&!r.hidden){any=true;hits++}}if(on)p.classList.toggle('on',any)}
  hits+=elsewhere(on?q:'');$('foundNone').hidden=!on||hits>0;if(!on){$('find').value='';route()}}
 // Brings everything that only looks in step with what the deck said.
 function look(){pickSession();const pz=PAUSES(lastUI);if(pz!==wasPaused){wasPaused=pz;stripes(area==='s-help'?5:Math.max(0,AREAS.indexOf(area)))}for(const s of qs('select[data-chips],#s-deck select'))chips(s);chips($('deckLang'),$('deckLangs'));for(const b of qs('.seg button'))b.setAttribute('aria-pressed',String(b.classList.contains('on')));for(const e of qs('[data-num]'))fillRange(e);showService();paint();trackRings();drivePaths();$('tlBox').classList.toggle('unseen',!tlSeen);const l=document.documentElement.getAttribute?document.documentElement.getAttribute('data-light')||'night':'night';for(const b of qs('[data-set-light]'))b.setAttribute('aria-pressed',String(b.dataset.setLight===l));if(wide.matches)$('railQr').src=$('consoleQr').src;if($('s-deck').classList.contains('finding')&&$('find').value.trim())finding($('find').value)}

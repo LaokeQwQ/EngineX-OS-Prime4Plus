@@ -50,7 +50,7 @@ const deck={
 }
 let fader=0.5, cue=false, hasParts=true
 const root={
-    scGigName,scGigBase,scGigMark,scGigUpdate,scMixLabel,scMixSample,scMixTick,
+    scGigName,scGigBase,scGigMark,scGigUpdate,scMixLabel,scMixTrackId,scMixStreamId,scMixSample,scMixTick,
     scGigIndex:{},scGigRevision:0,scMixMemory:true,scGigMemory:true,scVocalRadar:true,scHasMixer:true,
     scRemoteLocal:d=>d===4,scShadowHeldBy:()=>false,scShadowProperties:()=>deck,
     scPlainTitle:s=>s.replace(" [120 BPM]",""),scHintAudible:(on,l)=>on&&l>0.02,
@@ -78,6 +78,33 @@ assert.equal(d.uuid,"db-a");assert.equal(d.trackId,131);assert.equal(d.currentBp
 assert.equal(d.positionMs,10000);assert.equal(d.durationMs,20000);assert.equal(d.net,deck.net.string)
 assert.equal(d.slip,true);assert.equal(d.roll,"V1/8 D1/2");assert.equal(d.fx,"Echo 1");assert.equal(d.parts,14)
 assert.equal(d.audible,true);assert.equal(d.keyOffset,4);assert(!JSON.stringify(first).includes("/private/"))
+assert.equal(d.fileStems,true)
+assert(!("streamId" in d))
+{
+    const saved={uri:deck.uri.string,net:deck.net.string,tr:root.scTr}
+    const db="11111111-aaaa-2222-bbbb-333333333333"
+    root.scTr=p=>p.endsWith("/TrackId")?{string:"281474976710663"}:saved.tr(p)
+    deck.uri.string="file:///private/x.wav?databaseUuid="+db+"&trackId=7%20"+db.toUpperCase()+"&uri=#"
+    const local=scMixSample(4)
+    assert.equal(local.trackId,7);assert.equal(local.uuid,db)
+    assert.equal(scMixTrackId(4,""),7)
+    deck.uri.string="file:///x?databaseUuid="+db+"&trackId=7%20db-b&uri=#"
+    const mismatch=scMixSample(4)
+    assert.equal(mismatch.trackId,0);assert(!mismatch.net&&!mismatch.uuid)
+    for(const uri of ["streaming://TIDAL/Track/7?token=no","streaming://Beatport/Track/7",
+        "streaming://TIDAL/Track/9007199254740993","streaming://TIDAL/Track/0"]) {
+        deck.uri.string=uri
+        const foreign=scMixSample(4)
+        assert(!foreign.streamId && !foreign.net && !foreign.uuid)
+        assert(!JSON.stringify(foreign).includes("streaming://"))
+    }
+    deck.uri.string="streaming://TIDAL/Track/24577"
+    const stream=scMixSample(4)
+    assert.equal(stream.trackId,0);assert.equal(stream.streamId,24577);assert(!stream.net&&!stream.uuid)
+    assert(!JSON.stringify(stream).includes("streaming://"))
+    assert.equal(scMixStreamId("",deck.uri.string),24577)
+    deck.uri.string=saved.uri;deck.net.string=saved.net;root.scTr=saved.tr
+}
 sends[0].finish({rev:7,names:[["One (Radio Edit)","Artist"],["René","Another"]]})
 assert.equal(scGigMark("ONE (Radio Edit) [120 BPM]"," artist "),1)
 assert.equal(scGigMark("One - Original Mix","Artist"),2)

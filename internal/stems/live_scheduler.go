@@ -33,6 +33,7 @@ type AudioSliceReader interface {
 // tracks as the model has decks. A load over budget stays in passthrough.
 type LiveSchedulerOptions struct {
 	Enabled                              bool
+	VocalRadar                           bool   // retain measured 125 ms bins for this controller
 	Target                               string // resolved external route only: lan or server
 	Client                               Client
 	Offer                                Offer
@@ -82,6 +83,7 @@ type liveTrack struct {
 	rate, channels   int
 	total, core, pad int64
 	ring             *liveRing
+	vocal            *liveVocalCache
 	// Partition around the requested start, including any short prefix.
 	// No per-segment queue or goroutines: priorities are evaluated lazily.
 	offset                           int64
@@ -371,6 +373,9 @@ func (s *LiveScheduler) OnTrackLoadContext(ctx context.Context, deck int, req Tr
 		return fail(errors.New("cannot allocate live shared memory"))
 	}
 	d.track = &liveTrack{reader: r, rate: rate, channels: ch, total: total, core: int64(frames), pad: int64(rate * o.PadSeconds), ring: ring}
+	if o.VocalRadar {
+		d.track.vocal = newLiveVocalCache(total, int64(rate))
+	}
 	s.reset(d, req.StartFrame, req.StartFrame, 3, time.Time{})
 	s.writeDeckIndex(deck)
 	return nil
@@ -380,6 +385,9 @@ func (s *LiveScheduler) OnTrackLoadContext(ctx context.Context, deck int, req Tr
 func (s *LiveScheduler) reset(d *liveDeck, from, frame int64, ahead int, due time.Time) {
 	t := d.track
 	t.ring.invalidate(d.generation)
+	if t.vocal != nil {
+		clear(t.vocal.pending)
+	}
 	if s.inflight == t || s.inflight != nil && s.priority == PriorityBackground {
 		s.cancel()
 	}
@@ -717,7 +725,11 @@ func (s *LiveScheduler) run() {
 		s.inflight, s.cancel = t, cancel
 		t.busy = true
 		s.mu.Unlock()
-		res, remote, err := s.segment(ctx, c, t.reader, q)
+		res, remote, err := s.segment(ctx, c, t.reader, &q)
+		var bins []liveVocalBin
+		if t.vocal != nil && err == nil && ctx.Err() == nil {
+			bins = measureLiveVocals(q, res)
+		}
 		s.mu.Lock()
 		t.busy = false
 		s.inflight, s.cancel = nil, nil
@@ -741,6 +753,9 @@ func (s *LiveScheduler) run() {
 			pieces, _ := t.wanted()
 			if slot := t.ring.victim(t.play, pieces); slot >= 0 {
 				t.ring.publish(slot, index, res)
+				if len(bins) > 0 {
+					t.recordVocals(bins)
+				}
 				mask := uint64(1) << (index % 64)
 				if t.rendered[index/64]&mask == 0 {
 					t.done++
@@ -752,7 +767,7 @@ func (s *LiveScheduler) run() {
 	}
 }
 
-func (s *LiveScheduler) segment(ctx context.Context, c Client, reader AudioSliceReader, q LiveSegmentRequest) (LiveSegmentResponse, bool, error) {
+func (s *LiveScheduler) segment(ctx context.Context, c Client, reader AudioSliceReader, q *LiveSegmentRequest) (LiveSegmentResponse, bool, error) {
 	var empty LiveSegmentResponse
 	count := int64(q.CoreFrames) + int64(q.PadLeft) + int64(q.PadRight)
 	pcm, rate, ch, err := reader.ReadSlice(ctx, q.StartFrame-int64(q.PadLeft), count)
@@ -760,7 +775,7 @@ func (s *LiveScheduler) segment(ctx context.Context, c Client, reader AudioSlice
 		return empty, false, errors.New("invalid audio slice")
 	}
 	q.PCM = pcm
-	request, err := EncodeLiveSegmentRequest(q)
+	request, err := EncodeLiveSegmentRequest(*q)
 	if err != nil {
 		return empty, false, err
 	}
@@ -783,7 +798,7 @@ func (s *LiveScheduler) segment(ctx context.Context, c Client, reader AudioSlice
 	if resp.StatusCode != http.StatusOK {
 		return empty, true, fmt.Errorf("live segment: status %d", resp.StatusCode)
 	}
-	res, err := readLiveSegmentResponse(resp.Body, q)
+	res, err := readLiveSegmentResponse(resp.Body, *q)
 	return res, true, err
 }
 

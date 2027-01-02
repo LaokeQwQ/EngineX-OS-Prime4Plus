@@ -1484,10 +1484,12 @@ static void test_roll(void) {
     sc_roll_control.feed = empty;
     CHECK(!sfx_roll_banks && !sc_roll_ready(), "Roll allocated before any custom pad was assigned");
     dsp_originals[DSP_MASTER] = NULL;
-    stem_roll_settings(1);
-    CHECK(!sc_roll_ready() && !sfx_roll_banks, "Roll has no release watchdog without DSP master");
+    stem_fx_settings(SFX_ROLL_ONLY);
+    stem_roll_settings(SC_ROLL_FIXED);
+    CHECK(!sfx_enabled && !sc_roll_ready() && !sfx_roll_banks, "Roll has no release watchdog without DSP master");
     dsp_originals[DSP_MASTER] = (void *)keep;
-    stem_roll_settings(1);
+    stem_fx_settings(SFX_ECHO);
+    stem_roll_settings(SC_ROLL_FIXED);
     assert(sc_roll_ready() && sfx_roll_banks);
     CHECK(sc_roll_period(120.0, 44100.0, 8) == 2756 && sc_roll_period(50.0, 48000.0, 1) == 57600 &&
           sc_roll_period(60.0, 96000.0, 1) == 96000 && !sc_roll_period(50.0, 96000.0, 1) &&
@@ -1503,6 +1505,13 @@ static void test_roll(void) {
     check_roll(ROLL_V | ROLL_D, 777, 0, 0.625f);
     track_at = 0;
     check_roll(ROLL_V | ROLL_D, -11021, 0, 1.0f);
+    stem_fx_settings(SFX_ROLL_ONLY);
+    check_roll(ROLL_V | ROLL_D, 777, 0, 1.0f);
+    both(s_press);
+    CHECK(same(0, heard.n) && licensed[0] == 2, "Shift + ROLL intercepted an Echo pad");
+    both(s_turn);
+    CHECK(same(0, heard.n), "Shift + ROLL gave an EQ knob an echo");
+    stem_fx_settings(SFX_ECHO);
     ahead = 1;
     check_roll(ROLL_V | ROLL_D, -1371, 0, 1.0f);
     ahead = 0;
@@ -1816,6 +1825,17 @@ static void test_stem_actions(void) {
     puts("Stem pads: Auto Build Up timing, Last Word history and decay, Vocal Key Play without changing the mix");
 }
 
+static void read_fx_settings(const char *path, const char *text) {
+    static time_t stamp = 1700000000;
+    FILE *f = fopen(path, "w");
+    assert(f && fputs(text, f) >= 0 && !fclose(f));
+    stamp += 5;
+    struct timespec t[2] = {{stamp, 0}, {stamp, 0}};
+    assert(!utimensat(AT_FDCWD, path, t, 0));
+    four_deck_settings = path;
+    lim_poll_once();
+}
+
 static void test_settings(void) {
     static char path[] = "/tmp/enginex-test-stemfx-conf", code[] = "/tmp/enginex-test-stemfx-board";
     FILE *b = fopen(code, "w");
@@ -1830,20 +1850,44 @@ static void test_settings(void) {
         {"stems_fx=1\nkey_play_vocal=1\nkey_shift_pads=0\n", 1, 0},
         {"stems_fx=0\nkey_play_vocal=1\n", 0, 0},
         {"stems_fx=1\nkey_play_vocal=1\ncustom_pads=DRUM_ROLL_4,LAST_WORD_3\n", 1, SC_ROLL_FIXED | SC_ROLL_WORD | SC_ROLL_KEY},
+        {"roll_shift_layer=1\n", 0, 0}, /* PRIME 4 is not PRIME 4+ */
         {"stems_fx=1\nauto_gain=1\n", 1, 0}
     };
     for (unsigned i = 0; i < sizeof want / sizeof *want; i++) {
-        FILE *f = fopen(path, "w");
-        assert(f && fputs(want[i].text, f) >= 0 && !fclose(f));
-        struct timespec t[2] = {{1700000000 + 5 * i, 0}, {1700000000 + 5 * i, 0}};
-        assert(!utimensat(AT_FDCWD, path, t, 0));
-        four_deck_settings = path;
-        lim_poll_once();
+        read_fx_settings(path, want[i].text);
         CHECK(sc_roll_ready() == !!want[i].modes && sfx_roll_modes == want[i].modes, "wrong Roll gate for %s", want[i].text);
         CHECK(sfx_enabled == want[i].on, "\"%s\" gives %d", want[i].text, sfx_enabled);
     }
+    b = fopen(code, "w");
+    assert(b && fputs("JC11S\n", b) >= 0 && !fclose(b));
+    const uint64_t saved = hf_disabled();
+    const struct { const char *text; int on; unsigned modes; uint64_t disabled; } layer[] = {
+        {"roll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED, 0},
+        {"roll_shift_layer=1\ncustom_pads=LAST_WORD_1/2,AUTO_BUILD_UP_16\nkey_play_vocal=1\nstems_fx=0\n", SFX_ROLL_ONLY, SC_ROLL_FIXED, 0},
+        {"stems_fx=0\ncustom_pads=NONE\nroll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED, 0},
+        {"roll_shift_layer=0\n", 0, 0, 0},
+        {"roll_shift_layer=1x\n", 0, 0, 0},
+        {"roll_shift_layer=1\n", 0, 0, UINT64_C(1) << HF_STEMS},
+        {"roll_shift_layer=1\n", 0, 0, UINT64_C(1) << HF_DSP_GUARDS},
+        {"roll_shift_layer=1\nstems_fx=1\ncustom_pads=LAST_WORD_1/2\n", SFX_ECHO, SC_ROLL_FIXED | SC_ROLL_WORD, 0},
+        {"roll_shift_layer=0\nstems_fx=1\ncustom_pads=LAST_WORD_1/2\n", SFX_ECHO, SC_ROLL_WORD, 0},
+        {"roll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED, 0},
+        {"", 0, 0, 0}
+    };
+    struct sfx_deck *d = &sfx_decks[1];
+    d->want = d->stood = 1;
+    d->armed_ms = mono_ms_now();
+    const unsigned cuts = d->cuts;
+    for (unsigned i = 0; i < sizeof layer / sizeof *layer; i++) {
+        __atomic_store_n(&hf_mask, saved | layer[i].disabled, __ATOMIC_RELEASE);
+        read_fx_settings(path, layer[i].text);
+        CHECK(sfx_enabled == layer[i].on && sc_roll_ready() == !!layer[i].modes && sfx_roll_modes == layer[i].modes,
+              "wrong Shift + ROLL gate for case %u: %s", i, layer[i].text);
+        if (!i) CHECK(!d->want && !d->stood && !d->armed_ms && d->cuts != cuts, "Echo left armed when only ROLL remains");
+    }
+    __atomic_store_n(&hf_mask, saved, __ATOMIC_RELEASE);
     unlink(path); unlink(code);
-    puts("stems_fx= in settings.conf");
+    puts("stems_fx= and roll_shift_layer= in settings.conf");
 }
 
 /* The real Engine's code and tables: mapped, relocated, installed on. */

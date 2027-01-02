@@ -2850,6 +2850,8 @@ static void (*stems_keep)(void *sas, int32_t place, int32_t entry); // #513, see
 static void stems_look(void);
 #else
 // #511 Stems FX pads (stems_fx=1), see install_stem_fx. sfx_ready: the memory is there, from the first time the setting is on.
+// Both modes use the same render path. Only Echo may intercept FX pads and EQ turns.
+enum { SFX_ECHO = 1, SFX_ROLL_ONLY = 2 };
 static int sfx_enabled, sfx_ready;
 enum {
     SFX_REFILL = 5876,      // what Engine reads again after a jump, until it was seen on this deck (measured on both 32-bit 5.4.0 Engines)
@@ -5204,7 +5206,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     float mic_beats = 0.5f, mic_echo = 0.0f;
 #if !defined(__aarch64__)
     unsigned roll_pads = 0;
-    int key_shift_pads = 1, key_play_vocal = 0;
+    int key_shift_pads = 1, key_play_vocal = 0, roll_shift_layer = 0;
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
     uint32_t j_curve = SC_JOG_CURVE_STOCK, j_max = SC_JOG_MAX_100;
 #endif
@@ -5237,6 +5239,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             }
             else if (!strncmp(line, "key_shift_pads=", 15)) key_shift_pads = stem_pad_bool(line + 15, 1);
             else if (!strncmp(line, "key_play_vocal=", 15)) key_play_vocal = stem_pad_bool(line + 15, 0);
+            else if (!strncmp(line, "roll_shift_layer=", 17)) roll_shift_layer = stem_pad_bool(line + 17, 0);
 #endif
             else if (!strncmp(line, "stems_eq_past=only", 18)) stems_solo = 1;
             else if (!strcmp(line, "auto_mix=1\n") || !strcmp(line, "auto_mix=1")) auto_mix = 1;
@@ -5358,9 +5361,15 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         mic_fx_settings(mic_type, mic_amount, mic2_type, mic2_amount, mic_beats);
         mic_echo_settings(mic_echo);
 #if !defined(__aarch64__)
-        stem_fx_settings(stems_fx);
+        // Merge after custom_pads=, regardless of file order. Shift + ROLL
+        // permits fixed lengths only, never Key Play or other custom effects.
+        const int layer = roll_shift_layer && readable && hf_on(HF_STEMS) && hf_on(HF_DSP_GUARDS) &&
+                          alsa_read_trimmed_line(product_code_path, code, sizeof code) && !strcmp(code, "JC11S");
         if (key_shift_pads && key_play_vocal) roll_pads |= SC_ROLL_KEY;
-        stem_roll_settings(stems_fx && readable ? roll_pads : 0);
+        if (!stems_fx || !readable) roll_pads = 0;
+        if (layer) roll_pads |= SC_ROLL_FIXED;
+        stem_fx_settings(stems_fx ? SFX_ECHO : layer ? SFX_ROLL_ONLY : 0);
+        stem_roll_settings(roll_pads);
 #endif
         stem_solo_settings(stems_solo);
         song_sound_settings(song_sound);
@@ -9908,7 +9917,7 @@ static void *hook_sfx_attach(void *reader, void *source) {
 
 // The deck whose pads these are, while the setting is on.
 static struct sfx_deck *sfx_pad_deck(const void *pads) {
-    if (!pads || !__atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE)) return NULL;
+    if (!pads || __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE) != SFX_ECHO) return NULL;
     void *stemmed = SFX_FIELD(pads, build->ls_can_use_stems_cb_off, void *) ? SFX_FIELD(pads, build->ls_can_use_stems_qobj_off, void *) : NULL;
     for (unsigned i = 0; stemmed && i < LS_INDEX_DECKS; i++)
         if (__atomic_load_n(&ls_hook_decks[i].stemmed_qobj, __ATOMIC_ACQUIRE) == stemmed) return &sfx_decks[i];
@@ -10039,7 +10048,7 @@ static void stems_want_of(const void *sas) {
         if (__atomic_load_n(&ls_hook_decks[i].sas, __ATOMIC_ACQUIRE) == sas) __atomic_fetch_or(&stems_wanted, 1u << i, __ATOMIC_RELEASE);
 }
 static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, float melody) {
-    struct sfx_deck *d = __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE) ? sfx_deck_of(sas) : NULL;
+    struct sfx_deck *d = __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE) == SFX_ECHO ? sfx_deck_of(sas) : NULL;
     const float to[SC_SFX_PARTS] = {vocal, bass, drums, melody};
     stem_solo_knobs(sas, to);
     int out = 0;
@@ -10064,6 +10073,7 @@ static void hook_sfx_levels(void *sas, float vocal, float bass, float drums, flo
 // may be in them.
 static void stem_fx_settings(int on) {
     if (!sfx_sas_slots) return; // not this Engine, or its Stems are off
+    if (on == SFX_ROLL_ONLY && !dsp_originals[DSP_MASTER]) on = 0; // no release watchdog
     if (on && !sfx_ready) {
         float *tapes = calloc(LS_INDEX_DECKS, sc_sfx_bytes());
         if (!tapes) return;
@@ -10079,8 +10089,17 @@ static void stem_fx_settings(int on) {
         ls_take_single(sfx_page);
         fprintf(stderr, "engine-ui-hook: Stems FX pads on\n");
     }
-    if (__atomic_exchange_n(&sfx_enabled, on, __ATOMIC_ACQ_REL) && !on)
-        for (unsigned i = 0; i < LS_INDEX_DECKS; i++) __atomic_fetch_add(&sfx_decks[i].cuts, 1, __ATOMIC_ACQ_REL);
+    const int previous = __atomic_exchange_n(&sfx_enabled, on, __ATOMIC_ACQ_REL);
+    if (previous && previous != on && on != SFX_ECHO) {
+        // Leaving Echo can keep the render path alive for ROLL. Cancel
+        // pending pad and knob requests as well as tails already playing.
+        for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
+            __atomic_store_n(&sfx_decks[i].armed_ms, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&sfx_decks[i].want, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&sfx_decks[i].stood, 0, __ATOMIC_RELEASE);
+            __atomic_fetch_add(&sfx_decks[i].cuts, 1, __ATOMIC_ACQ_REL);
+        }
+    }
 }
 
 // Settings thread only. Like Echo, storage stays resident across toggles;
@@ -10098,6 +10117,7 @@ static void stem_roll_settings(unsigned modes) {
     if (!dsp_originals[DSP_MASTER] || !__atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE)) modes = 0;
     if (modes && !sfx_roll_banks) sfx_roll_banks = sfx_prefault(LS_INDEX_DECKS * sizeof *sfx_roll_banks);
     if (!sfx_roll_banks) modes = 0;
+    if (!modes && __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE) == SFX_ROLL_ONLY) stem_fx_settings(0);
     if ((modes & SC_ROLL_WORD) && !sfx_word_banks) {
         sfx_word_banks = sfx_prefault(LS_INDEX_DECKS * sizeof *sfx_word_banks);
         if (!sfx_word_banks) modes &= ~SC_ROLL_WORD; // keep unrelated pads available

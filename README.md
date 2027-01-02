@@ -50,19 +50,24 @@
 
 <a id="prime-news"></a>
 
-## 5.4.0.6-r2 · 机身演出助手
+## 5.4.0.6-r3 · 机身菜单与 Shift + ROLL
 
 [完整操作指南与示例](./PRIME4PLUS-performance.zh-CN.md) · [English guide](./PRIME4PLUS-performance.en.md)
 
-**在碟机上打开「配置 → 播放」，第一行点「演出助手 → 打开」。** r2 可直接编辑打击垫、Key Play、分轨效果、双盘和记录，不用先连手机。r1 只有同名网页入口；只显示基础版本号 `5.4.0.6` 不能确认修订号。
+从 **控制中心** 进入 **配置 → 播放**，顶部直接选分组，不用再打开单独的面板。原来的键位、垫映射和 Echo 设置都保留。
 
-**试一个垫：** 在「打击垫」选实体模式键和垫号，选「演出效果 → 自动加花 → 8 拍」，确认后分配。在「分轨效果」开启「分轨效果打击垫」，播放鼓组未静音的已分轨曲目。松开 Shift，短按刚才的实体模式键，再按住对应打击垫。升级和打开菜单都不会自动改布局。极速模式下请先切回标准。
+**先试人声 Roll：** 在 **配置 → 播放 → Roll** 选 **Shift 二层**，播放一首已分轨且人声未静音的歌。按 **Shift + 实体 ROLL**，放开 Shift，再按住 2 号垫听人声每 1/4 拍重复。松开后按住 6 号垫，同样拍长就只循环鼓组。单按 ROLL 不变，不必配置自定义垫。
 
-- **按住打击垫演奏**：AutoBuildUp（自动加花）让鼓组在 4、8、16 或 32 拍内逐渐加密。Last Word 回抓刚唱过的人声，可以变调和渐弱。Stem Relay 在指定的两台碟轨之间交接声部。
-- **Key Play**：原有 Key Shift 四档不变，另可选按住或锁定、大调或小调、滑音及仅人声变调。
-- **双盘提示**：双 Drop 引导与 Vocal Radar 借用现有 Cue 位置，默认关闭。人声预测需要新版电脑工具生成、带人声分析数据的 EngineX 分轨；旧文件无数据时不猜测。
-- **记录与选歌**：Mix Memory 自动记转场，全场选歌记忆用封面角标提示重复，不弹窗。Next Track 只推荐可用的本地曲目。可在控制台保存演出场景，停播后预览和切换。
-- **播放优先**：在已开启 Instant Stems 且已配对电脑助手时，支持的个人流媒体曲目完整缓存后自动排队处理，可在设置中关闭。后台调度在播放或加载开始时及时让路，实时分轨改为分块解码。
+| 想做什么 | 去哪里 |
+| --- | --- |
+| 看人声与双盘重叠 | **配置 → 播放 → 双盘雷达**。开启 Vocal Radar，单盘暂停也可看分析，双盘只比较已知区间。每盘分别提示缺少的数据。双 Drop 引导和雷达共用原 Cue 位置，默认关闭。 |
+| 设置变调、加花和回抓 | **配置 → 播放 → Key Play** 选音阶、滑音与变调方式；**分轨效果** 调整 AutoBuildUp（4、8、16、32 拍）和 Last Word（尾词音高、渐弱）。 |
+| 改键位或单个垫 | **布局 → 模式键**、**布局 → 自定义垫**，可分配加花、回抓或 Stem Relay（两盘交接声部）。 |
+| 自动记录转场与选歌 | **配置 → 播放 → 混音记录**。Mix Memory 自动记转场，全场选歌记忆用封面角标提示重复。网页 **碟机 → 人声雷达与记录** 可查记录、用 Next Track 找本地曲目，或停播后切换场景。 |
+| 选择分轨方式与质量 | **配置 → 曲库 → 分轨**。启用即时 Stems 并配对电脑后，符合条件的个人流媒体曲目完整缓存后自动排队分析，可单独关闭。 |
+| 切回标准模式 | **设置 → 设备 → 性能**。停播后再切换。 |
+
+- **播放优先**：后台调度在播放或加载开始时及时让路，实时分轨分块解码。
 - **rekordbox U 盘**：修复短时间内反复改星或清空星级时，因两次编辑落在同一秒而漏写最后一次评分的问题。
 
 > 演出前请用备份曲库试用，确认量化、打击垫松手和双盘状态。CI 和模拟器不能代替 PRIME 4+ 实机试听。
@@ -75,7 +80,7 @@
 
 ### Key Shift：CUE 回原调，打击垫升 1–8 个半音
 
-在 Web 控制台启用 **Shift + HOT CUE 键位变调**，按 **Shift + HOT CUE** 进入 Key Shift，用 **Parameter** 左右键或屏幕上的箭头选档。原来的 `−7…0`、`−3…+4` 和 `0…+7` 三档仍可选。在 `0…+7` 档再向右切一次，即可进入新档 `0..+8`：
+在机身 **配置 → 播放 → Key Play** 启用 **Shift + HOT CUE 键位变调**，按 **Shift + HOT CUE** 进入 Key Shift，用 **Parameter** 左右键或屏幕上的箭头选档。原来的 `−7…0`、`−3…+4` 和 `0…+7` 三档仍可选。在 `0…+7` 档再向右切一次，即可进入新档 `0..+8`：
 
 | 按键 | 实体 CUE | 垫 1 | 垫 2 | 垫 3 | 垫 4 | 垫 5 | 垫 6 | 垫 7 | 垫 8 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -86,11 +91,16 @@
 
 ### 人声 Roll 与鼓组 Roll
 
-在自定义模式下，按住打击垫只循环人声或鼓组，其他声部继续播放。松手后该声部从歌曲的当前进度继续，不会跳回按下时的位置。原有 Stems 模式的 Echo 打击垫仍然保留。
+1. 在 **配置 → 播放 → Roll** 选 **原版**（默认，保留原组合键）或 **Shift 二层**（用 Shift + ROLL 进入分轨 Roll）。单按 ROLL 始终使用原映射。二层不依赖「分轨效果打击垫」开关。
+2. 使用标准模式，启用分轨、保持 DSP Guards 开启。播放已有可用分轨的曲目，确保目标声部未静音。按 **Shift + 实体 ROLL** 进入二层，松开 Shift。
+3. 按住下表中的一个垫，只重复该声部，其他声部继续播放。松手后该声部回到歌曲的**当前进度**。再按 **Shift + ROLL** 或按其他模式键退出。
 
-1. **在碟机上**启用分轨功能，载入已有可用分轨的曲目，打开 **配置 → 播放 → 分轨效果打击垫**（Profile → Playback → Stems FX Pads）。
-2. **在 Web 控制台**的 **EngineX 功能开关 → 音频与系统** 下，确认 DSP Guards（`dsp-guards`）处于默认的开启状态。进入 **碟机 → 转盘、速度、打击垫**，将一个“打击垫模式槽位”设为 **自定义**。在 **自定义模式的打击垫** 中选择要分配的垫；如需左右侧分别设置，打开 **左右两侧不同**。
-3. 选择 **人声 Roll**（Vocal Roll）或 **鼓组 Roll**（Drum Roll），再选长度：`1/32`、`1/16`、`1/8`、`1/4`、`1/2` 或 `1` 拍。在碟机上切换到该自定义模式，播放曲目，确保目标声部未静音，再按住对应打击垫。
+| 每次重复 | 1/8 拍 | 1/4 拍 | 1/2 拍 | 1 拍 |
+| --- | --- | --- | --- | --- |
+| 上排 · 人声 Roll（Vocal Roll） | 垫 1 | 垫 2 | 垫 3 | 垫 4 |
+| 下排 · 鼓组 Roll（Drum Roll） | 垫 5 | 垫 6 | 垫 7 | 垫 8 |
+
+**可选：自定义拍长。** 仍可在 **布局 → 模式键** 和 **布局 → 自定义垫** 给自定义垫分配人声或鼓组 Roll，拍长可选 `1/32`、`1/16`、`1/8`、`1/4`、`1/2`、`1` 拍。自定义分轨效果、Echo 与仅人声变调需要在 **配置 → 播放 → 分轨效果** 开启 **分轨效果打击垫**。网页设置在 **碟机 → 打击垫、转盘与速度**。
 
 - **触发时机**：开启全局 **量化**（Quantize）且曲目有有效节拍网格时，Roll 起点按 **Cue/Loop 量化精度**（Cue/Loop Quantization）对齐。按下时如果刚过格点，起点也可能吸附到该格点。关闭量化或没有有效网格时，按下即触发。
 - **循环长度**：这六种长度不受 **Roll 打击垫：隐藏三连音** 影响。速度极慢或采样率极高时，一次循环可能超过 96,000 个原始采样帧。此时保留原声，不会自动改用其他拍长；可手动选择更短的长度。
@@ -287,7 +297,7 @@ sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
 
 Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same PRIME 4+ release, not the upstream catalog. Back up your music, library and settings first: initial installation may erase internal storage.
 
-**PRIME 4+ edition 5.4.0.6-r2:** Open **Performance tools** at the top of **Profile → Playback** to edit Pads, Key Play, Stem FX, A / B and Memory on the unit.
+**PRIME 4+ edition 5.4.0.6-r3:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer** for Shift + ROLL (vocals above, drums below). No remapping needed. Use **Profile → Playback → A/B Radar** for vocal previews and **Profile → Library → Stems** for method and quality.
 
 <sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition.</sub>
 

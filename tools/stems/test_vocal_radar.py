@@ -1,8 +1,14 @@
 """Synthetic activity only: timing, suppression and the optional MP4 padding used by Vocal Radar."""
+import contextlib
 import io
+import os
 import struct
+import sys
+import tempfile
 import unittest
 import zlib
+from pathlib import Path
+from unittest import mock
 
 import drive_stems as d
 
@@ -73,3 +79,158 @@ class RadarPadding(unittest.TestCase):
         self.assertEqual(self.file(bytes([0, 100]), len(old)), old)
         self.assertEqual(self.file(bytes([0, 101])), old)
         self.assertEqual(self.file(bytes([0])), old)
+
+
+class RadarSidecars(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.lib = self.root / 'Engine Library'
+        self.ours = self.lib / d.OURS
+        self.ours.mkdir(parents=True)
+        self.db = self.lib / 'Database2' / 'm.db'
+        self.db.parent.mkdir()
+        self.db.write_bytes(b'not a database: do not open')
+        self.render = self.ours / '18 11111111-AAAA-bbbb-cccc-222222222222.stems'
+        self.old = RadarPadding.file(b'')
+        self.render.write_bytes(self.old)
+        self.side = self.ours / (self.render.name + '.exvr')
+        self.levels = bytes([0, 100])
+        env = mock.patch.dict(os.environ, ENGINEX_STEMS_HOME=str(self.root / 'home'))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_packet_bound_hint_without_changing_the_render_or_receipt(self):
+        receipt = self.ours / 'made.tsv'
+        receipt.write_bytes(b'render receipt\n')
+        before = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in (self.db, self.render, receipt)}
+        with mock.patch.object(d, '_radar_levels', return_value=self.levels) as decode:
+            self.assertEqual(d.radar_drive(self.root), 1)
+            self.assertEqual(self.side.read_bytes(), RadarPadding.file(self.levels)[len(self.old):])
+            self.assertEqual(d.radar_drive(self.lib), 0)  # already current: do not decode twice
+            self.assertEqual(decode.call_count, 1)
+            self.assertEqual((self.render.stat().st_mtime_ns, self.render.read_bytes()), before[self.render])
+            self.render.write_bytes(self.old[:61] + b'x' + self.old[62:])
+            self.assertEqual(d.radar_drive(self.root), 1)
+            self.assertNotEqual(self.side.read_bytes(), RadarPadding.file(self.levels)[len(self.old):])
+        for p in (receipt, self.db):
+            self.assertEqual((p.stat().st_mtime_ns, p.read_bytes()), before[p])
+        self.assertEqual(self.render.read_bytes(), self.old[:61] + b'x' + self.old[62:])
+
+    def test_already_annotated_native_owned_or_not_our_old_index(self):
+        native = self.lib / 'Stems'
+        native.mkdir()
+        other = native / self.render.name.lower()
+        other.write_bytes(b'prefer the native render')
+        with mock.patch.object(d, '_radar_levels') as decode:
+            self.assertEqual(d.radar_drive(self.root), 0)
+            self.assertEqual(other.read_bytes(), b'prefer the native render')
+            other.unlink()
+            for blob in (RadarPadding.file(self.levels), self.old + d.box(b'free', b''), self.old[:-1],
+                         self.old.replace(d.MARK, b'!' * 16), self.old.replace(b'trak', b'junk'),
+                         self.old.replace(b'stco', b'xxxx'), self.old.replace(d.sound_config(8000), d.sound_config(16000))):
+                self.render.write_bytes(blob)
+                self.assertEqual(d.radar_drive(self.root), 0)
+                self.assertFalse(self.side.exists())
+            decode.assert_not_called()
+
+    def test_no_links_or_directories(self):
+        self.side.mkdir()
+        with mock.patch.object(d, '_radar_levels') as decode:
+            self.assertEqual(d.radar_drive(self.root), 0)
+            self.side.rmdir()
+            try:
+                self.side.symlink_to(self.db)
+            except OSError:
+                self.skipTest('links not available')
+            self.assertEqual(d.radar_drive(self.root), 0)
+            self.assertTrue(self.side.is_symlink())
+            self.side.unlink()
+            saved = self.ours / 'original'
+            self.render.rename(saved)
+            self.render.symlink_to(saved)
+            self.assertEqual(d.radar_drive(self.root), 0)
+            self.assertFalse(self.side.exists())
+            decode.assert_not_called()
+
+    def test_skip_replacement_and_clean_up_failed_sync(self):
+        def change(*_):
+            self.render.write_bytes(b'replacement')
+            return self.levels
+        with mock.patch.object(d, '_radar_levels', change):
+            self.assertEqual(d.radar_drive(self.root), 0)
+        self.assertEqual(self.render.read_bytes(), b'replacement')
+        self.render.write_bytes(self.old)
+        with mock.patch.object(d, '_radar_levels', return_value=self.levels), mock.patch.object(d, 'to_the_drive', side_effect=OSError('full')):
+            with self.assertRaises(OSError):
+                d.radar_drive(self.root)
+        self.assertEqual(list(self.ours.iterdir()), [self.render])
+        self.assertEqual(self.render.read_bytes(), self.old)
+
+    def test_no_implicit_drive_render_or_download(self):
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                d.main(['--radar'])
+            with self.assertRaises(SystemExit):
+                d.main(['--drive', str(self.root), '--radar', '--better'])
+            with mock.patch.dict(sys.modules, av=None), mock.patch.object(d, 'ask_worker') as worker:
+                self.assertEqual(d.main(['--drive', str(self.root), '--radar']), 1)
+                worker.assert_not_called()
+        self.assertEqual(list(self.ours.iterdir()), [self.render])
+
+    @unittest.skipIf(np is None, 'needs NumPy')
+    def test_aac_delay_final_padding_packet_marker_and_layout(self):
+        codec = mock.Mock()
+        frame = mock.Mock(sample_rate=8000, samples=1024, is_corrupt=False)
+        frame.layout.name = 'octagonal'
+        frame.layout.channels = tuple(range(8))
+        codec.CodecContext.create.return_value.decode.return_value = [frame]
+        packed = mock.Mock()
+        # 2,000 frames: no voice for the first 125 ms, then voice; ignore the last 48 samples.
+        samples = np.zeros((2048, 8), dtype=np.float32)
+        samples[1000:2000, 0] = .25
+        packed.to_ndarray.side_effect = [samples[:1024], samples[1024:]]
+        codec.AudioResampler.return_value.resample.return_value = [packed]
+        with mock.patch.dict(sys.modules, av=codec):
+            f = io.BytesIO(self.old)
+            rate, frames, sizes, _ = d._radar_index(f)
+            self.assertEqual(d._radar_levels(f, rate, frames, sizes), self.levels)
+            self.assertEqual(codec.Packet.call_count, 3)
+            self.assertEqual(packed.to_ndarray.call_count, 2)
+            second = 44 + sizes[0]
+            f = io.BytesIO(self.old[:second] + b'?' + self.old[second+1:])
+            f.seek(44)
+            with self.assertRaisesRegex(d.LeftOut, 'unmarked'):
+                d._radar_levels(f, rate, frames, sizes)
+            f.seek(44)
+            frame.layout.name = 'stereo'
+            with self.assertRaisesRegex(d.LeftOut, 'layout'):
+                d._radar_levels(f, rate, frames, sizes)
+
+    @unittest.skipIf(np is None, 'needs NumPy')
+    def test_only_the_first_stereo_pair_drives_the_radar(self):
+        try:
+            from engine_aac import EngineEncoder
+            enc = EngineEncoder(44100, 2, packed_stems=4)
+        except (ImportError, RuntimeError) as exc:
+            self.skipTest(str(exc))
+        # Eight consecutive half-second bursts, each on just one different plane.
+        n = 44100 // 2
+        planes = np.zeros((8, 8 * n), dtype=np.float32)
+        burst = .25 * np.sin(np.arange(n) * (2 * np.pi * 410 / 44100))
+        for i in range(8):
+            planes[i, i * n:(i + 1) * n] = burst
+        with self.render.open('wb') as f:
+            writer = d.StemsFile(f, 44100)
+            for msg in enc.encode(planes.reshape(4, 2, -1)) + enc.finish():
+                if msg[:1] == b'P':
+                    writer.packet(msg[-struct.unpack_from('<I', msg, 4)[0]:])
+            writer.finish(8 * n)
+        before = self.render.read_bytes()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(d.main(['--drive', str(self.root), '--radar']), 0)
+        self.assertEqual(before, self.render.read_bytes())
+        levels = self.side.read_bytes()[8:-20]
+        self.assertEqual(len(levels), 32)
+        self.assertEqual(list(levels[2::4]), [100, 100, 0, 0, 0, 0, 0, 0])

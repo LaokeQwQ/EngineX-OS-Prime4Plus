@@ -796,9 +796,10 @@ type uiSettings struct {
 	ProfileLoadMode      string   `json:"profileLoadMode"`
 	APFSShadow           bool     `json:"apfsShadow"` // PR #444: opt-in read-only APFS via shadow ext4 on AZ04 (off by default)
 	HotCueParameterStems bool     `json:"hotCueParameterStems"`
-	StemsFX              bool     `json:"stemsFx"`      // #511: Stems echo-outs and PRIME 4+ Custom stem rolls (stems_fx=1, stem_fx.h; off by default)
-	KeyShiftPads         bool     `json:"keyShiftPads"` // Shift + HOT CUE enters Pioneer Key Shift pad mode (default true; key_shift_pads=0 disables)
-	KeyShiftCue          int      `json:"keyShiftCue"`  // designated Hot Cue 1..8 (or 0 = Off / key-only) triggered by Key Shift pads (default 1)
+	StemsFX              bool     `json:"stemsFx"`        // #511: Stems echo-outs and PRIME 4+ Custom stem rolls (stems_fx=1, stem_fx.h; off by default)
+	KeyShiftPads         bool     `json:"keyShiftPads"`   // Shift + HOT CUE enters Pioneer Key Shift pad mode (default true; key_shift_pads=0 disables)
+	KeyShiftCue          int      `json:"keyShiftCue"`    // designated Hot Cue 1..8 (or 0 = Off / key-only) triggered by Key Shift pads (default 1)
+	RollShiftLayer       bool     `json:"rollShiftLayer"` // JC11S Shift + Roll; independent of Echo and custom mappings.
 	KeyPlayHold          bool     `json:"keyPlayHold"`
 	KeyPlayScale         string   `json:"keyPlayScale"`
 	KeyPlayGlide         string   `json:"keyPlayGlide"`

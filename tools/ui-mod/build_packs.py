@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pack_delta
 import page_history
 import performance_mark
+import prime4plus_menu
+import prime4plus_roll
 from performance_guide_slot import performance_guide_slot
 
 
@@ -7602,7 +7604,7 @@ SERVICES_MAIN = """
 		function onValueChanged() { root.scKeyShiftNativeCue(4, target) }
 	}
 	Timer {
-		interval: 250; running: root.scUiLoaded && (!root.scKeyShiftPadsSynced || !root.scKeyShiftCueSynced || (root.scBoard === "JC11S" && !root.scPerformanceSynced)); repeat: true; triggeredOnStart: true
+		interval: 250; running: root.scUiLoaded && (!root.scKeyShiftPadsSynced || !root.scKeyShiftCueSynced || (root.scBoard === "JC11S" && (!root.scPerformanceSynced || !root.scRollShiftSynced))); repeat: true; triggeredOnStart: true
 		onTriggered: root.scSyncKeyShiftSettings()
 	}
 	property bool scRestoreBpmOnUnsync: false
@@ -9827,7 +9829,7 @@ SERVICES_MAIN = """
 			else if (key === "beatJumpPads") scBeatJumpPads = on
 			else if (key === "keyShiftPads") scKeyShiftPads = on
 			else if (key === "keyShiftCue") { const c = val === "off" ? 0 : parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) scKeyShiftCue = c }
-			else if (typeof scReadPerformance === "function" && /^(?:keyPlayHold|keyPlayScale|keyPlayGlide|keyPlayVocal|buildCurve|buildSpace|wordPitch|wordDecay|relayLatch|streamStemsAuto|mixMemory|gigMemory|dropGuide|vocalRadar|guideA|guideB|guideCueA|guideCueB|radarBars)$/.test(key)) {
+			else if (typeof scReadPerformance === "function" && /^(?:rollShiftLayer|keyPlayHold|keyPlayScale|keyPlayGlide|keyPlayVocal|buildCurve|buildSpace|wordPitch|wordDecay|relayLatch|streamStemsAuto|mixMemory|gigMemory|dropGuide|vocalRadar|guideA|guideB|guideCueA|guideCueB|radarBars)$/.test(key)) {
 				if (!performancePatch) performancePatch = {}
 				performancePatch[key] = val
 			}
@@ -10878,7 +10880,7 @@ SERVICES_MAIN = """
 			else if (key === "beat_jump_pads") root.scBeatJumpPads = val === "1"
 			else if (key === "key_shift_pads") root.scKeyShiftPads = val !== "0" && val !== "false"
 			else if (key === "key_shift_cue") { const c = parseInt(val); if (!isNaN(c) && c >= 0 && c <= 8) root.scKeyShiftCue = c }
-			else if (/^(?:key_play_hold|key_play_scale|key_play_glide|key_play_vocal|build_curve|build_space|word_pitch|word_decay|relay_latch|stream_stems_auto|mix_memory|gig_memory|drop_guide|vocal_radar|guide_a|guide_b|guide_cue_a|guide_cue_b|radar_bars)$/.test(key)) performanceFields[key] = val
+			else if (/^(?:roll_shift_layer|key_play_hold|key_play_scale|key_play_glide|key_play_vocal|build_curve|build_space|word_pitch|word_decay|relay_latch|stream_stems_auto|mix_memory|gig_memory|drop_guide|vocal_radar|guide_a|guide_b|guide_cue_a|guide_cue_b|radar_bars)$/.test(key)) performanceFields[key] = val
 			else if (key === "pitch_bend_beat_jump") root.scPitchBendBeatJump = val === "1" || val === "true"
 			else if (key === "fine_tempo_mode") root.scFineTempoMode = val === "1" || val === "true"
 			else if (key === "fine_tempo_range") { const r = parseInt(val); if (!isNaN(r) && [1, 2, 4, 6, 8].indexOf(r) >= 0) root.scFineTempoRange = r }
@@ -14292,6 +14294,7 @@ SERVICES_MAIN = """
 		pp.translator.value = scKeyShiftPads ? 1.0 : 0.5
 		pc.translator.value = (Math.max(0, Math.min(8, scKeyShiftCue)) + 1) / 16.0
 		if (typeof scPublishPerformance === "function") scPublishPerformance()
+		if (typeof scPublishRollShift === "function") scPublishRollShift()
 		if (!scKeyShiftPads) scSetKeyShiftDeckMask(0)
 		scKeyShiftPadsSynced = true
 		scKeyShiftCueSynced = true
@@ -17251,6 +17254,8 @@ def performance_page():
     if sorted(job for g in groups for job in g["jobs"]) != sorted(PAD_JOBS):
         raise ValueError("PRIME 4+ pad editor and controller disagree")
     page = (HERE / "performance_page.qml").read_text(encoding="utf-8")
+    radar = (HERE / "performance_radar_rows.qml").read_text(encoding="utf-8").strip()
+    page = page.replace("@RADAR_ROWS@", radar)
     return (page.replace("[] /* @JOB_CATALOG@ */", json.dumps(groups, separators=(",", ":")))
             .replace("[] /* @SLOT_NAMES@ */", json.dumps(PAD_MODE_SLOT_LABELS)))
 
@@ -18063,7 +18068,7 @@ PERFORMANCE_MODE_ENTRY = """
 			font.pixelSize: 20
 			color: "#9ac9de"
 			readonly property bool inUltra: root.scPerformanceMode === "ultra"
-			text: inUltra ? "In Ultra, select Standard to use Performance tools in Profile → Playback." : "Performance tools are in Profile → Playback."
+			text: inUltra ? "Select Standard to restore Roll, Radar and grouped menus." : "Roll and Radar: Profile → Playback. Pad mapping: Layout → Custom pads."
 		},
 """
 
@@ -25006,7 +25011,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
     performance_rows = []
     if board == "JC11S":
         services_main += PRIME_PERFORMANCE
-        # The editor shares the first lazy run but must precede stock playback rows.
+        # Stage the standalone groups; prime4plus_menu places each on its owning tab.
         performance_rows = [("MotorizedPlatterStart {},", performance_page().rstrip() + ",\n\t\tMotorizedPlatterStart {},")]
     services = (services_main + FX_CONTROLLER + SETTINGS_COPY_MAIN + AUTO_MIX_MAIN).replace("@ICONS@", "Skins/UIKit/Icons") \
         .replace("@ART_PLACEHOLDER@", ART_PLACEHOLDER_53) + SMART_SYNC_MAIN
@@ -33194,6 +33199,7 @@ def edits(dev: bool, *, board: str = "JC11S"):
     out[ROOT + "Items/MessageBoxes/Utility/RecordingQuitHandler.qml"] = list(RECORDING_QUIT_HANDLER)
     if board == "JC11S":
         performance_mark.apply(out, ROOT)
+        prime4plus_roll.apply(out, ROOT)
     return out
 
 
@@ -34484,8 +34490,9 @@ def main():
         rel = ROOT + "Views/Common/Waveform/RotateableSlipWaveform.qml"
         text = base.get(rel) or (a.qrc / rel).read_text(encoding="utf-8")
         base[rel] = hint_host(text)
+    grouped = prime4plus_menu.organize(base, ROOT, a.qrc, qml_split_list)
     for rel, page_id in LAZY_ROW_PAGES.items():
-        if rel in base and (a.qrc / rel).is_file():
+        if rel in base and rel not in grouped and (a.qrc / rel).is_file():
             base[rel] = lazy_engine_rows(base[rel], (a.qrc / rel).read_text(encoding="utf-8"), page_id, rel)
     ultra_base = ultra_files(a.qrc)
     # A qrc path this base does not ship renders as a blank icon.

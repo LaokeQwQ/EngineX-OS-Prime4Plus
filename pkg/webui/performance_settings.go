@@ -14,8 +14,9 @@ type performanceSetting struct {
 	field               any // *bool, *int or *string in the caller's settings
 }
 
-func (v *uiSettings) performanceSettings() [19]performanceSetting {
+func (v *uiSettings) performanceSettings() [20]performanceSetting {
 	return [...]performanceSetting{
+		{"rollShiftLayer", "roll_shift_layer", "0", &v.RollShiftLayer},
 		{"keyPlayHold", "key_play_hold", "0", &v.KeyPlayHold},
 		{"keyPlayScale", "key_play_scale", "chromatic", &v.KeyPlayScale},
 		{"keyPlayGlide", "key_play_glide", "off", &v.KeyPlayGlide},

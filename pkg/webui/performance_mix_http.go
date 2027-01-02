@@ -49,6 +49,13 @@ func (f *mixFeed) valid(at int64) bool {
 		if !mixVolumeID.MatchString(d.UUID) {
 			d.UUID = ""
 		}
+		if d.StreamID < 0 || d.StreamID > mixMaxID {
+			return false
+		}
+		if d.StreamID != 0 {
+			// Never reinterpret a streaming ID as a library row.
+			d.UUID, d.Net = "", ""
+		}
 		if d.TrackID < 0 || d.TrackID > mixMaxID {
 			d.TrackID = 0
 		}
@@ -80,10 +87,14 @@ type mixIndexReply struct {
 	Names *[][2]string `json:"names,omitempty"`
 }
 
-func (s *Server) handlePerformanceMixFeed(w http.ResponseWriter, r *http.Request) {
+func localMixRequest(r *http.Request) bool {
 	host, _, ok := localControlAuthority(r.Host, 80)
-	if !isLoopbackRequest(r) || !ok || host != "localhost" && !net.ParseIP(host).IsLoopback() ||
-		!localControlOriginOK(r) || r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-IP") != "" {
+	return isLoopbackRequest(r) && ok && (host == "localhost" || net.ParseIP(host).IsLoopback()) &&
+		localControlOriginOK(r) && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == ""
+}
+
+func (s *Server) handlePerformanceMixFeed(w http.ResponseWriter, r *http.Request) {
+	if !localMixRequest(r) {
 		fail(w, http.StatusForbidden, errors.New("local deck control only"))
 		return
 	}

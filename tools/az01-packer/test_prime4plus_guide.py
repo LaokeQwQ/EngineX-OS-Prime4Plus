@@ -37,9 +37,153 @@ class PrimePerformanceGuide(unittest.TestCase):
         funcs = re.findall(r"^\tfunction scGuide\w+\(.*?^\t\}", QML, re.S | re.M)
         names = re.findall(r"^\tfunction (scGuide\w+)\(", QML, re.M)
         self.assertEqual(len(funcs), len(names))
+        mix = (UI / "performance_mix.qml").read_text(encoding="utf-8")
+        for name in ("scMixTrackId", "scMixStreamId"):
+            helper = re.search(r"^    function " + name + r"\(.*?^    \}", mix, re.S | re.M)
+            self.assertIsNotNone(helper, name)
+            funcs.append(helper.group(0))
+            names.append(name)
         script = "\n".join(funcs) + STUBS + "\nObject.assign(root, {" + ",".join(names) + "});\n" + checks
         result = subprocess.run(["node", "-"], input=script, encoding="utf-8", capture_output=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_preview_uses_same_visible_only_clock_and_each_rows_real_length(self):
+        preview = (UI / "performance_radar_rows.qml").read_text(encoding="utf-8")
+        self.assertIn("root.scControlCenterOpen && root.scGuidePanels > 0", QML)
+        self.assertIn("|| root.scGuidePreview ? root.scGuidePair() : null", QML)
+        self.assertIn("active: visible", preview)
+        self.assertIn("root.scGuidePanels++", preview)
+        self.assertIn("root.scGuidePanels--", preview)
+        self.assertIn("root.scGuideStatus(radarRow.deck)", preview)
+        self.assertIn("root.scGuideColor(radarRow.deck, index)", preview)
+        self.assertNotRegex(preview, r"Timer|XMLHttpRequest|MouseArea|TapHandler|scCall\(")
+        cap = bp.cue_capsule("", "fixture.deckIndex", 22, 16, badge=True)
+        self.assertIn("root.scGuideColor(scGuideSlot.deckNo, index)", cap)
+        self.assertIn("width >= 50 && width < 68 && configured && root.scVocalRadar", cap)
+        self.assertIn('text: scGuideSlot.compactRadar ? "" : root.scGuideText', cap)
+        self.assertIn("scGuideSlot.compactRadar ? voice.length > 0", cap)
+
+    def test_paused_single_deck_preview_works_in_both_directions_without_cues(self):
+        self.js(r"""
+root.scVocalRadar = root.scGuidePreview = true;
+root.scRadarBars = 8;
+root.scGuideCueA = root.scGuideCueB = 2;
+a.PlayState.state = false;
+b["Track/SongLoaded"].state = false;
+a.CurrentBPM.unnormalized = 0; // paused Engine can publish speed without CurrentBPM
+a.SpeedState = {string:"+2.00%"};
+root.scGuideSession = scGuidePair();
+scGuideTick();
+assert.equal(root.scGuideDrop, "");
+assert.equal(calls.length, 1);
+assert.equal(root.scGuideQuery.stamp.speedA, 1.02);
+calls[0].answer({ready:false, at:now, a:1, b:2, bars:8, trackA:1, positionA:2, playingA:false,
+                 reasonB:"stale", voiceA:[0, 30, 65], delayBars:2});
+assert.equal(scGuideText(1), "VOX 3 bars");
+assert.equal(scGuideText(2), "");
+assert.equal(scGuideStatus(1), "3/8 bars · Teal: voice");
+assert.equal(scGuideStatus(2), "Optional: load a track to compare");
+assert.equal(root.scGuideRadar.delayBars, 0);
+assert.notEqual(scGuideColor(1, 0), "transparent"); // valid silence is known, not absent
+assert.notEqual(scGuideColor(1, 2), scGuideColor(1, 1));
+assert.equal(scGuideColor(1, 3), "transparent");
+assert.equal(scGuideColor(2, 0), "transparent");
+assert.deepEqual(scGuideVoice(2), []);
+a["Track/SongLoaded"].state = false;
+root.scGuideSession = scGuidePair();
+assert.equal(root.scGuideSession, null);
+scGuideTick();
+assert.equal(calls.length, 1);
+b["Track/SongLoaded"].state = true;
+root.scGuideSession = scGuidePair();
+now += 1500; scGuideTick();
+calls[1].answer({ready:false, at:now, a:1, b:2, bars:8, trackB:2, playingB:false, positionB:2,
+                 voiceB:Array(8).fill(33), reasonA:"stale"});
+assert.equal(scGuideText(2), "VOX 8 bars");
+assert.equal(scGuideText(1), "");
+assert.equal(scGuideStatus(1), "Optional: load a track to compare");
+b["Track/SongLoaded"].state = false;
+root.scGuideSession = scGuidePair();
+root.scGuideRadar = null;
+for (const [lang, msg] of [["zh-Hans", "请载入曲目 · 可单盘预览"], ["zh-Hant", "請載入曲目 · 可單盤預覽"], ["es", "Carga una pista · basta un deck"]]) {
+    root.scLang = lang;
+    assert.equal(scGuideStatus(1), msg);
+}
+""")
+
+    def test_partial_rows_do_not_extend_clashes_or_authorize_delay(self):
+        self.js(r"""
+root.scVocalRadar = true;
+root.scDropGuide = false;
+root.scRadarBars = 8;
+root.scGuideSession = scGuidePair();
+scGuideTick();
+const stamp = root.scGuideQuery.stamp;
+const partial = {...response(8), ready:false, playingA:true, playingB:false,
+                 voiceA:[16,63,72], voiceB:[40,70], clash:[15,45], reasonA:"short", delayBars:3};
+calls[0].answer(partial);
+assert.equal(scGuideText(2), "VOX × 1/2");
+assert.equal(scGuideStatus(2), "2/8 bars · Teal: voice · Red: overlap 1/2");
+assert.equal(root.scGuideRadar.delayBars, 0);
+assert.equal(scGuideColor(1, 1), "#ff6849");
+assert.equal(scGuideColor(2, 1), "#ff6849");
+assert.notEqual(scGuideColor(1, 2), "#ff6849");
+assert.equal(scGuideColor(2, 2), "transparent");
+for (const bad of [{ready:true}, {clash:[40]}, {clash:[40,50,20]}, {playingB:true},
+                   {voiceA:[1,99,101]}, {voiceB:[null,1]}, {voiceB:Array(9).fill(1)},
+                   {positionB:1.3}, {trackA:99}, {liveIdB:42}]) {
+    assert.equal(scGuideReadRadar(stamp, {...partial, ...bad}), null);
+}
+a["Track/TrackPosition"].unnormalized += 96000;
+now += 100; scGuideTick();
+assert.equal(root.scGuideRadar, null); // even a short row must disappear on seek
+""")
+
+    def test_missing_analysis_is_not_a_clear_voice_strip(self):
+        self.js(r"""
+root.scVocalRadar = true;
+root.scDropGuide = false;
+root.scRadarBars = 16;
+root.scGuideSession = scGuidePair();
+scGuideTick();
+calls[0].answer({ready:false, at:now, a:1, b:2, bars:16, reasonA:"analysis", reasonB:"rendering"});
+assert.equal(root.scGuideRadar, null);
+assert.match(scGuideStatus(1), /vocal analysis/i);
+assert.match(scGuideStatus(2), /live Stems/i);
+assert.equal(scGuideText(1), "");
+assert.equal(scGuideColor(1, 0), "transparent");
+a["Stems/VocalState"] = {state:true};
+a["Stems/VocalBackgroundActive"] = {state:false};
+root.scGuideSession = scGuidePair();
+advance(1500); scGuideTick();
+calls[1].answer({ready:false, at:now, a:1, b:2, bars:16, reasonA:"muted",
+                 trackB:2, positionB:2, voiceB:Array(16).fill(64)});
+assert.equal(scGuideStatus(1), "Unmute vocals");
+assert.equal(scGuideText(1), "");
+assert.equal(scGuideText(2), "VOX 16 bars");
+""")
+
+    def test_pair_identity_matches_mix_feed_and_rejects_prior_stream(self):
+        self.js(r"""
+root.scVocalRadar = true;
+root.scDropGuide = false;
+root.scRadarBars = 8;
+a["Track/TrackUri"].string = "file:///x?trackId=711%20db-a&databaseUuid=db-a";
+a["Track/TrackId"].string = "42"; // URI key is authoritative
+b["Track/TrackUri"].string = "streaming://TIDAL/Track/102";
+root.scGuideSession = scGuidePair();
+scGuideTick();
+const stamp = root.scGuideQuery.stamp;
+root.scGuideSince = now - 200;
+const frame = {...response(8), trackA:711, liveIdB:102, feedAt:now-100};
+assert.equal(scGuideReadRadar(stamp, {...frame, feedAt:now-250}), null); // identical ID, prior drive
+assert.equal(scGuideReadRadar(stamp, {...frame, feedAt:undefined}), null);
+assert.equal(scGuideReadRadar(stamp, frame).overlap, 8);
+assert.equal(scGuideReadRadar(stamp, {...frame, trackA:42}), null);
+assert.equal(scGuideReadRadar(stamp, {...frame, liveIdB:101}), null);
+assert.equal(scGuideReadRadar(stamp, {...frame, liveIdB:undefined}), null);
+assert.ok(!calls[0].url.includes("TIDAL") && !calls[0].url.includes("file:"));
+""")
 
     def test_guidance_uses_both_tempos_and_selected_hot_cues(self):
         self.js(r"""

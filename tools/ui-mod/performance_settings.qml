@@ -1,5 +1,35 @@
 	// Shared between settings.conf at boot, a partial deck query, and the
 	// controller response. Apply paired settings together, never via a timer.
+	// The two controller engines must agree on both ownership of SHIFT + ROLL
+	// and the audio gate. A disabled gate may show a reason but must not leak
+	// a Shift gesture through to a different native action. Echo is independent.
+	property bool scRollShiftLayer: false
+	readonly property bool scRollShiftLayerOn: scBoard === "JC11S" && scUiLoaded && scRollShiftLayer &&
+		scPerformanceMode === "standard" && !scOff("stems") && !scOff("dsp-guards")
+	readonly property var scRollShiftRef: scBoard === "JC11S" ? Planck.createProperty("EngineXRollShiftLayer", false, 1) : null
+	readonly property var scRollReadyRef: scBoard === "JC11S" ? Planck.createProperty("EngineXRollShiftReady", false, 1) : null
+	readonly property var scRollLayerDeckRefs: scBoard === "JC11S" ? [1, 2, 3, 4].map(n => Planck.createProperty("EngineXRollLayerDeck" + n, false, 1)) : []
+	property bool scRollShiftSynced: false
+	onScRollShiftLayerChanged: Qt.callLater(root.scPublishRollShift)
+	onScRollShiftLayerOnChanged: Qt.callLater(root.scPublishRollShift)
+	function scPublishRollShift() {
+		if (scBoard !== "JC11S" || !scUiLoaded) return
+		const layer = scRollShiftRef && Planck.getProperty("/GUI/Scripted/EngineXRollShiftLayer")
+		const ready = scRollReadyRef && Planck.getProperty("/GUI/Scripted/EngineXRollShiftReady")
+		scRollShiftSynced = !!(layer && layer.translator && ready && ready.translator)
+		if (!scRollShiftSynced) return
+		ready.translator.state = scRollShiftLayerOn
+		layer.translator.state = scRollShiftLayer
+	}
+	function scStemPadHint() {
+		if (scPerformanceMode !== "standard") return scT("Select Standard in Settings → Device → Performance.")
+		if (scOff("stems")) return scT("Stems is inactive. Check Stems in the console. After leaving Club, restart Engine when stopped.")
+		if (scOff("dsp-guards")) return scT("Enable DSP Guards in the console to use Stem FX.")
+		if (!scHasStemsFx) return scT("Stems FX Pads unavailable on this system.")
+		if (!scStemsFxOn) return scT("Enable Stems FX Pads in Profile → Playback → Stem FX.")
+		return scT("Play a track with prepared Stems. Keep the target part audible.")
+	}
+
 	property bool scStreamStemsAuto: true
 	property bool scPerfSettingsUnsaved: false
 	property bool scKeyPlayHold: false
@@ -35,6 +65,7 @@
 			const next = typeof fallback === "number" ? Number(value) : String(value)
 			return choices.indexOf(next) >= 0 ? next : otherwise
 		}
+		scRollShiftLayer = pick("rollShiftLayer", "roll_shift_layer", false, scRollShiftLayer)
 		scStreamStemsAuto = pick("streamStemsAuto", "stream_stems_auto", true, scStreamStemsAuto)
 		scKeyPlayHold = pick("keyPlayHold", "key_play_hold", false, scKeyPlayHold)
 		scKeyPlayScale = pick("keyPlayScale", "key_play_scale", "chromatic", scKeyPlayScale, ["chromatic", "major", "minor"])

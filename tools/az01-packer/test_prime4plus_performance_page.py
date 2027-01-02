@@ -34,35 +34,72 @@ class PerformancePage(unittest.TestCase):
         cls.actions = inserted("ControlSurfaceModules/ControlSurfaceModules/ActionPads.qml")
         cls.mode = inserted("ControlSurfaceModules/ControlSurfaceModules/PadModeSelect.qml")
 
-    def test_first_row_on_prime4plus_only_and_deferred_actions(self):
+    def test_direct_controls_on_prime4plus_only(self):
         page = self.page
-        self.assertIn('objectName: "EngineX_PerformanceTools"', page)
-        self.assertLess(page.index("EngineX_PerformanceTools"), page.index("MotorizedPlatterStart {}"))
         self.assertNotRegex(page, r"\bproperty\s+\w+\s+(?:right|left|top|bottom|anchors|children)\s*:")
-        self.assertIn('text: "Performance tools"', page)
-        self.assertIn('buttonText: expanded ? "Collapse" : root.scT("Open")', page)
+        self.assertNotIn("EngineX_PerformanceTools", page)
+        self.assertNotIn('text: "Performance tools"', page)
+        self.assertNotIn("scPerformanceTools.expanded", page)
         self.assertIn("editor.selectedSlot = editor.slot", page)
-        self.assertIn("root.scKeyPlayVocal && root.scHasStemsFx", page)
-        self.assertIn('onClicked: expanded = !expanded', page)
-        self.assertIn("active: scPerformanceTools.expanded", page)
-        self.assertNotIn("scCall(", page[:page.index("active: scPerformanceTools.expanded")])
-        for name in ("Section", "Slot", "Assign", "Key", "FX", "Pair", "Memory"):
-            self.assertIn('objectName: "EngineX_Performance' + name + '"', page)
-        for slow in ("Timer {", "XMLHttpRequest", "Component.onCompleted", "Connections {"):
+        self.assertIn("root.scKeyPlayVocal && !root.scStemRollEnabled", page)
+        for name in ("Roll", "Pads", "Slot", "Assign", "Key", "FX", "Pair", "Memory", "Stream"):
+            self.assertEqual(page.count('objectName: "EngineX_Performance' + name + '"'), 1)
+        for name in ("RollMode", "VocalRadar", "RadarPreview"):
+            self.assertEqual(page.count('objectName: "EngineX_' + name + '"'), 1)
+        self.assertEqual(page.count('text: "Stems FX Pads"'), 1)
+        roll = page[page.index("EngineX_PerformanceRoll"):page.index("EngineX_PerformancePads")]
+        self.assertIn("rollShiftLayer=", roll)
+        for other in ("customPad", "padModeSlot", "stemsFx=", "scStemsFxOn", "onCompleted"):
+            self.assertNotIn(other, roll)
+        preview = page[page.index("EngineX_RadarPreview"):]
+        self.assertIn("visible: root.scVocalRadar", preview)
+        self.assertIn("active: visible", preview)
+        for slow in ("Timer {", "XMLHttpRequest", "Connections {"):
             self.assertNotIn(slow, page[:page.index("MotorizedPlatterStart {}")])
         for board in ("JC11", "JP07", "JP24", "RMZ2"):
             entries = bp.edits(False, board=board)[self.profile]
-            self.assertNotIn("EngineX_PerformanceTools", "".join(after for _, after in entries))
+            self.assertNotIn("EngineX_PerformanceRoll", "".join(after for _, after in entries))
         self.assertIn("EngineX_Continue", page)
-        self.assertIn('text: "Stems FX Pads"', page)
         self.assertIn("scPerfSettingsUnsaved", self.screen)
-        self.assertIn("scPerfSettingsUnsaved", page)
+        self.assertRegex(self.screen, r"roll_shift_layer.*performanceFields\[key\] = val")
+        self.assertIn("scPerfSettingsUnsaved", (bp.HERE / "prime4plus_sections.qml").read_text())
+
+    def test_control_center_routes_are_complete_and_do_not_mutate_settings(self):
+        menu = bp.prime4plus_menu
+        self.assertEqual(set(menu.RUNS), set(menu.SECTIONS))
+        routes = [key for items in menu.RUNS.values() for _, key in items]
+        self.assertEqual(len(routes), len(set(routes)))
+        destinations = [key for page in menu.SECTIONS.values() for names in page.values() for key in names.split()]
+        self.assertCountEqual(routes, destinations + list(menu.DUPLICATES))
+        self.assertEqual(menu.SECTIONS["Playback"]["Roll"], "roll triplets")
+        self.assertEqual(menu.SECTIONS["Layout"]["Custom pads"], "custom")
+        self.assertIn("instant auto_stream", menu.SECTIONS["Library"]["Stems"])
+        self.assertIn("gain", menu.SECTIONS["Mixer"]["Gain & EQ"])
+        self.assertIn("radar", menu.SECTIONS["Playback"]["A/B Radar"])
+        for page, groups in menu.SECTIONS.items():
+            names = list(groups)
+            self.assertLessEqual(len(names), 8)
+            self.assertTrue(menu._nav(page).startswith("scSections: " + json.dumps(names)))
+            for labels in zip(*(menu.TITLES[name] for name in names)):
+                self.assertEqual(len(labels), len(set(labels)))
+                self.assertTrue(all(labels))
+        nav = (bp.HERE / "prime4plus_sections.qml").read_text()
+        self.assertNotIn("scCall(", nav)
+        self.assertNotIn("scRestartCall(", nav)
+        self.assertIn("y: flickable.contentY", nav)
+        self.assertIn("contentY = originY", nav)
+        self.assertIn("scSection = n", nav)
+        with self.assertRaises(ValueError):
+            menu._collect("Device", ['EntryBase.ListEntry { text: "Language" }'])
+        self.assertEqual(menu.organize({}, "", None, bp.qml_split_list), set())
 
     def test_choices_and_translations(self):
         rows = bp.load_dict()
-        self.assertEqual(rows["Performance tools"]["zh-Hans"], "演出助手")
-        self.assertEqual(rows["Performance tools"]["zh-Hant"], "演出助手")
-        self.assertTrue(rows["Performance tools"]["es"])
+        self.assertEqual(rows["Shift layer"]["zh-Hans"], "Shift 二层")
+        self.assertEqual(rows["Shift layer"]["zh-Hant"], "Shift 第二層")
+        for key in ("ROLL button", "Original", "Shift layer", "Check stems / DSP", "Need stems", "Play track",
+                    "Unmute drums", "Unmute vocal", "Vocal Radar"):
+            self.assertTrue(all(rows[key].values()))
         # The real selector uses labels for presentation and immutable job IDs for transport.
         groups = self.catalog()
         tokens = [job for group in groups for job in group["jobs"]]
@@ -72,7 +109,7 @@ class PerformancePage(unittest.TestCase):
             self.assertEqual(len(group["labels"]), len(group["jobs"]))
             self.assertIn(group["initial"], group["jobs"])
         self.assertEqual(groups[0]["initial"], "AUTO_BUILD_UP_8")
-        for field in ("keyShiftPads", "keyShiftCue", "keyPlayHold", "keyPlayScale", "keyPlayGlide", "keyPlayVocal",
+        for field in ("rollShiftLayer", "keyShiftPads", "keyShiftCue", "keyPlayHold", "keyPlayScale", "keyPlayGlide", "keyPlayVocal",
                       "buildCurve", "buildSpace", "wordPitch", "wordDecay", "relayLatch", "dropGuide", "vocalRadar",
                       "guideA", "guideB", "guideCueA", "guideCueB", "radarBars", "mixMemory", "gigMemory",
                       "streamStemsAuto", "stemsFx", "customPadsSplit"):
@@ -102,6 +139,16 @@ class PerformancePage(unittest.TestCase):
     def test_selection_side_and_optimistic_updates(self):
         self.run_node(r"""
 const original = root.scCustomPads.slice();
+const modes = root.scPadModeSlots.slice();
+assert.equal(root.scRollShiftLayer,false);
+root.scApplyQuery("rollShiftLayer=1");
+assert.equal(root.scRollShiftLayer,true);
+root.scApplyQuery("rollShiftLayer=bad");
+assert.equal(root.scRollShiftLayer,true);
+root.scReadPerformance({roll_shift_layer:"0"},true);
+assert.equal(root.scRollShiftLayer,false);
+assert.deepEqual(root.scPadModeSlots, modes);
+assert.deepEqual(root.scCustomPads, original);
 const draft = {slot:3, pad:0, editRight:false, target:"AUTO_BUILD_UP_8"};
 const assign = bind("assignPad", draft);
 assert.deepEqual(sent, []);

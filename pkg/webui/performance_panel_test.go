@@ -55,12 +55,23 @@ class MutationObserver {
   observe() {}
 }
 const host = new Element('div'), deck = new Element('section'), page = new Element('div');
+const window = {}, tabs = new Element('div'), relay = new Element('button'), menu = new Element('button');
+const settings = ['radar','pair','pair','mix','play'].map(pm => {
+  const group = new Element('div');
+  group.dataset.pm = pm;
+  group.classList = {toggle: (name,on) => {assert.equal(name,'pm-away'); group.away = on;}};
+  return group;
+});
+page.querySelectorAll = selector => {
+  assert.equal(selector,'[data-pm]');
+  return settings;
+};
 host.closest = sel => sel === '.pg' ? page : deck;
 deck.classList = {contains: k => k === 'finding' && deck.finding};
 page.classList = {contains: k => k === 'on' && page.on};
 const document = {
   documentElement: {lang: 'en'}, hidden: false,
-  getElementById: id => id === 'performancePanel' && host,
+  getElementById: id => ({performancePanel:host,performanceTabs:tabs,relaySettings:relay,performanceLink:menu})[id],
   createElement: tag => new Element(tag),
   addEventListener(k,f) { this[k] = f; }
 };
@@ -78,7 +89,9 @@ const clearTimeout = fn => timers.delete(fn);
 `
 
 const performancePanelChecks = `
-const find = fn => [...host.all()].find(fn);
+const find = fn => [...tabs.all(),...host.all()].find(fn);
+const visiblePrefs = () => settings.filter(n=>!n.away).map(n=>n.dataset.pm);
+const count = cls => [...host.all()].filter(n=>n.className===cls).length;
 const group = key => find(n => n.dataset.choice === key);
 const pick = (groupKey,i) => group(groupKey).children[i].onclick();
 const press = name => find(n => n.tag === 'button' && n.textContent === name).onclick();
@@ -104,13 +117,20 @@ const markers = [...'●■○'];
   assert.equal(host.children.length,0);
   lastUI = {board:'PRIME4PLUS'};
   sync();
-  const fold = find(n => n.tag === 'details');
-  assert.ok(fold);
-  fold.open = true;
-  fold.toggle();
   assert.equal(gets.length,0,'inactive page');
   page.on = true;
   sync();
+  assert.deepEqual(visiblePrefs(),['radar'],'no intermediate open step');
+  assert.equal(gets.length,0,'radar off: no automatic requests');
+  assert.ok(host.textContent.includes('radar is off'));
+  relay.click();
+  assert.deepEqual(visiblePrefs(),['pair','pair']);
+  assert.ok(find(n=>n.tag==='section').hidden,'pair preferences need no separate tool');
+  assert.equal(gets.length,0);
+  menu.click();
+  assert.deepEqual(visiblePrefs(),['radar']);
+  press('pNextTrack');
+  assert.deepEqual(visiblePrefs(),[]);
   pick('deck',2);
   pick('mode',0);
   assert.equal(gets.length,1);
@@ -140,7 +160,9 @@ const markers = [...'●■○'];
   assert.equal(timers.size,0,'stop after five retries');
   assert.ok(host.textContent.includes('Refresh to continue'));
 
-  pick('tool',1);
+  lastUI.vocalRadar = true;
+  window.refreshPerformancePanel();
+  press('tVocalRadar');
   await reply('radar?a=1&b=2&bars=16',{ready:false,reason:'pending'});
   assert.equal(timers.size,1);
   document.hidden = true;
@@ -156,14 +178,62 @@ const markers = [...'●■○'];
     clash:[29,30,...Array(14).fill(0)],delayBars:4});
   assert.ok(host.textContent.includes('bars 2'));
   assert.ok(host.textContent.includes('4 bars later'));
-  assert.equal([...host.all()].filter(n=>n.className==='pm-hot').length,1);
+  assert.equal(count('pm-hot'),1);
+
+  // A stopped or unanalysed deck must not erase its partner's usable prefix.
+  const partial = 'radar?a=2&b=1&bars=8';
+  pick('bars',0);
+  await reply(partial,{ready:false,voiceB:[0,74],reasonA:'native',reasonB:'short',delayBars:4});
+  assert.equal(count('pm-none'),1);
+  assert.equal(count('pm-unknown'),6);
+  assert.ok(host.textContent.includes('original Stems') && host.textContent.includes('Shorten'));
+  assert.ok(find(n=>n.getAttribute('aria-label')==='B · D1: 0, 74 · Unknown: 6'));
+  assert.ok(!host.textContent.includes('bars later')&&!host.textContent.includes('No strong overlap'));
+  submit();
+  await reply(partial,{ready:false,voiceA:[30,0,45],voiceB:[60],clash:[30],reasonA:'short',reasonB:'rendering',delayBars:4});
+  assert.equal(count('pm-hot'),1);
+  assert.equal(count('pm-unknown'),5+7+7);
+  assert.ok(!host.textContent.includes('bars later')&&host.textContent.includes('Waiting for Instant Stems'));
+  assert.equal(timers.size,1);
+  lastUI.guideA=3;
+  window.refreshPerformancePanel();
+  assert.equal(timers.size,0);
+  assert.equal(count('pm-hot'),0);
+  const selectedRadar = 'radar?a=3&b=2&bars=16';
+  await reply(selectedRadar,{ready:false,reasonA:'analysis',reasonB:'muted'});
+  assert.equal(count('pm-none'),2);
+  assert.ok(host.textContent.includes('computer helper')&&host.textContent.includes('Unmute'));
+  submit();
+  await reply(selectedRadar,{ready:false,voiceA:[65],reasonA:'short',reasonB:'stale'});
+  assert.ok(host.textContent.includes('One deck available'));
+  assert.equal(count('pm-unknown'),15);
+  submit();
+  await reply(selectedRadar,{ready:false,voiceA:[64],voiceB:[82],clash:[0],reasonA:'short',reasonB:'short'});
+  assert.ok(!host.textContent.includes('No strong overlap'));
+  submit();
+  await reply(selectedRadar,{ready:true,voiceA:[64],voiceB:[82],clash:[0]});
+  assert.equal(count('pm-grid'),0,'invalid complete pair');
+  lastUI.vocalRadar=false;
+  window.refreshPerformancePanel();
+  assert.equal(pending.length,0);
+  submit();
+  await reply(selectedRadar,{ready:false,voiceA:voice,reasonB:'pending'});
+  assert.equal(timers.size,1);
+  deck.finding=true;
+  sync();
+  assert.equal(timers.size,0,'search pauses retries');
+  deck.finding=false;
+  sync();
+  assert.equal(pending.length,0,'manual snapshots never enable radar');
+  assert.equal(writes.length,0);
 
   const point = {deck:1,title:'Intro',positionMs:2400,artist:'A',keyName:'9A',keyOffset:2};
   const journal = {session:100,persistent:true,
     plays:Array.from({length:9},(_,n)=>({...point,id:50-n,at:700-n,title:'Play #'+n})),
     mixes:[{id:90,at:500,from:point,to:{...point,deck:2,title:'Second'},fromEndMs:3400,toEndMs:3400,
       durationMs:1000,bars:0.5,recordingMs:0,events:[{ms:0,deck:1,kind:'parts',value:'9'}]}]};
-  pick('tool',2);
+  press('tMixMemory');
+  assert.deepEqual(visiblePrefs(),['mix']);
   const afterSaveDelay = () => {
     assert.equal(timers.size,1);
     const [fn,ms] = timers.entries().next().value;
@@ -193,7 +263,8 @@ const markers = [...'●■○'];
   };
   await edit('stemsMgrDel','deleteMix',90);
   await edit('Clear mixes','clearMix');
-  pick('tool',3);
+  press('tGigMemory');
+  assert.deepEqual(visiblePrefs(),['play']);
   const delayed = {...journal,pending:true,persistent:false};
   await reply('mix',delayed);
   assert.ok(host.textContent.includes('Waiting to save'));
@@ -220,10 +291,10 @@ const markers = [...'●■○'];
   submit();
   await reply('mix',delayed);
   assert.equal(timers.size,1);
-  pick('tool',0);
+  press('pNextTrack');
   assert.equal(timers.size,0,'switching tools cancels the save check');
-  fold.open = false;
-  fold.toggle();
+  page.on = false;
+  sync();
   await reply(path,{indexing:true,items:[]});
   assert.equal(timers.size,0,'closed tools must stay idle');
   assert.equal(pending.length,0);

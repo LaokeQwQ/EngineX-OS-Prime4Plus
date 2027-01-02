@@ -20,6 +20,10 @@ Run this service on a Mac or PC on the same Wi-Fi / LAN as your deck for high-qu
 5. **A stick or card in the computer:** plug the drive into this computer and start the service. It asks whether to make the Stems of that drive here. This needs neither the deck nor the network, and is the fastest way for a whole library. Stop with Ctrl+C whenever you like; the next start goes on from there. Eject the drive before you unplug it. **Update your decks first:** these Stems play on decks with the EngineX version of this service or a newer one, not with an older EngineX, the official software or Engine DJ.
    - Only some playlists: after the first question it asks which songs. Choose `2` and type the numbers of the playlists (`1,3-5`), or a part of a name to find them. A playlist takes those below it along. The rest of the drive can follow at any other time.
    - Two computers: copy the drive, start one with `--drive <drive> --part 1/2` and the other with `--part 2/2`, then bring them together with `--drive <first> --join <second>` (Windows: `-Drive`, `-Part`, `-Join`).
+   - **PRIME 4+ Vocal Radar, older EngineX renders only:** New desktop renders already carry the analysis. Live separation measures each ready section on the deck. To add missing analysis to older plain EngineX files, back up the drive, connect it to the computer and close Engine DJ. In the extracted installer directory, use the helper's Python (PyAV and NumPy, no separation model). Replace the drive path below:
+     - macOS / Linux: `"$HOME/.enginex-stems/venv/bin/python3" stems/drive_stems.py --drive "/Volumes/STICK" --radar`
+     - Windows PowerShell: `& "$env:USERPROFILE\.enginex-stems\venv\Scripts\python.exe" .\stems\drive_stems.py --drive E:\ --radar`
+     - This only adds a small `.stems.exvr` file beside each eligible render. It never rewrites the audio or the library; native Stems take priority and are skipped. Eject the drive before reconnecting it to the deck.
 6. **You play somewhere else and the computer stays at home:** start the service and choose `4` (or add `--with-tunnel`, Windows: `-WithTunnel`). When all is ready the window shows an address and a password. Enter both in the unit's Web Console under **Live → Cloud login relay**, then choose `Settings → Services → Stems Processing → Server` on the unit, and try one song before you leave. Leave the computer on and the window open; the address is a new one at every start. At the event the unit needs internet, a phone's hotspot is enough: a five-minute song is about 80 MB of data, most of it upload. The way goes through Cloudflare without an account, and only who has the password gets in. Units in the computer's own network find it as always, without a password.
 
 ---
@@ -44,6 +48,10 @@ Run this service on a Mac or PC on the same Wi-Fi / LAN as your deck for high-qu
 5. **把 U 盘或 SD 卡插在电脑上：** 插好磁盘再启动本服务，它会询问是否在这里为该磁盘制作 Stems。这不需要碟机，也不需要网络，整理整个曲库时最快。随时可以按 Ctrl+C 停止，下次从中断处继续。拔出前请先弹出磁盘。**请先升级碟机：** 这些 Stems 只能在装有与本服务相同或更新版本 EngineX 的碟机上播放，旧版 EngineX、官方系统和 Engine DJ 都不能播放。
    - 只做几个歌单：第一个问题之后会问要做哪些歌曲。选 `2`，输入歌单前面的编号（如 `1,3-5`），或输入名称的一部分来查找。歌单会带上它下面的歌单。其余歌曲以后随时可以再做。
    - 两台电脑：先复制磁盘，一台用 `--drive <磁盘> --part 1/2`，另一台用 `--part 2/2`，再用 `--drive <第一个> --join <第二个>` 合并（Windows 上是 `-Drive`、`-Part`、`-Join`）。
+   - **PRIME 4+ 人声雷达，仅旧版 EngineX 分轨需要补分析。** 电脑新生成的离线分轨已含分析；实时分轨会在碟机上按已就绪的片段计算。旧文件无需重新分轨。请先备份磁盘，连接电脑，退出 Engine DJ，在解压后的安装器目录中用分轨助手的 Python 运行（需要 PyAV 和 NumPy，不调用分轨模型）。请替换实际盘符或挂载路径：
+     - macOS / Linux：`"$HOME/.enginex-stems/venv/bin/python3" stems/drive_stems.py --drive "/Volumes/STICK" --radar`
+     - Windows PowerShell：`& "$env:USERPROFILE\.enginex-stems\venv\Scripts\python.exe" .\stems\drive_stems.py --drive E:\ --radar`
+     - 工具仅在兼容的旧版明文分轨旁生成 `.stems.exvr` 小文件，不改音频或曲库；同名原厂分轨优先，工具会跳过。完成后安全弹出，再接回碟机。
 6. **在外演出，电脑留在家里：** 启动本服务并选择 `4`（或加上 `--with-tunnel`，Windows 上是 `-WithTunnel`）。准备好之后，窗口会显示一个地址和一个密码。在碟机的网页控制台 **直播 → 云端登录服务** 填入两者，再在碟机上选择 `设置 → 服务 → Stems 分轨方式 → 服务器`，出门前先用一首歌试一下。电脑要开着，窗口也要开着；每次启动，地址都会变。现场碟机需要网络，手机热点就够用：一首五分钟的歌曲约 80 MB 流量，大部分是上传。连接经过 Cloudflare，不需要账号，只有知道密码才能使用。电脑所在网络里的碟机照旧自动找到它，不需要密码。
 
 ---
@@ -68,6 +76,10 @@ Run this service on a Mac or PC on the same Wi-Fi / LAN as your deck for high-qu
 5. **把隨身碟或 SD 卡插在電腦上：** 插好磁碟再啟動本服務，它會詢問是否在這裡為該磁碟製作 Stems。這不需要播放機，也不需要網路，整理整個曲庫時最快。隨時可以按 Ctrl+C 停止，下次從中斷處繼續。拔出前請先退出磁碟。**請先升級播放機：** 這些 Stems 只能在裝有與本服務相同或更新版本 EngineX 的播放機上播放，舊版 EngineX、官方系統和 Engine DJ 都不能播放。
    - 只做幾個播放清單：第一個問題之後會問要做哪些歌曲。選 `2`，輸入播放清單前面的編號（如 `1,3-5`），或輸入名稱的一部分來尋找。播放清單會帶上它下面的播放清單。其餘歌曲以後隨時可以再做。
    - 兩台電腦：先複製磁碟，一台用 `--drive <磁碟> --part 1/2`，另一台用 `--part 2/2`，再用 `--drive <第一個> --join <第二個>` 合併（Windows 上是 `-Drive`、`-Part`、`-Join`）。
+   - **PRIME 4+ 人聲雷達，僅舊版 EngineX 分軌需要補分析。** 電腦新產生的離線分軌已含分析；即時分軌會在碟機上按已就緒的片段計算。舊檔案不必重新分軌。請先備份磁碟，連接電腦，結束 Engine DJ，在解壓後的安裝程式目錄中用分軌助手的 Python 執行（需要 PyAV 和 NumPy，不呼叫分軌模型）。請替換實際磁碟機代號或掛載路徑：
+     - macOS / Linux：`"$HOME/.enginex-stems/venv/bin/python3" stems/drive_stems.py --drive "/Volumes/STICK" --radar`
+     - Windows PowerShell：`& "$env:USERPROFILE\.enginex-stems\venv\Scripts\python.exe" .\stems\drive_stems.py --drive E:\ --radar`
+     - 工具僅在相容的舊版明文分軌旁產生 `.stems.exvr` 小檔案，不改音訊或曲庫；同名原廠分軌優先，工具會略過。完成後安全退出磁碟，再接回碟機。
 6. **在外演出，電腦留在家裡：** 啟動本服務並選擇 `4`（或加上 `--with-tunnel`，Windows 上是 `-WithTunnel`）。準備好之後，視窗會顯示一個位址和一個密碼。在播放機的網頁主控台 **直播 → 雲端登入服務** 填入兩者，再在播放機上選擇 `設定 → 服務 → Stems 分軌方式 → 伺服器`，出門前先用一首歌試一下。電腦要開著，視窗也要開著；每次啟動，位址都會變。現場播放機需要網路，手機熱點就夠用：一首五分鐘的歌曲約 80 MB 流量，大部分是上傳。連線經過 Cloudflare，不需要帳號，只有知道密碼才能使用。電腦所在網路裡的播放機照舊自動找到它，不需要密碼。
 
 ## Official Engine DJ Stems (bring your own)

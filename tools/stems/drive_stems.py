@@ -7,6 +7,7 @@
   drive_stems.py --drive /Volumes/STICK --part 1/2    half of the songs; another computer takes --part 2/2
   drive_stems.py --drive /Volumes/STICK --join /Volumes/COPY    copies the Stems that another drive with the same library has and this one lacks
   drive_stems.py --drive /Volumes/STICK --list        only says what there is to do
+  drive_stems.py --drive /Volumes/STICK --radar      add .stems.exvr Vocal Radar sidecars to older, plain EngineX files only
   drive_stems.py --songs                              (for enginex-stemsd) the same for songs that units in the network send (#548), see Songs
 
 run-home-worker (.command, .sh, .ps1) installs what this needs and starts it. The model and the quality are the ones the units get from this
@@ -35,9 +36,11 @@ import re
 import select
 import signal
 import sqlite3
+import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -440,7 +443,7 @@ def sound_config(rate):
 
 
 class VocalEnvelope:
-    """Measure the separated vocals on the computer, never on a deck. One byte per eighth of a second, no PCM kept."""
+    """Measure the separated vocals during rendering or offline analysis. One byte per eighth of a second, no PCM kept."""
     MAX_BINS = 2 * 3600 * 8
 
     def __init__(self, rate):
@@ -490,6 +493,15 @@ class VocalEnvelope:
         return bytes(self.levels)
 
 
+def _radar_box(levels, ms, first, last, data):
+    """The same small, packet-bound hint inside a new moov or beside an older file."""
+    if not levels or len(levels) != (ms + 124) // 125 or len(levels) > VocalEnvelope.MAX_BINS or max(levels) > 100:
+        return b''
+    info = struct.pack('>8sII', b'EXVR0001', ms, len(levels))
+    check = zlib.crc32(first + last + struct.pack('>I', data) + levels + info)
+    return box(b'free', levels, info, struct.pack('>I', check))
+
+
 class StemsFile:
     """The MP4 that Engine's own writer makes of a song's parts: one AAC track of eight channels, the encoder's delay in the edit list."""
 
@@ -531,12 +543,9 @@ class StemsFile:
                     box(b'edts', full(b'elst', 0, u(1, ms, FRAME, 0x10000))), media)
         header = full(b'mvhd', 0, u(0, 0, 1000, ms, 0x10000), b'\1\0', bytes(10), turn, bytes(24), u(2))
         # An ignorable child of moov, not a new root or track. Keep all packet offsets and the edit list unchanged.
-        # pkg/webui/performance_radar.go checks the clock, length and packet edges without decoding the sound.
-        extra = b''
-        if levels and len(levels) == (ms + 124) // 125 and len(levels) <= VocalEnvelope.MAX_BINS and max(levels) <= 100:
-            info = b'EXVR0001' + u(ms, len(levels))
-            check = zlib.crc32(self.first + self.last + u(self.data) + levels + info)
-            extra = box(b'free', levels, info, u(check))
+        # pkg/webui/performance_radar_file.go checks the clock, length and packet edges without decoding the sound.
+        extra = _radar_box(levels, ms, self.first, self.last, self.data)
+        if extra:
             tail = 8 + len(header) + len(track) + len(extra)
             if tail > 16 << 20 or (self.limit and len(self.head) + 8 + self.data + tail > self.limit):
                 extra = b''
@@ -589,6 +598,203 @@ def place(lib, name, part, line, made='made.tsv'):
         f.write(line.encode())
         to_the_drive(f)
     folder_to_the_drive(ours)
+
+
+# ---- optional offline radar for older files from this writer
+
+def _radar_index(f):
+    """Only the old, unannotated StemsFile layout. Never hand the input container or a URL to a demuxer."""
+    bad = LeftOut('not a plain EngineX file made by this helper')
+    head = f.read(44)
+    if len(head) != 44 or head[40:] != b'mdat' or f.read(len(MARK)) != MARK:
+        raise bad
+    data = struct.unpack_from('>I', head, 36)[0] - 8
+    length = f.seek(0, os.SEEK_END) - 44 - data
+    if data < 64 or data % 16 or not 128 <= length <= 16 << 20:
+        raise bad
+    f.seek(44 + data)
+    tail = f.read(length)
+    if len(tail) != length:
+        raise bad
+    if tail[-20:-12] == b'EXVR0001':
+        raise LeftOut('embedded analysis already present')
+    # Take only a few candidate fields. Rebuilding the old index below checks every byte,
+    # including one final trak, the PCE, edit, clock, packet offsets and sample tables.
+    try:
+        ms = struct.unpack_from('>I', tail, 32)[0]
+        rate = struct.unpack_from('>I', tail, tail.index(b'mdhd') + 16)[0]
+        at = tail.index(b'stsz') + 12
+        n = struct.unpack_from('>I', tail, at)[0]
+        frames = min(ms * rate // 1000, (n - 1) * FRAME)
+        if rate not in RATES or not 0 < ms <= 125 * VocalEnvelope.MAX_BINS or n < 2 or frames <= (n - 2) * FRAME:
+            raise bad
+        sizes = struct.unpack_from('>%dI' % n, tail, at + 4)
+    except (ValueError, struct.error):
+        raise bad
+    if sum(sizes) != data or any(not 32 <= s <= 8192 or s % 16 for s in sizes):
+        raise bad
+    old = StemsFile(io.BytesIO(), rate)
+    old.sizes, old.data = sizes, data
+    old.finish(frames)
+    if old.f.getvalue() != head + tail:
+        raise bad
+    f.seek(44 + data - 32)
+    last = f.read(32)
+    f.seek(44)
+    first = f.read(32)
+    f.seek(44)
+    return rate, frames, sizes, (ms, first, last, data)
+
+
+def _radar_levels(f, rate, frames, sizes):
+    """Read one marked AAC packet at a time. The first stereo pair is vocals, not a downmix."""
+    import av
+    decoder = av.CodecContext.create('aac', 'r')
+    decoder.extradata = sound_config(rate)
+    packed = av.AudioResampler(format='flt', layout='octagonal', rate=rate)
+    radar = VocalEnvelope(rate)
+    for i, size in enumerate(sizes):
+        packet = f.read(size)
+        if len(packet) != size or not packet.startswith(MARK):
+            raise LeftOut('incomplete or unmarked packet')
+        decoded = decoder.decode(av.Packet(packet[len(MARK):]))
+        if len(decoded) != 1:
+            raise LeftOut('unexpected AAC packet')
+        a = decoded[0]
+        if (a.samples != FRAME or a.sample_rate != rate or len(a.layout.channels) != 8
+                or a.layout.name != 'octagonal' or getattr(a, 'is_corrupt', False)):
+            raise LeftOut('unexpected AAC frame size, rate or channel layout')
+        if i == 0:  # The edit list skips one frame of AAC encoder delay.
+            continue
+        # Older PyAV cannot expose eight planar channels; convert to packed floats, never remix.
+        out, = packed.resample(a)
+        y = out.to_ndarray().reshape(FRAME, 8).T
+        radar.feed(y.reshape(4, 2, FRAME)[:, :, :frames - radar.frames])
+    return radar.finish(frames)
+
+
+def _radar_stat(path, directory=False, optional=False):
+    try:
+        s = os.lstat(path)
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if not kind(s.st_mode) or (os.name == 'nt' and s.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise LeftOut('not a regular file or directory')
+    return s
+
+
+def _radar_stamp(s):
+    return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) if s else None
+
+
+@contextlib.contextmanager
+def _radar_open(path, expected):
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0))
+    with open(path, 'rb', opener=opener) as f:
+        if _radar_stamp(os.fstat(f.fileno())) != expected:
+            raise LeftOut('file changed')
+        yield f
+
+
+def _radar_sidecar(path, check_folders):
+    side = path + '.exvr'
+    before = _radar_stamp(_radar_stat(path))
+    existing = _radar_stamp(_radar_stat(side, optional=True))
+    with _radar_open(path, before) as f:
+        rate, frames, sizes, clock = _radar_index(f)
+        if existing:
+            with _radar_open(side, existing) as old:
+                blob = old.read(VocalEnvelope.MAX_BINS + 29)
+            if not 28 < len(blob) <= VocalEnvelope.MAX_BINS + 28 or blob[4:8] != b'free' or blob[-20:-12] != b'EXVR0001':
+                raise LeftOut('unrecognized existing sidecar')
+            if blob == _radar_box(blob[8:-20], *clock):
+                return False
+        try:
+            levels = _radar_levels(f, rate, frames, sizes)
+        except (ValueError, RuntimeError, AttributeError, TypeError, EOFError, OverflowError) as e:
+            raise LeftOut('AAC decoding failed (%s)' % type(e).__name__) from e
+    box_data = _radar_box(levels, *clock)
+    if not box_data:
+        raise LeftOut('incomplete analysis')
+    check_folders()
+    folder = os.path.dirname(path)
+    if free(folder) < KEEP_FREE + len(box_data):
+        raise Stop('Not enough space on the drive for more Vocal Radar data.')
+    tmp = tempfile.NamedTemporaryFile(dir=folder, prefix='.radar-', delete=False)
+    try:
+        with tmp:
+            tmp.write(box_data)
+            to_the_drive(tmp)
+            written = os.fstat(tmp.fileno())
+        check_folders()
+        if not os.path.samestat(written, _radar_stat(tmp.name)):
+            raise LeftOut('temporary file changed')
+        if _radar_stamp(_radar_stat(path)) != before or _radar_stamp(_radar_stat(side, optional=True)) != existing:
+            raise LeftOut('file changed')
+        os.replace(tmp.name, side)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp.name)
+        raise
+    folder_to_the_drive(folder)
+    return True
+
+
+def radar_drive(drive):
+    """Read only our files. Do not open any song, receipt, library database or native Stems file."""
+    from collections import Counter
+    drive = os.path.abspath(drive)
+    _radar_stat(drive, directory=True)
+    for lib in (os.path.join(drive, 'Engine Library'), drive):
+        try:
+            _radar_stat(lib, directory=True)
+            _radar_stat(os.path.join(lib, 'Database2'), directory=True)
+            _radar_stat(os.path.join(lib, 'Database2', 'm.db'))
+            break
+        except FileNotFoundError:
+            continue
+    else:
+        raise Stop('No Engine library on this drive.')
+    ours, native = os.path.join(lib, OURS), os.path.join(lib, 'Stems')
+    roots = [drive, lib, os.path.dirname(ours), ours]
+    dirs = [_radar_stat(d, directory=True) for d in roots]
+
+    def native_stamp():
+        return _radar_stamp(_radar_stat(native, directory=True, optional=True))
+
+    def check_folders():
+        if not all(os.path.samestat(s, _radar_stat(d, directory=True)) for s, d in zip(dirs, roots)) or native_stamp() != unit:
+            raise Stop('Drive or native Stems changed. Eject the drive and try again.')
+
+    with alone(lib):
+        unit = native_stamp()
+        skip = {n.lower() for n in os.listdir(native)} if unit else set()
+        names = {}
+        for name in os.listdir(ours):
+            if re.fullmatch(r'[1-9][0-9]{0,18} [0-9A-Za-z_-]+\.stems', name):
+                if name.lower() in names:
+                    skip.add(name.lower())  # two different files under a single name
+                names[name.lower()] = name
+        made, skipped = 0, Counter()
+        for key, name in sorted(names.items()):
+            if key in skip:
+                skipped['native render or ambiguous name'] += 1
+                continue
+            check_folders()
+            try:
+                if _radar_sidecar(os.path.join(ours, name), check_folders):
+                    made += 1
+                else:
+                    skipped['sidecar already current'] += 1
+            except LeftOut as e:
+                skipped[str(e)] += 1
+        for reason, n in skipped.most_common():
+            say('  %d skipped: %s.' % (n, reason))
+        return made
 
 
 # ---- the work
@@ -1129,6 +1335,7 @@ def offer(wait=60.0, drive_only=False):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--drive', help='the drive (or the folder that holds "Engine Library")')
+    p.add_argument('--radar', action='store_true', help='add Vocal Radar for older EngineX renders, without re-rendering or altering them')
     p.add_argument('--better', action='store_true', help='also make High Stems for songs that have other ones')
     p.add_argument('--quality', choices=('high', 'standard'), help='default: High when it is installed on this computer')
     p.add_argument('--part', default='1/1', metavar='N/OF', help='only this share of the songs, e.g. 1/2')
@@ -1143,6 +1350,25 @@ def main(argv=None):
     for f in (sys.stdout, sys.stderr):
         if hasattr(f, 'reconfigure'):
             f.reconfigure(errors='replace')  # a title that this console has no letters for
+    if a.radar:
+        if not a.drive or any((a.better, a.quality, a.playlists, a.part != '1/1', a.join, a.list,
+                               a.offer, a.drive_only, a.songs, a.songs_check)):
+            p.error('--radar needs --drive and cannot be combined with other operations')
+        try:
+            import av, numpy  # noqa: F401  (do not start a model, a worker or an installer)
+        except ImportError:
+            say('Vocal Radar needs PyAV and NumPy on this computer.')
+            return 1
+        try:
+            made = radar_drive(a.drive)
+            say('Vocal Radar: %d sidecar(s) written. Original files unchanged.' % made)
+            return 0
+        except (Stop, LeftOut, OSError) as e:
+            say(e)
+            return 1
+        except KeyboardInterrupt:
+            say('Stopped.')
+            return 130
     if a.offer:
         try:
             offer(drive_only=True) if a.drive_only else offer()

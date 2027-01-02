@@ -18,21 +18,25 @@ def performance_guide_slot(q: str, deck_expr: str) -> str:
         objectName: "EngineX_PerformanceGuide"
         anchors.fill: parent
         readonly property int deckNo: Number(@DECK@) || 0
-        active: parent.visible && width >= 68 && typeof root !== "undefined" && root && !!root.scGuideEnabled &&
-                (deckNo === root.scGuideA || deckNo === root.scGuideB)
+        // The grouped four-deck header may shrink this slot to 50 px.
+        // Keep the text threshold and use only the local strip in the narrow slot.
+        readonly property bool configured: typeof root !== "undefined" && root && !!root.scGuideEnabled &&
+                                           (deckNo === root.scGuideA || deckNo === root.scGuideB)
+        readonly property bool compactRadar: width >= 50 && width < 68 && configured && root.scVocalRadar
+        active: parent.visible && width >= 68 && configured || parent.visible && compactRadar
         visible: active && !!item && item.hasHint
         sourceComponent: Item {
             Component.onCompleted: { root.scGuideViewers++ }
             Component.onDestruction: { if (typeof root !== "undefined" && root && root.scGuideViewers > 0) root.scGuideViewers-- }
-            readonly property bool hasHint: hint.text !== ""
+            readonly property bool hasHint: scGuideSlot.compactRadar ? voice.length > 0 : hint.text !== ""
             readonly property var radar: root.scGuideRadar
-            readonly property var voice: !radar ? null : scGuideSlot.deckNo === root.scGuideA ? radar.voiceA : radar.voiceB
-            readonly property int bars: radar ? radar.bars : 0
+            readonly property var voice: root.scGuideVoice(scGuideSlot.deckNo)
+            readonly property int bars: radar && voice.length ? radar.bars : 0
             Text {
                 id: hint
                 width: parent.width
                 height: parent.height - (parent.bars ? 4 : 0)
-                text: root.scGuideText(scGuideSlot.deckNo)
+                text: scGuideSlot.compactRadar ? "" : root.scGuideText(scGuideSlot.deckNo)
                 textFormat: Text.PlainText
                 font.pixelSize: 14
                 minimumPixelSize: 10
@@ -47,11 +51,10 @@ def performance_guide_slot(q: str, deck_expr: str) -> str:
                 model: parent.bars
                 delegate: Rectangle {
                     x: Math.floor(parent.width * index / Math.max(1, parent.bars))
-                    y: parent.height - 3
+                    y: scGuideSlot.compactRadar ? (parent.height - height) / 2 : parent.height - height
                     width: Math.max(1, Math.floor(parent.width * (index + 1) / Math.max(1, parent.bars)) - x - 1)
-                    height: 3
-                    color: !parent.radar || !parent.voice ? "transparent" :
-                           parent.radar.clash[index] >= 30 ? "#ff6849" : parent.voice[index] >= 30 ? "#56daca" : "#55616b"
+                    height: scGuideSlot.compactRadar ? 8 : 3
+                    color: root.scGuideColor(scGuideSlot.deckNo, index)
                 }
             }
         }

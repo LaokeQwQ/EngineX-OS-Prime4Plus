@@ -10,7 +10,6 @@
   // Same language order as LANGS in index.html; use t() for shared controls.
   const words = {
     tools: ['Live tools & set history','演出工具与记录','演出工具與紀錄','Herramientas e historial de sesión'],
-    next: ['Next Track','下一首','下一首','Siguiente pista'],
     loading: ['Reading…','读取中…','讀取中…','Leyendo…'],
     failed: ['Could not read the deck. Refresh to retry.','未能读取设备，请刷新重试。','未能讀取裝置，請重新整理再試。','No se pudo leer el equipo. Prueba a actualizar.'],
     deck: ['Reference deck','参考盘','參考盤','Deck de referencia'],
@@ -43,11 +42,22 @@
     clear: ['No strong overlap predicted','未预测到明显的人声重叠','未預測到明顯的人聲重疊','No se prevén cruces intensos'],
     delay: ['Try starting B {0} bars later.','建议将 B 盘推迟 {0} 小节进入。','建議將 B 盤延後 {0} 小節進入。','Prueba a iniciar B {0} compases más tarde.'],
     pending: ['Reading vocal analysis…','正在读取人声分析…','正在讀取人聲分析…','Leyendo el análisis de voz…'],
-    missing: ['Both decks need vocal analysis.','两盘都需要有效的人声分析。','兩盤都需要有效的人聲分析。','Ambos decks necesitan análisis de voz.'],
-    tempo: ['Both decks need a BPM.','两盘都需要有效的 BPM。','兩盤都需要有效的 BPM。','Ambos decks necesitan un tempo.'],
-    muted: ['Vocals muted','人声已静音','人聲已靜音','Voz silenciada'],
-    transport: ['Forecast unavailable in this playback mode.','当前播放状态不支持预测。','目前播放狀態不支援預測。','No hay previsión en este modo de reproducción.'],
-    stale: ['Waiting for deck data. Load both tracks and turn on Vocal Radar.','等待设备状态，请载入两首歌并启用人声雷达。','等待裝置狀態，請載入兩首歌並啟用人聲雷達。','Esperando datos. Carga las dos pistas y activa el radar vocal.'],
+    missing: ['No matching Stems. Load a track with EngineX Stems or use Instant Stems.','没有匹配的分轨。请载入有 EngineX 分轨的曲目，或使用即时分轨。','沒有相符的分軌。請載入有 EngineX 分軌的曲目，或使用即時分軌。','No hay stems coincidentes. Carga una pista con stems de EngineX o usa stems instantáneos.'],
+    native: ['The original Stems file has no EngineX vocal analysis. Use a track with analyzed EngineX Stems.','原厂分轨不含 EngineX 人声分析。请使用带分析的 EngineX 分轨曲目。','原廠分軌不含 EngineX 人聲分析。請使用帶分析的 EngineX 分軌曲目。','El archivo original no contiene el análisis vocal de EngineX. Usa una pista con stems de EngineX analizados.'],
+    analysis: ['Vocal analysis missing or unreadable. Analyze the track with the updated computer helper.','人声分析缺失或无法读取。请用新版电脑助手分析这首歌。','人聲分析缺少或無法讀取。請用新版電腦助手分析這首歌。','Falta el análisis vocal o no se puede leer. Analiza la pista con el asistente actualizado en el ordenador.'],
+    short: ['Not enough complete bars left. Shorten the preview or move earlier in the track.','剩余完整小节不足，请缩短预览或移至曲目更早的位置。','剩餘完整小節不足，請縮短預覽或移到曲目較早的位置。','No quedan suficientes compases completos. Acorta la vista previa o retrocede en la pista.'],
+    rendering: ['Waiting for Instant Stems. Keep the paired computer online.','正在等待即时分轨，请保持配对电脑在线。','正在等候即時分軌，請保持配對電腦在線。','Esperando los stems instantáneos. Mantén conectado el ordenador vinculado.'],
+    tempo: ['Check the track BPM and beat grid.','请检查曲目 BPM 和节拍网格。','請檢查曲目 BPM 和節拍網格。','Comprueba el tempo y la rejilla de la pista.'],
+    muted: ['Unmute the vocal stem.','请取消人声分轨静音。','請取消人聲分軌靜音。','Activa el stem vocal.'],
+    transport: ['Wait for the track to load, then exit loop, scratch or cue preview.','请等曲目载入并退出循环、搓盘或预听。','請等曲目載入並退出循環、刷碟或預聽。','Espera a que cargue la pista. Sal del loop, scratch o preescucha.'],
+    stale: ['No deck data yet. Load a track or check the selected deck.','未收到盘状态，请载入曲目或确认盘号。','尚無碟盤狀態，請載入曲目或確認盤號。','Aún no hay datos. Carga una pista o comprueba el deck elegido.'],
+    partialRadar: ['Partial analysis · Striped cells are unknown, not silence.','仅显示已有分析。斜纹表示未知，不代表无人声。','僅顯示已有分析。斜紋表示未知，不代表無人聲。','Análisis parcial. El rayado indica datos desconocidos, no silencio.'],
+    singleRadar: ['One deck available. Overlap needs two.','单盘人声强度可用，两盘都有数据后再对比重叠。','單盤人聲強度可用，兩盤都有資料後再比較重疊。','Actividad vocal de un deck. Se necesitan dos para comparar.'],
+    noRadar: ['No vocal data yet','还没有可用的人声数据','尚無可用的人聲資料','Aún no hay datos de voz'],
+    unknown: ['Unknown','未知','未知','Sin datos'],
+    preview: ['Preview only · no changes saved','仅预览，不改盘号','僅預覽，不改盤號','Solo vista previa · no se guardan cambios'],
+    reset: ['Use saved pair','恢复已选双盘','恢復已選雙盤','Usar el par guardado'],
+    radarOff: ['On-deck radar is off. Refresh for a single snapshot or switch it on above.','机身人声雷达已关闭。可点刷新查看一次快照，或打开上方开关。','機身人聲雷達已關閉。可按重新整理查看一次快照，或開啟上方開關。','El radar del equipo está desactivado. Pulsa Actualizar para una lectura o actívalo arriba.'],
     session: ['Set since {0}','本场开始于 {0}','本場開始於 {0}','Sesión desde {0}'],
     saving: ['Waiting to save…','待保存…','待儲存…','Pendiente de guardar…'],
     saved: ['Kept across restarts','重启后保留','重新啟動後保留','Se conserva al reiniciar'],
@@ -97,9 +107,9 @@
   const memory = () => tab === 'mix' || tab === 'play';
   const deckIDs = [1, 2, 3, 4];
   const selected = { deck: 0, mode: 'stay', bpm: '', key: '' };
-  let card, fold, summary, tabs, controls, status, results, manual, submit;
+  let card, tabs, controls, status, results, manual, submit, preview;
   let settings, memoryNote;
-  let active = false, tab = 'next', locale, offset = 0;
+  let active = false, tab = 'radar', locale, offset = 0;
   let generation = 0, timer, reading, writing = false;
 
   function mount() {
@@ -111,30 +121,39 @@
       '#performancePanel .pm-row summary {padding:4px 0}',
       '#performancePanel .pm-row summary small {font-weight:400}',
       '#performancePanel .chips {margin:6px 0 12px}',
-      '#performancePanel .chip {flex:1 1 auto;justify-content:center;padding:8px}',
-      '#performancePanel .pm-tabs .chip {flex:1 1 44%}',
+      '#performancePanel .chip {flex:1 1 auto;justify-content:center;padding:8px;min-height:44px}',
+      '#performancePanel summary {cursor:pointer;padding:8px 0;overflow-wrap:anywhere}',
+      '#performancePanel .pm-grid .pm-unknown {background:repeating-linear-gradient(135deg,transparent 0 3px,var(--dim) 3px 5px);height:100%;opacity:.45}',
+      '#performancePanel .pm-grid .pm-none {height:auto;min-height:32px;font-size:14px;color:var(--dim);align-items:center}',
       '#performancePanel .pm-grid {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:6px 10px;margin:12px 0;font-variant-numeric:tabular-nums}',
-      '#performancePanel .pm-grid div {display:flex;align-items:end;gap:2px;height:32px}',
-      '#performancePanel .pm-grid i {flex:1;min-height:2px;border-radius:3px;background:var(--a)}',
-      '#performancePanel .pm-grid i:nth-child(4n+5) {margin-left:3px}',
+      '#performancePanel .pm-grid div {display:flex;align-items:flex-end;gap:1px;height:32px}',
+      '#performancePanel .pm-grid i {flex:1;min-width:0;min-height:2px;border-radius:3px;background:var(--a)}',
+      '#performancePanel .pm-grid i:nth-child(4n+5) {margin-left:clamp(0px,1vw,3px)}',
       '#performancePanel .pm-grid i.pm-hot {background:var(--c0)}'
     ].join('\n');
     card = add(host, 'section', undefined, 'card slab');
-    fold = add(card, 'details');
-    summary = add(fold, 'summary');
-    tabs = add(fold, 'div', undefined, 'pm-tabs');
-    controls = add(fold, 'form');
+    tabs = document.getElementById('performanceTabs');
+    controls = add(card, 'form');
     controls.onsubmit = e => { e.preventDefault(); offset = 0; refresh(); };
-    status = small(fold, '');
+    status = small(card, '');
     status.setAttribute('role', 'status');
-    results = add(fold, 'div');
+    results = add(card, 'div');
     // Never replace a card while the user is inspecting it, paging or confirming an edit.
     results.addEventListener('click', () => { if (memory()) clearTimeout(timer); });
-    fold.addEventListener('toggle', sync);
+    // Keep the original page URL for bookmarks. A direct link from Relay
+    // targets its pair controls; the deck menu always leads to radar.
+    for (const [id, tool] of [['relaySettings', 'pair'], ['performanceLink', 'radar']]) {
+      document.getElementById(id).addEventListener('click', () => {
+        if (tab === tool) return;
+        tab = tool;
+        offset = 0;
+        if (visible()) render();
+      }, true);
+    }
   }
 
   function pairChanged() {
-    const config = [lastUI.guideA, lastUI.guideB, lastUI.radarBars].join(':');
+    const config = [lastUI.guideA, lastUI.guideB, lastUI.radarBars, !!lastUI.vocalRadar].join(':');
     if (settings === config) return false;
     settings = config;
     selected.a = Number(lastUI.guideA) || 1;
@@ -161,7 +180,8 @@
 
   function render() {
     tabs.replaceChildren();
-    const labels = { next: tr('next'), radar: t('tVocalRadar'), mix: t('tMixMemory'), play: t('tGigMemory') };
+    const labels = { radar: t('tVocalRadar'), pair: t('pDeckPair'), next: t('pNextTrack'),
+      mix: t('tMixMemory'), play: t('tGigMemory') };
     choices(tabs, 'tool', tr('tools'), Object.keys(labels), tab, key => labels[key], value => {
       tab = value;
       offset = 0;
@@ -175,8 +195,16 @@
     return join(tr('how'), tr('memory') + ': ' + t(enabled === false ? 'off' : 'on'));
   }
 
-  function renderControls() {
+  function renderControls(openPreview = false) {
+    cancel();
+    // Keep all settings in the deck search. Outside search, show only the
+    // controls belonging to this tool; never duplicate a setting in a form.
+    for (const group of page.querySelectorAll('[data-pm]')) group.classList.toggle('pm-away', group.dataset.pm !== tab);
     controls.replaceChildren();
+    results.replaceChildren();
+    status.textContent = '';
+    card.hidden = tab === 'pair';
+    if (card.hidden) return;
     if (tab === 'next') {
       choices(controls, 'deck', tr('deck'), [0, ...deckIDs], selected.deck,
         n => n ? 'D' + n : t('stemsTargetAuto'), n => { selected.deck = n; refresh(); });
@@ -204,23 +232,28 @@
       }
       small(controls, tr('hint'));
     } else if (tab === 'radar') {
+      const pair = 'A · D' + selected.a + ' / B · D' + selected.b;
+      preview = add(controls, 'details');
+      preview.open = openPreview;
+      add(preview, 'summary', join(pair, selected.bars + ' ' + tr('bars'), tr('preview')));
+      // These optional overrides are for the browser only. The persistent
+      // selectors under Deck pair still swap A/B in a single settings write.
       for (const side of ['a', 'b']) {
         const other = side === 'a' ? 'b' : 'a';
-        choices(controls, side, side.toUpperCase(), deckIDs, selected[side],
+        choices(preview, side, side.toUpperCase(), deckIDs, selected[side],
           n => side.toUpperCase() + ' · D' + n, n => {
-            // A and B must differ. Selecting the other deck swaps the pair.
-            if (selected[other] === n) {
-              selected[other] = selected[side];
-              selected[side] = n;
-              renderControls();
-            } else {
-              selected[side] = n;
-              refresh();
-            }
+            if (selected[other] === n) selected[other] = selected[side];
+            selected[side] = n;
+            renderControls(true);
           });
       }
-      choices(controls, 'bars', tr('bars'), [8, 16, 32], selected.bars,
-        n => n + ' ' + tr('bars'), n => { selected.bars = n; refresh(); });
+      choices(preview, 'bars', tr('bars'), [8, 16, 32], selected.bars,
+        n => n + ' ' + tr('bars'), n => { selected.bars = n; renderControls(true); });
+      button(preview, tr('reset'), () => {
+        settings = undefined;
+        pairChanged();
+        renderControls();
+      });
     } else {
       const note = add(controls, 'details');
       memoryNote = add(note, 'summary', captureInfo());
@@ -235,7 +268,8 @@
     }
     submit = add(controls, 'button', tab === 'next' ? tr('match') : t('netRefreshBtn'), 'btn wide');
     submit.type = 'submit';
-    refresh();
+    if (tab === 'radar' && !lastUI.vocalRadar && !openPreview) status.textContent = tr('radarOff');
+    else refresh();
   }
 
   function nextResults(data) {
@@ -258,34 +292,71 @@
     return data.indexing === true;
   }
 
-  // Render the snapshot as aligned bar strips. Height is strength, not a probability.
+  // Each row is a prefix of *known* bars. A missing cell is not zero.
   function radarResults(data) {
-    if (!data.ready) {
-      const { reason } = data;
-      status.textContent = tr(['pending', 'missing', 'tempo', 'muted', 'transport', 'stale'].includes(reason) ? reason : 'failed');
-      return reason === 'pending';
+    const { a, b, bars } = selected;
+    const { voiceA = [], voiceB = [], clash = [], reasonA, reasonB, reason } = data;
+    const valid = series => Array.isArray(series) && series.length <= bars &&
+      series.every(v => Number.isInteger(v) && v >= 0 && v <= 100);
+    if (typeof data.ready !== 'boolean' || (data.a ?? a) !== a || (data.b ?? b) !== b || (data.bars ?? bars) !== bars ||
+        ![voiceA, voiceB, clash].every(valid) || clash.length !== Math.min(voiceA.length, voiceB.length) ||
+        data.ready !== (clash.length === bars)) {
+      status.textContent = tr('failed');
+      return false;
     }
+
     const hot = [];
-    const grid = add(results, 'div', undefined, 'pm-grid');
-    for (const [name, series] of [['A · D' + data.a, data.voiceA], ['B · D' + data.b, data.voiceB], [tr('overlap'), data.clash]]) {
+    const known = ['stale', 'tempo', 'muted', 'transport', 'pending', 'rendering', 'short', 'native', 'analysis', 'missing'];
+    const why = code => tr(known.includes(code) ? code : 'failed');
+    function draw(name, series, issue) {
       small(grid, name);
+      if (!series.length) {
+        add(grid, 'div', why(issue), 'pm-none');
+        return;
+      }
       const strip = add(grid, 'div');
       strip.setAttribute('role', 'img');
-      strip.setAttribute('aria-label', name + ': ' + series.join(', '));
-      series.forEach((value, i) => {
+      const tail = series.length < bars ? ' · ' + tr('unknown') + ': ' + (bars - series.length) : '';
+      strip.setAttribute('aria-label', name + ': ' + series.join(', ') + tail);
+      for (let i = 0; i < bars; i++) {
         const cell = add(strip, 'i');
-        cell.title = name + ' · ' + (i + 1) + ': ' + value + '/100';
+        const prefix = name + ' · ' + (i + 1) + ': ';
+        if (i >= series.length) {
+          cell.className = 'pm-unknown';
+          cell.title = prefix + tr('unknown');
+          continue;
+        }
+        const value = series[i];
+        cell.title = prefix + value + '/100';
         cell.style.height = value + '%';
         cell.style.opacity = value ? '1' : '.25';
-        if (series === data.clash && value >= 30) {
+        if (series === clash && value >= 30) {
           cell.className = 'pm-hot';
           hot.push(i + 1);
         }
-      });
+      }
+      if (tail && series !== clash) small(results, join(name, why(issue)));
     }
-    status.textContent = hot.length ? tr('clash', hot.join(', ')) : tr('clear');
-    if (data.delayBars > 0) add(results, 'b', tr('delay', data.delayBars));
-    small(results, tr('forecast', new Date().toLocaleTimeString(document.documentElement.lang)));
+
+    const either = voiceA.length || voiceB.length;
+    // Older firmware only supplied a pair-wide reason. Don't assign it to
+    // both decks when there is no way of telling which one needs attention.
+    if (!either && !reasonA && !reasonB) {
+      status.textContent = why(reason);
+      return reason === 'pending' || reason === 'rendering';
+    }
+    const grid = add(results, 'div', undefined, 'pm-grid');
+    draw('A · D' + a, voiceA, reasonA);
+    draw('B · D' + b, voiceB, reasonB);
+    if (clash.length) draw(tr('overlap'), clash);
+    const incomplete = [voiceA, voiceB].some(s => s.length && s.length < bars);
+    status.textContent = join(!either && tr('noRadar'), either && !clash.length && tr('singleRadar'),
+      incomplete && tr('partialRadar'), hot.length ? tr('clash', hot.join(', ')) : data.ready && tr('clear'));
+    if (data.ready && Number.isInteger(data.delayBars) && data.delayBars > 0 && data.delayBars <= 8) {
+      add(results, 'b', tr('delay', data.delayBars));
+    }
+    if (either) small(results, tr('forecast', new Date(data.at || Date.now()).toLocaleTimeString(document.documentElement.lang)));
+    return [reasonA, reasonB].some(code => code === 'pending' || code === 'rendering');
   }
 
   function eventLabel({ ms, deck, kind, value }) {
@@ -383,7 +454,7 @@
   }
 
   function visible() {
-    return !!fold?.open && !document.hidden && !host.hidden && !section.hidden &&
+    return !document.hidden && !host.hidden && !section.hidden &&
       page.classList.contains('on') && !section.classList.contains('finding') &&
       lastUI?.board === 'PRIME4PLUS';
   }
@@ -455,7 +526,6 @@
   function sync() {
     if (!card && !host.hidden && lastUI?.board === 'PRIME4PLUS') mount();
     if (!card) return;
-    if (locale !== lang) summary.textContent = tr('tools');
     if (visible()) {
       const pair = pairChanged();
       if (!active || locale !== lang || (pair && tab === 'radar')) render();
@@ -463,11 +533,14 @@
       active = true;
     } else {
       if (active) {
+        // A snapshot taken before hiding this page is no longer current.
+        if (reading) reading.path = null;
         cancel();
         results.replaceChildren();
         status.textContent = '';
       }
       active = false;
+      settings = undefined;
     }
     locale = lang;
   }
@@ -480,5 +553,7 @@
   }
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
   document.addEventListener('visibilitychange', sync);
+  // showUI can update an already visible pair without changing a DOM flag.
+  window.refreshPerformancePanel = sync;
   sync();
 })();

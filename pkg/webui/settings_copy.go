@@ -69,7 +69,7 @@ var copyUINumbers = map[string]func(float64) bool{
 // Only the Mix/Gig switches belong here, never the local performance journal.
 func copyPerformanceKey(key string) bool {
 	switch key {
-	case "keyPlayHold", "keyPlayScale", "keyPlayGlide", "keyPlayVocal",
+	case "rollShiftLayer", "keyPlayHold", "keyPlayScale", "keyPlayGlide", "keyPlayVocal",
 		"buildCurve", "buildSpace", "wordPitch", "wordDecay", "relayLatch",
 		"streamStemsAuto", "mixMemory", "gigMemory", "dropGuide", "vocalRadar",
 		"guideA", "guideB", "guideCueA", "guideCueB", "radarBars":

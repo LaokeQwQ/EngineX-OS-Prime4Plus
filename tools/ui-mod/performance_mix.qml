@@ -56,6 +56,34 @@
         }
         return s
     }
+    // 5.4 uses both trackId=7 and trackId=7%20<library UUID>. A
+    // translator can instead carry a universal ID: the high bits are
+    // a device slot, never part of the local Track.id.
+    function scMixTrackId(d, uri) {
+        if (/^streaming:\/\//i.test(uri)) return 0
+        const q = uri.indexOf("?")
+        const query = q < 0 ? "" : uri.substring(q).split("#", 1)[0]
+        const track = /[?&]trackId=([^&]*)/i.exec(query)
+        if (track) {
+            const id = /^([1-9][0-9]{0,15})(?:(?:%20| )([0-9A-Za-z-]{1,64}))?$/.exec(track[1])
+            if (!id || Number(id[1]) > 9007199254740991) return 0
+            if (id[2]) {
+                const db = /[?&]databaseUuid=([0-9A-Za-z-]{1,64})(?:&|$)/i.exec(query)
+                if (!db || db[1].toLowerCase() !== id[2].toLowerCase()) return 0
+            }
+            return Number(id[1])
+        }
+        const p = root.scTr("/Engine/Deck" + d + "/Track/TrackId")
+        const raw = p && p.string ? /^([1-9][0-9]{0,15})(?!\d)/.exec(String(p.string)) : null
+        return raw && Number(raw[1]) <= 9007199254740991 ? Number(raw[1]) % 281474976710656 : 0
+    }
+    // Match the auto-renderer's choice of source; no raw streaming URL,
+    // provider metadata or query parameters cross the mix feed.
+    function scMixStreamId(uri, net) {
+        const source = /^streaming:\/\//i.test(uri) ? uri : net
+        const id = /^streaming:\/\/TIDAL\/Track\/([1-9][0-9]{0,15})$/i.exec(source)
+        return id && Number(id[1]) <= 9007199254740991 ? Number(id[1]) : 0
+    }
     function scMixSample(d) {
         if (!root.scRemoteLocal(d) || root.scShadowHeldBy(d)) return null
         // Empty decks need just two cached flags. Do not force the much
@@ -82,12 +110,11 @@
         // Extract local library IDs, not the URI. Never send a stream URL,
         // its query, or a recording's filename, even to the loopback API.
         const uri = loaded ? (g.uri.string || "") : "", net = loaded ? (g.net.string || "") : ""
-        const uuid = /[?&]databaseUuid=([0-9A-Za-z-]{1,64})(?:&|$)/i.exec(uri)
-        let id = /[?&]trackId=([0-9]{1,16})(?:&|$)/i.exec(uri)
-        if (!id && loaded) {
-            const p = root.scTr(deck + "/Track/TrackId")
-            id = p && p.string ? /^([0-9]{1,16})(?!\d)/.exec(String(p.string)) : null
-        }
+        const stream = /^streaming:\/\//i.test(uri) || /^streaming:\/\//i.test(net)
+        const id = loaded ? root.scMixTrackId(d, uri) : 0
+        const query = uri.indexOf("?") < 0 ? "" : uri.substring(uri.indexOf("?")).split("#", 1)[0]
+        const conflict = !id && /[?&]trackId=/i.test(query)
+        const uuid = stream || conflict ? null : /[?&]databaseUuid=([0-9A-Za-z-]{1,64})(?:&|$)/i.exec(query)
         const out = {
             deck: d, playing: playing, cue: !!preview && Number(preview.value) > 0, audible: up && loaded && sr > 0,
             songLoading: !!g.loading.state, scratch: !!(g.touch.state || g.platterTouch.state),
@@ -99,9 +126,14 @@
             positionMs: sr > 0 ? Math.round((g.position.unnormalized || 0) * 1000 / sr) : 0,
             durationMs: sr > 0 ? Math.round((g.length.unnormalized || 0) * 1000 / sr) : 0,
             pitch: parseFloat(g.shown.string) || 0, bpm: bpm, currentBpm: current,
-            trackId: id ? Number(id[1]) : 0, uuid: uuid ? uuid[1] : ""
+            trackId: id, uuid: uuid ? uuid[1] : ""
         }
-        if (net.length <= 1024 && /^net:\/\/[{}0-9a-f-]+\/[^/?#]+\/[^?#]+$/i.test(net) &&
+        if (loaded && g.stemmed.state) out.fileStems = true
+        if (stream) {
+            const streamId = root.scMixStreamId(uri, net)
+            if (streamId) out.streamId = streamId
+        }
+        if (!stream && !conflict && net.length <= 1024 && /^net:\/\/[{}0-9a-f-]+\/[^/?#]+\/[^?#]+$/i.test(net) &&
             !/[\\\r\n]|(?:token|secret|key|signature|password|auth)\s*=/i.test(net)) out.net = net
         if (loaded && (root.scMixMemory || root.scGigMemory || root.scVocalRadar)) {
             const names = ["Vocal", "Melody", "Bass", "Drums"]

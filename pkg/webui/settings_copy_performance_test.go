@@ -24,13 +24,13 @@ func TestSettingsCopyPerformance(t *testing.T) {
 		return v, fields
 	}
 	src, incoming := fixture(`{
-		"keyPlayHold":false,"keyPlayScale":"minor","keyPlayGlide":"short","keyPlayVocal":true,
+		"rollShiftLayer":true,"keyPlayHold":false,"keyPlayScale":"minor","keyPlayGlide":"short","keyPlayVocal":true,
 		"buildCurve":"late","buildSpace":true,"wordPitch":0,"wordDecay":false,"relayLatch":true,
 		"streamStemsAuto":false,"mixMemory":false,"gigMemory":true,"dropGuide":true,"vocalRadar":false,
 		"guideA":2,"guideB":1,"guideCueA":8,"guideCueB":4,"radarBars":32
 	}`)
 	dst, original := fixture(`{
-		"keyPlayHold":true,"keyPlayScale":"major","keyPlayGlide":"long","keyPlayVocal":false,
+		"rollShiftLayer":false,"keyPlayHold":true,"keyPlayScale":"major","keyPlayGlide":"long","keyPlayVocal":false,
 		"buildCurve":"early","buildSpace":false,"wordPitch":-5,"wordDecay":true,"relayLatch":false,
 		"streamStemsAuto":true,"mixMemory":true,"gigMemory":false,"dropGuide":false,"vocalRadar":true,
 		"guideA":1,"guideB":2,"guideCueA":1,"guideCueB":3,"radarBars":8
@@ -79,7 +79,7 @@ func TestSettingsCopyPerformanceValidation(t *testing.T) {
 	var dst uiSettings
 	dst.GuideA, dst.GuideB = 1, 2
 	for _, raw := range []string{
-		`{"keyPlayHold":"true"}`, `{"keyPlayScale":"blues"}`, `{"keyPlayGlide":"fast"}`, `{"keyPlayVocal":1}`,
+		`{"rollShiftLayer":1}`, `{"keyPlayHold":"true"}`, `{"keyPlayScale":"blues"}`, `{"keyPlayGlide":"fast"}`, `{"keyPlayVocal":1}`,
 		`{"buildSpace":null}`, `{"buildCurve":"fast"}`, `{"wordPitch":1}`, `{"wordDecay":"true"}`,
 		`{"relayLatch":0}`, `{"streamStemsAuto":"yes"}`, `{"mixMemory":{"mixes":[]}}`, `{"gigMemory":[]}`,
 		`{"vocalRadar":1}`, `{"dropGuide":null}`, `{"radarBars":24}`, `{"guideCueA":0}`, `{"guideCueB":9}`,

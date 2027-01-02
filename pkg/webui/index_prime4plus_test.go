@@ -126,7 +126,7 @@ ctx.fetch=async(url,opts={})=>{
  run("Object.assign(wpCrop,{img:{},nw:2000,nh:800,ox:-5000,oy:200});wpCropClamp()");
  assert.equal(run('wpCrop.ox'),-720);assert.equal(run('wpCrop.oy'),0);
  // Opening or editing the panel never enables a performance pad, Drop Guide or Radar.
- for(const k of ['keyPlayHold','keyPlayVocal','buildSpace','wordDecay','relayLatch','dropGuide','vocalRadar'])assert.equal(toggle(k).checked,false,k);
+ for(const k of ['rollShiftLayer','keyPlayHold','keyPlayVocal','buildSpace','wordDecay','relayLatch','dropGuide','vocalRadar'])assert.equal(toggle(k).checked,false,k);
  for(const k of ['mixMemory','gigMemory','streamStemsAuto'])assert.equal(toggle(k).checked,true,k);
  for(const [k,v] of Object.entries({keyPlayScale:'chromatic',keyPlayGlide:'off',buildCurve:'even',wordPitch:'0',guideA:'1',guideB:'2',guideCueA:'1',guideCueB:'1',radarBars:'16'})){
   assert.equal(el(k).value,v,k);assert.equal(typeof el(k).onchange,'function',k);
@@ -135,11 +135,26 @@ ctx.fetch=async(url,opts={})=>{
  assert(el('guideCueARow').hidden&&el('guideCueBRow').hidden&&el('radarBarsRow').hidden);
  assert(html.includes('<script defer src="/performance_panel.js"></script>')&&html.includes('<script defer src="/performance_scenes.js"></script>'));
  const paintPrefs=()=>run('showUI('+JSON.stringify(ui)+')');
+ assert(!el('rollShiftLayerRow').hidden&&el('rollShiftMap').hidden&&!el('performanceTabs').hidden);
+ // The physical Shift + ROLL layer is independent of Custom and Echo.
+ ui.rollShiftLayer=true;ui.stemsFx=false;paintPrefs();
+ assert(toggle('rollShiftLayer').checked&&!el('rollShiftMap').hidden&&el('rollShiftNotice').hidden);
+ assert(el('customPadsRow').hidden);
+ for(const [key,value,msg] of [['performanceMode','club','rollLayerStandard'],['featuresOff',['stems'],'cpStemRollOff'],
+                               ['featuresOff',['dsp-guards'],'cpStemRollDsp'],['safeMode',true,'safeModeApply']]){
+  ui[key]=value;paintPrefs();
+  assert(!el('rollShiftNotice').hidden&&toggle('rollShiftLayer').checked);
+  assert.equal(el('rollShiftNotice').textContent,run("t('"+msg+"')"));
+  delete ui[key];
+ }
+ ui.rollShiftLayer=false;paintPrefs();
+ assert(el('rollShiftMap').hidden&&el('rollShiftNotice').hidden);
  Object.assign(ui,{dropGuide:true,vocalRadar:true,keyShiftPads:false,keyPlayVocal:true,mixMemory:false,gigMemory:false,streamStemsAuto:false});paintPrefs();
- assert(el('keyPlayScaleRow').hidden&&!el('guideCueARow').hidden&&!el('guideCueBRow').hidden&&!el('radarBarsRow').hidden);
+ assert(el('keyShiftCueRow').hidden&&el('keyPlayScaleRow').hidden&&!el('guideCueARow').hidden&&!el('guideCueBRow').hidden&&!el('radarBarsRow').hidden);
  for(const k of ['mixMemory','gigMemory','streamStemsAuto'])assert.equal(toggle(k).checked,false,k);
  ui.keyShiftPads=true;paintPrefs();
  assert.equal(el('keyPlayVocalHint').textContent,run("t('cpNoFx')"));
+ assert(!el('keyShiftCueRow').hidden);
  assert.equal(el('keyShiftCue').disabled,true);
  const priorCue=el('keyShiftCue').value;
  ui.keyPlayVocal=false;paintPrefs();
@@ -148,10 +163,13 @@ ctx.fetch=async(url,opts={})=>{
  ui.keyPlayVocal=true;paintPrefs();
  for(const [k,v,query] of [['guideA','2','guideA=2&guideB=1'],['guideB','1','guideA=2&guideB=1'],['guideB','4','guideA=1&guideB=4'],
                             ['keyPlayScale','minor'],['keyPlayGlide','long'],['buildCurve','early'],['wordPitch','-12'],['guideCueA','8'],['guideCueB','5'],['radarBars','32']]){
-  calls.length=0;el(k).value=v;await el(k).onchange();
+  calls.length=0;el(k).value=v;const write=el(k).onchange();
+  if(k==='guideA'||k==='guideB')assert(el('guideA').disabled&&el('guideB').disabled);
+  await write;
+  assert(!el('guideA').disabled&&!el('guideB').disabled);
   assert(calls.includes('POST /api/ui?'+(query||k+'='+v)),k);
  }
- for(const k of ['keyPlayHold','keyPlayVocal','buildSpace','wordDecay','relayLatch','dropGuide','vocalRadar','mixMemory','gigMemory','streamStemsAuto']){
+ for(const k of ['rollShiftLayer','keyPlayHold','keyPlayVocal','buildSpace','wordDecay','relayLatch','dropGuide','vocalRadar','mixMemory','gigMemory','streamStemsAuto']){
   calls.length=0;const button=toggle(k),next=!button.checked;button.checked=next;await button.onchange();
   assert(calls.includes('POST /api/ui?'+k+'='+(next?1:0)),k);
  }
@@ -223,7 +241,8 @@ ctx.fetch=async(url,opts={})=>{
  assert.equal(picker[3].textContent,run("t('cpStemRollHint')"));
  ui.featuresOff=['stems'];select(3);
  assert.equal(picker[3].textContent,run("t('cpStemRollOff')"));
- ui.board='PRIME4';select(3);
+ ui.rollShiftLayer=true;ui.board='PRIME4';select(3);
+ assert(el('rollShiftLayerRow').hidden&&el('rollShiftMap').hidden&&el('performanceTabs').hidden);
  assert(!pick('cpBuildUp')&&!pick('cpLastWord')&&!pick('cpRelay'));
  assert(el('performancePanel').hidden&&el('performanceScenes').hidden&&el('keyPlayHoldRow').hidden&&el('streamStemsAutoRow').hidden);
  assert(!pick('cpDrumRoll')&&!pick('cpVocalRoll')&&pick('cpRoll')&&pick('cpFx'));

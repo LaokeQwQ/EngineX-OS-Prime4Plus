@@ -145,6 +145,9 @@ type mixInput struct {
 	TrackID     int64   `json:"trackId"`
 	UUID        string  `json:"uuid"`
 	Net         string  `json:"net"`
+	// Transient witnesses only. Never retain a URL or put these in the journal.
+	StreamID  int64 `json:"streamId,omitempty"`
+	FileStems bool  `json:"fileStems,omitempty"`
 }
 
 type mixFeed struct {
@@ -171,7 +174,8 @@ func (d mixInput) sameSong(prev mixInput) bool {
 	return d.Deck == prev.Deck && d.Title == prev.Title && d.Artist == prev.Artist &&
 		(d.TrackID == 0 || prev.TrackID == 0 || d.TrackID == prev.TrackID) &&
 		(d.UUID == "" || prev.UUID == "" || d.UUID == prev.UUID) &&
-		(d.Net == "" || prev.Net == "" || d.Net == prev.Net)
+		(d.Net == "" || prev.Net == "" || d.Net == prev.Net) &&
+		(d.StreamID == 0 || prev.StreamID == 0 || d.StreamID == prev.StreamID)
 }
 
 func (d mixInput) seek(prev mixInput, gap time.Duration) bool {
