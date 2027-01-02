@@ -74,6 +74,7 @@
 | 切回标准模式 | 停播后进入 **设置 → 设备 → 性能**。极速模式下直接点 **设置 → 设备** 首行的 **性能模式**，选 **标准**，按提示重启。 |
 
 - **开机与菜单**：PRIME 4+ 内置默认使用 **初音未来** 影片（1280 × 800、20 fps、静音、9.4 秒）。主界面就绪就切入。OTA 保留已选的自定义画面和关闭状态，影片接管失败时显示同款静帧，不回到麦田。标准模式下拖动控制中心仍跟手，松开或反向时按剩余距离调整过渡时间。
+- **电脑安装器**：专版只显示 PRIME 4+（JC11S），Windows、macOS 和 Linux 都带图形界面。自动匹配安装器旁的签名包时会核对完整修订号。已装专版可直接 OTA，无需重装。
 - **播放优先**：后台调度在播放或加载开始时及时让路，实时分轨分块解码。
 - **rekordbox U 盘**：修复短时间内反复改星或清空星级时，因两次编辑落在同一秒而漏写最后一次评分的问题。
 
@@ -309,6 +310,10 @@ Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same
 **PRIME 4+ edition 5.4.0.6-r4:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer**. Press Shift + ROLL and release Shift for vocals above and drums below. Hold Shift + pad 5, 6, 7 or 8 to build up over 4, 8, 16 or 32 beats (AutoBuildUp). Release the pad to stop. Both follow Quantize. No remapping needed. **Profile → Playback → A/B Radar** shows the current vocal level during playback of original Engine DJ Stems. Previews require a beat grid and vocal analysis. Choose Instant Stems and processing options in **Profile → Library → Stems**.
 
 **Startup film:** This edition defaults to Hatsune Miku (1280 × 800, silent, 20 fps, 9.4 s). The main screen takes over when ready. OTA keeps your custom scene or disabled film.
+
+**Desktop installer:** Already on this edition? Use OTA. For a first install, connect one PRIME 4+ only, unpack the installer for your platform and check the full release tag in the header.
+
+Windows: `EngineX-Installer-GUI.bat` · macOS: `EngineX-Installer-GUI.command` · Linux: `./enginex-installer-gui.sh`
 
 <sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition. Paths may differ: on this edition use Settings → Mixer → DVS for timecode and Settings → Mixer → EQ for Output EQ.</sub>
 
@@ -1059,7 +1064,7 @@ Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same
 
 <details><summary>Upstream instructions and downloads (not the PRIME 4+ edition)</summary>
 
-1. **Download the file for your model.** One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX installer on a computer.
+1. **Download the file for your model.** One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX Desktop Installer: it opens a guided GUI, finds the deck and shows progress, with no command line needed.
 2. **Put it on the unit.** First generation: copy it to a USB stick and open `Settings → About / Update → Firmware Update Mode → Options → USB/SD`. Second generation: update it to the official Engine OS 5.4.0 first, take out USB sticks and SD cards, connect it to a computer and run the installer, which unlocks it and writes the file. The first unlock erases the internal storage, so back it up.
 3. **Update on the screen from then on.** Connect the unit to the network and tap `Settings → About / Update → Update`. Music, library and settings are kept.
 <!-- intro:end install -->
@@ -1073,7 +1078,7 @@ Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same
 - [macOS Intel](https://github.com/Cd1s/EngineX-OS/releases/download/v5.4.0.6/EngineX-Installer-5.4.0.6-macos-amd64.zip)
 - [Linux x86_64](https://github.com/Cd1s/EngineX-OS/releases/download/v5.4.0.6/EngineX-Installer-5.4.0.6-linux-amd64.tar.gz)
 
-Update stock Gen-2 decks to official Engine OS `5.4.0+` first, unplug USB/SD drives, and back up internal music (first-time USB unlock erases internal storage). Unzip and run `Install-EngineX.bat` / `.command` / `./install-enginex.sh`. On `PRIME 4 G2` and `SYSTEM ONE`, power off and back on when writing finishes.
+Update stock Gen-2 decks to official Engine OS `5.4.0+` first, unplug USB/SD drives, and back up internal music (first-time USB unlock erases internal storage). Unzip and double-click `Install-EngineX.bat` / `EngineX-Installer-GUI.bat` / `.command`, or `./install-enginex.sh` / `./enginex-installer-gui.sh`, for the guided graphical installer: it finds the deck over USB or Wi-Fi/LAN and needs no command line. Use `--cli` for terminal mode. On `PRIME 4 G2` and `SYSTEM ONE`, power off and back on when writing finishes.
 
 #### 2. First-Generation Models — Direct USB Stick (`*-Update.img`)
 
@@ -1106,7 +1111,7 @@ Once unlocked with `EngineX-Installer`, update from a USB stick below or tap **S
 
 ### Going back to the official system
 
-Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: run `Restore-Official-Firmware` from the installer folder.
+Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: use the graphical installer's restore action or run `Restore-Official-Firmware` from the installer folder.
 
 ## Help and support
 

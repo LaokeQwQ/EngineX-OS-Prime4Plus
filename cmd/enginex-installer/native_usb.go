@@ -234,6 +234,9 @@ func transferProgress(o *options) proto.ProgressFunc {
 		percent := int(p.Sent * 100 / p.Total)
 		if p.Phase != lastPhase || percent != lastPercent {
 			fmt.Fprintf(o.Out, "%s: %d/%d bytes (%d%%)\n", p.Phase, p.Sent, p.Total, percent)
+			if o.OnProgress != nil {
+				o.OnProgress(p.Phase, p.Sent, p.Total)
+			}
 			lastPhase, lastPercent = p.Phase, percent
 		}
 	}

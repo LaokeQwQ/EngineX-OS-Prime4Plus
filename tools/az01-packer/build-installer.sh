@@ -9,13 +9,20 @@ set -eu
 V=$1
 OUT=$(cd "$2" && pwd)
 N=$V
+TAG=
 if [ -f "$OUT/RELEASE-TAG.txt" ]; then
-	N=$(cat "$OUT/RELEASE-TAG.txt")
+	TAG=$(cat "$OUT/RELEASE-TAG.txt")
+	N=$TAG
 	case $N in
 	"v$V") N=$V ;;
 	"v$V-r"[1-9]|"v$V-r"[1-9][0-9]) N=$V-r$(printf %02d "${N#"v$V-r"}") ;;
 	*) echo "$OUT holds $N, not version $V" >&2; exit 2 ;;
 	esac
+fi
+ldflags="-X main.installerVersion=$V"
+if [ "${PRIME4PLUS_INSTALLER:-0}" = 1 ]; then
+	[ -n "$TAG" ] || { echo "PRIME 4+ installer requires RELEASE-TAG.txt" >&2; exit 2; }
+	ldflags="$ldflags -X main.primeInstallerTag=$TAG"
 fi
 cd "$(dirname "$0")/../.."
 W=$(mktemp -d)
@@ -33,7 +40,7 @@ for t in linux-amd64 macos-amd64 macos-arm64 windows-amd64; do
 	fi
 	d=$W/$t
 	mkdir -p "$d/stems" "$d/third_party"
-	CGO_ENABLED=0 GOOS=$goos GOARCH=$arch go build -trimpath -ldflags "-X main.installerVersion=$V" -o "$d/$exe" ./cmd/enginex-installer
+	CGO_ENABLED=0 GOOS=$goos GOARCH=$arch go build -trimpath -ldflags "$ldflags" -o "$d/$exe" ./cmd/enginex-installer
 	CGO_ENABLED=0 GOOS=$goos GOARCH=$arch go build -trimpath -o "$d/stems/$stemsd" ./cmd/enginex-stemsd
 	# legacy_names.py: both Python helpers import it at start and stop without it.
 	cp tools/az01-packer/az01_packer.py tools/az01-packer/legacy_names.py tools/az01-packer/host-install-userdata.py tools/az01-packer/host-install-fastboot.sh "$d/"
@@ -52,7 +59,8 @@ for t in linux-amd64 macos-amd64 macos-arm64 windows-amd64; do
 		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./enginex-installer "$@"\n' >"$d/install-enginex.sh"
 		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./enginex-installer --detect\n' >"$d/Detect-EngineX.sh"
 		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./enginex-installer --restore-stock "$@"\n' >"$d/Restore-Official-Firmware.sh"
-		chmod 755 "$d/Detect-EngineX.sh" "$d/install-enginex.sh" "$d/Restore-Official-Firmware.sh"
+		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexec ./enginex-installer --gui "$@"\n' >"$d/enginex-installer-gui.sh"
+		chmod 755 "$d/Detect-EngineX.sh" "$d/install-enginex.sh" "$d/Restore-Official-Firmware.sh" "$d/enginex-installer-gui.sh"
 		tar --owner=0 --group=0 -C "$d" -czf "$OUT/EngineX-Installer-$N-$t.tar.gz" .
 		continue
 		;;
@@ -60,7 +68,8 @@ for t in linux-amd64 macos-amd64 macos-arm64 windows-amd64; do
 		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexport ENGINEX_LAUNCHER=1\n./enginex-installer "$@"\nrc=$?\nif [ -t 0 ]; then printf "Press Enter to close..."; read answer; fi\nexit "$rc"\n' >"$d/Install-EngineX.command"
 		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexport ENGINEX_LAUNCHER=1\n./enginex-installer --detect\nrc=$?\nif [ -t 0 ]; then printf "Press Enter to close..."; read answer; fi\nexit "$rc"\n' >"$d/Detect-EngineX.command"
 		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexport ENGINEX_LAUNCHER=1\n./enginex-installer --restore-stock "$@"\nrc=$?\nif [ -t 0 ]; then printf "Press Enter to close..."; read answer; fi\nexit "$rc"\n' >"$d/Restore-Official-Firmware.command"
-		chmod 755 "$d/Detect-EngineX.command" "$d/Install-EngineX.command" "$d/Restore-Official-Firmware.command"
+		printf '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\nexport ENGINEX_LAUNCHER=1\n./enginex-installer --gui "$@"\n' >"$d/EngineX-Installer-GUI.command"
+		chmod 755 "$d/Detect-EngineX.command" "$d/Install-EngineX.command" "$d/Restore-Official-Firmware.command" "$d/EngineX-Installer-GUI.command"
 		mkdir "$d/stems/icons"
 		for n in LAN SD REMOTE; do # one double-click for each way to make Stems, with its picture (Andrea Piccione, discussion 554)
 			cp "tools/stems/STEMS-$n.command" "$d/stems/"
@@ -73,7 +82,8 @@ for t in linux-amd64 macos-amd64 macos-arm64 windows-amd64; do
 		printf '@echo off\r\nsetlocal\r\nset "ENGINEX_LAUNCHER=1"\r\ncd /d "%%~dp0" || exit /b 1\r\nenginex-installer.exe %%*\r\nset "rc=%%errorlevel%%"\r\npause\r\nexit /b %%rc%%\r\n' >"$d/Install-EngineX.bat"
 		printf '@echo off\r\nsetlocal\r\nset "ENGINEX_LAUNCHER=1"\r\ncd /d "%%~dp0" || exit /b 1\r\nenginex-installer.exe --detect\r\nset "rc=%%errorlevel%%"\r\npause\r\nexit /b %%rc%%\r\n' >"$d/Detect-EngineX.bat"
 		printf '@echo off\r\nsetlocal\r\nset "ENGINEX_LAUNCHER=1"\r\ncd /d "%%~dp0" || exit /b 1\r\nenginex-installer.exe --restore-stock %%*\r\nset "rc=%%errorlevel%%"\r\npause\r\nexit /b %%rc%%\r\n' >"$d/Restore-Official-Firmware.bat"
-		chmod 644 "$d/Detect-EngineX.bat" "$d/Install-EngineX.bat" "$d/Restore-Official-Firmware.bat"
+		printf '@echo off\r\nsetlocal\r\nset "ENGINEX_LAUNCHER=1"\r\ncd /d "%%~dp0" || exit /b 1\r\nenginex-installer.exe --gui %%*\r\nset "rc=%%errorlevel%%"\r\npause\r\nexit /b %%rc%%\r\n' >"$d/EngineX-Installer-GUI.bat"
+		chmod 644 "$d/Detect-EngineX.bat" "$d/Install-EngineX.bat" "$d/Restore-Official-Firmware.bat" "$d/EngineX-Installer-GUI.bat"
 		;;
 	esac
 	python3 -I - "$d" "$OUT/EngineX-Installer-$N-$t.zip" <<'EOF'

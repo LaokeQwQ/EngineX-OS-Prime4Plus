@@ -56,7 +56,28 @@ const (
 var installerVersion = "dev" // set by build-installer.sh
 var installerExecutable = os.Executable
 
+// Only set by the PRIME 4+ packaging job. Keep installerVersion numeric:
+// it is also the base version used for package file names.
+var primeInstallerTag string
+
+func primeInstaller() bool { return primeInstallerTag != "" }
+
+func guiVersion() string {
+	if primeInstaller() {
+		return primeInstallerTag
+	}
+	return installerVersion
+}
+
 // options are the flags plus the seams the tests point at real local things.
+type promptRequest struct {
+	Kind             string
+	Destructive      bool
+	TitleZH, TitleEN string
+	BodyZH, BodyEN   string
+	Placeholder      string
+}
+
 type options struct {
 	Bundle, Backup, Key, Password string
 	SSHHostKey                    string
@@ -69,6 +90,13 @@ type options struct {
 	RestoreStock                  bool
 	SetupBackend                  bool
 	Detect                        bool
+	GUI, CLI, NoOpen              bool
+	GUIAddr                       string
+	OnSay                         func(zh, en string)
+	OnProgress                    func(phase string, done, total int64)
+	OnPrompt                      func(context.Context, promptRequest) (string, error)
+	OnPhase                       func(phase string)
+	runCtx                        context.Context
 	HTTP                          *http.Client
 	USB                           usb.Backend
 	AirDAddr, EAASAddr            string        // StageLinQ and EAAS UDP listen addresses
@@ -161,6 +189,9 @@ func (o *options) hint(key, zh, en string) {
 var sayMu sync.Mutex
 
 func (o *options) say(zh, en string) {
+	if o.OnSay != nil {
+		o.OnSay(zh, en)
+	}
 	sayMu.Lock()
 	defer sayMu.Unlock()
 	fmt.Fprintf(o.Out, "%s\n  %s\n", zh, en)
@@ -192,7 +223,14 @@ const firstGenGuide = `=========================================================
   Keep the deck powered on and on the same Wi-Fi / LAN as this computer; it is found and installed automatically.
 ==================================================================`
 
-func (o *options) guide() { fmt.Fprintln(o.Out, firstGenGuide) }
+func (o *options) guide() {
+	if primeInstaller() {
+		o.say("仅限 PRIME 4+（JC11S，原厂 Engine OS 5.4.0+）。请只连接这一台碟机，使用同一局域网或 USB-B 更新模式。",
+			"PRIME 4+ only (JC11S, stock Engine OS 5.4.0+). Connect only this deck, on the same LAN or in USB-B update mode.")
+		return
+	}
+	fmt.Fprintln(o.Out, firstGenGuide)
+}
 
 // ---- boards -----------------------------------------------------------------
 
@@ -761,6 +799,31 @@ func download(ctx context.Context, o *options, url, wantSHA, dest string) error 
 	return downloadLimit(ctx, o, url, wantSHA, dest, bundleMaxDown+gen2ImgHeader)
 }
 
+type guiProgressWriter struct {
+	w           io.Writer
+	o           *options
+	done, total int64
+	lastPercent int
+	last        time.Time
+}
+
+func (p *guiProgressWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	p.done += int64(n)
+	if p.o != nil && p.o.OnProgress != nil && (p.total <= 0 || int(p.done*100/p.total) != p.lastPercent || time.Since(p.last) > 250*time.Millisecond) {
+		p.lastPercent = int(p.done * 100 / max64(p.total, 1))
+		p.last = time.Now()
+		p.o.OnProgress("download", p.done, p.total)
+	}
+	return n, err
+}
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 func downloadLimit(ctx context.Context, o *options, url, wantSHA, dest string, limit int64) error {
 	if wantSHA == "" {
 		return errors.New("download refused: missing SHA-256")
@@ -796,7 +859,11 @@ func downloadOne(ctx context.Context, o *options, targetURL string, idx, total i
 	}
 	defer os.Remove(part)
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, limit+1))
+	var dst io.Writer = io.MultiWriter(f, h)
+	if o.OnProgress != nil {
+		dst = &guiProgressWriter{w: dst, o: o, total: resp.ContentLength}
+	}
+	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
@@ -947,6 +1014,9 @@ func ownVersionPackage(o *options, prefix string) (string, error) {
 	}
 	if o.release, err = verifyCached(path); err != nil {
 		return "", err
+	}
+	if primeInstaller() && o.release != primeInstallerTag {
+		return "", fmt.Errorf("本地安装包为 %s，请将 %s 安装器和对应的签名包放入同一独立目录 / local package and installer revisions differ; use a separate folder for each release", o.release, primeInstallerTag)
 	}
 	o.say("使用安装器同版本的本地文件 "+filepath.Base(path), "Using the local package matching this installer: "+filepath.Base(path))
 	return path, nil
@@ -1153,7 +1223,44 @@ func parseCompatible(out string) (code string, m model, gen2, ok bool) {
 	return "", model{}, false, false
 }
 
+// A PRIME 4+ release carries one device image. Treat an incompatible or
+// ambiguous selection as a hard stop, even if the user skips the GUI.
+// Discovery is only a hint: the actual board is checked again separately.
+func checkInstallerModel(m model) error {
+	if primeInstaller() && m.Prefix != gen2Boards["jc11s"].Prefix {
+		return fmt.Errorf("此安装器仅支持 PRIME 4+（JC11S），无法用于 %s / PRIME 4+ only; nothing flashed", m.Name)
+	}
+	return nil
+}
+
+func checkInstallerDecks(decks []deck) error {
+	if !primeInstaller() {
+		return nil
+	}
+	count := 0
+	for _, d := range decks {
+		if !d.Known && !d.FromEAAS {
+			continue
+		}
+		if d.Known && !(d.FromEAAS && d.Board == "") {
+			count++
+		}
+		for _, code := range []string{d.Board, d.UIBoard} {
+			if code != "" && boardCode(code) != "jc11s" {
+				return fmt.Errorf("发现非 PRIME 4+ 型号 %q，请仅连接一台 PRIME 4+ / connect only a PRIME 4+ (JC11S); nothing flashed", code)
+			}
+		}
+	}
+	if count > 1 {
+		return errors.New("局域网中发现多台碟机，请仅连接一台 PRIME 4+ / multiple decks found; connect only one PRIME 4+")
+	}
+	return nil
+}
+
 func modeA(ctx context.Context, o *options, d deck) error {
+	if err := checkInstallerDecks([]deck{d}); err != nil {
+		return err
+	}
 	label := fmt.Sprintf("%s (%s)", d.Name, d.IP)
 	// An EAAS beacon does not prove this is a deck. Even a matching HTTP response
 	// must not upgrade this hint into permission to send SSH credentials (#164).
@@ -1189,6 +1296,9 @@ func modeA(ctx context.Context, o *options, d deck) error {
 	code, m, gen2, ok := parseCompatible(out)
 	if !ok {
 		return fmt.Errorf("%s: 未知型号 / unknown board %q", label, strings.TrimSpace(out))
+	}
+	if err := checkInstallerModel(m); err != nil {
+		return err
 	}
 	if (d.Board != "" && boardCode(d.Board) != code) || (d.UIBoard != "" && d.UIBoard != code) {
 		return fmt.Errorf("%s: LAN model mismatch with device tree (%s); nothing flashed", label, code)
@@ -1415,6 +1525,9 @@ func firewallHint(o *options) {
 
 // modeAB: a stock deck is on the LAN but has no SSH. Ask the user to put it in fastboot and wait.
 func modeAB(ctx context.Context, o *options, d deck) error {
+	if err := checkInstallerDecks([]deck{d}); err != nil {
+		return err
+	}
 	name := d.Name
 	if name == "" {
 		name = "EngineX"
@@ -1505,8 +1618,23 @@ func sshPublicKey(o *options) string {
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
 
-func confirm(o *options, zh, en string) error {
+func confirmPrompt(o *options, destructive bool, titleZH, titleEN, zh, en string) error {
 	if o.Yes {
+		return nil
+	}
+	if o.OnPrompt != nil {
+		ctx := o.runCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		ans, err := o.OnPrompt(ctx, promptRequest{Kind: "confirm", Destructive: destructive, TitleZH: titleZH, TitleEN: titleEN, BodyZH: zh, BodyEN: en})
+		if err != nil {
+			return err
+		}
+		ans = strings.ToLower(strings.TrimSpace(ans))
+		if ans != "yes" && ans != "y" {
+			return errors.New("已取消，没有刷写任何东西 / cancelled, nothing flashed")
+		}
 		return nil
 	}
 	o.say(zh+" 输入 yes 继续：", en+" Type yes to continue:")
@@ -1514,6 +1642,10 @@ func confirm(o *options, zh, en string) error {
 		return errors.New("已取消，没有刷写任何东西 / cancelled, nothing flashed")
 	}
 	return nil
+}
+
+func confirm(o *options, zh, en string) error {
+	return confirmPrompt(o, false, "确认操作", "Confirm operation", zh, en)
 }
 
 // readLine reads one answer line through one shared reader, so a second question gets the next line.
@@ -1549,8 +1681,33 @@ func confirmStockBase(o *options) error {
 	if o.Yes {
 		return nil
 	}
-	o.say("首次安装前，碟机必须已在运行官方 Engine OS 5.4.0 或更新版本；更早的原厂系统（例如 5.3.0 或 5.0.x）写入 EngineX 后无法开机。请输入碟机正常开机时「设置 → 关于 / 更新」显示的版本号（例如 5.4.0）：",
-		"Before a first install the deck must already run official Engine OS 5.4.0 or newer; on older stock firmware (for example 5.3.0 or 5.0.x) it does not boot once EngineX is written. Type the version Settings → About / Update shows on the running deck (for example 5.4.0):")
+	stockZH := "首次安装前，碟机必须已在运行官方 Engine OS 5.4.0 或更新版本；更早的原厂系统（例如 5.3.0 或 5.0.x）写入 EngineX 后无法开机。请输入碟机正常开机时「设置 → 关于 / 更新」显示的版本号（例如 5.4.0）："
+	stockEN := "Before a first install the deck must already run official Engine OS 5.4.0 or newer; on older stock firmware (for example 5.3.0 or 5.0.x) it does not boot once EngineX is written. Type the version Settings → About / Update shows on the running deck (for example 5.4.0):"
+	if o.OnPrompt != nil {
+		ctx := o.runCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		for tries := 0; tries < 3; tries++ {
+			answer, err := o.OnPrompt(ctx, promptRequest{Kind: "stock_version", TitleZH: "检查原厂版本", TitleEN: "Check stock firmware", BodyZH: stockZH, BodyEN: stockEN, Placeholder: "5.4.0"})
+			if err != nil {
+				return err
+			}
+			answer = strings.TrimSpace(answer)
+			if answer == "" {
+				continue
+			}
+			if stockVersionRE.FindString(answer) == "" {
+				continue
+			}
+			if !stockBaseOK(answer) {
+				return errors.New("碟机原厂系统低于 5.4.0：请先用 Denon DJ 官方更新工具把碟机升级到 Engine OS 5.4.0 或更新版本，再运行本安装器；没有刷写任何东西 / the deck's stock firmware is older than 5.4.0; update it first; nothing flashed")
+			}
+			return nil
+		}
+		return errors.New("未输入版本号 / no version entered; nothing flashed")
+	}
+	o.say(stockZH, stockEN)
 	var answer string
 	for tries := 0; tries < 3; tries++ {
 		var eof bool
@@ -1579,8 +1736,7 @@ func confirmStockBase(o *options) error {
 }
 
 func confirmFreshData(o *options, partition string) error {
-	return confirm(o, "即将刷写全新的 "+partition+" 分区：碟机内置存储上的所有音乐、曲库和设置将被清空（外接 U 盘/SD 卡不受影响）。引导程序无法读取备份，本工具无法先备份；如需保留数据，请取消并在碟机正常开机时备份。解锁后后续升级请使用 OTA，保留数据。",
-		"This flashes a brand-new "+partition+" partition: ALL music, library and settings on the deck's internal storage are erased (USB drives and SD cards are not). The bootloader cannot read a backup; this tool cannot back up first. Cancel and back up from the running deck if you need to keep them. After unlocking, use OTA for later updates to keep your data.")
+	return confirmPrompt(o, true, "确认清空内置存储", "Confirm internal storage erase", "即将刷写全新的 "+partition+" 分区：碟机内置存储上的所有音乐、曲库和设置将被清空（外接 U 盘/SD 卡不受影响）。引导程序无法读取备份，本工具无法先备份；如需保留数据，请取消并在碟机正常开机时备份。解锁后后续升级请使用 OTA，保留数据。", "This flashes a brand-new "+partition+" partition: ALL music, library and settings on the deck's internal storage are erased (USB drives and SD cards are not). The bootloader cannot read a backup; this tool cannot back up first. Cancel and back up from the running deck if you need to keep them. After unlocking, use OTA for later updates to keep your data.")
 }
 
 func modeB(ctx context.Context, o *options, session *updateSession) error {
@@ -1589,6 +1745,9 @@ func modeB(ctx context.Context, o *options, session *updateSession) error {
 	switch {
 	case !ok:
 		return fmt.Errorf("未知型号 %q，不刷写 / unknown board, nothing flashed", board)
+	}
+	if err := checkInstallerModel(m); err != nil {
+		return err
 	}
 	o.say("USB Fastboot 识别到 "+m.Name+" ("+board+")", "Fastboot found "+m.Name)
 	if !gen2 {
@@ -1868,6 +2027,9 @@ func modeAZ(ctx context.Context, o *options, session *updateSession, board, line
 		return fmt.Errorf("碟机处于 Firmware Update Mode（%s），但认不出型号：请用 --image 或 --bundle 指定该机型的 *-Update.img，没有刷写任何东西 / "+
 			"the deck is in Firmware Update Mode (%s) but its model is unknown: pass --image or --bundle <MODEL>-<VERSION>-EngineX-OS-*-Update.img; nothing flashed", line, line)
 	}
+	if err := checkInstallerModel(m); err != nil {
+		return err
+	}
 	tag := vidPID.FindString(line)
 	o.say("USB Firmware Update Mode（"+tag+"）识别到 "+m.Name, "Firmware Update Mode ("+tag+") found "+m.Name)
 	if o.Backup != "" {
@@ -1920,13 +2082,20 @@ func run(ctx context.Context, o *options) error {
 		return err
 	}
 	o.Mirror = mode
+	o.runCtx = ctx
+	defer func() { o.runCtx = nil }()
 	if o.Detect {
 		return detectOnly(ctx, o)
 	}
 	if o.SetupBackend {
 		return setupBackend(ctx, o)
 	}
-	if o.RestoreStock {
+	if o.RestoreStock && primeInstaller() {
+		if o.Bundle != "" {
+			return errors.New("PRIME 4+ 恢复仅使用局域网，不接受镜像 / PRIME 4+ restore uses LAN only, without an image")
+		}
+		o.say("恢复原厂：只连接一台已启动 EngineX 的 PRIME 4+，与电脑使用同一局域网。", "Restore stock: connect just one PRIME 4+ running EngineX on this LAN.")
+	} else if o.RestoreStock {
 		o.say("恢复官方固件：请先让 EngineX 正常启动，并连接到电脑所在的网络。一代机会先清理共享 QML 缓存并关机，二代机使用网络卸载。", "Restore official firmware: first boot EngineX on the same LAN as this computer. First-gen decks clear their shared QML cache and power off; second-gen decks use LAN uninstall.")
 	} else {
 		o.guide()
@@ -1954,6 +2123,9 @@ func run(ctx context.Context, o *options) error {
 		if d.UIBoard != "" && d.Board != "" && d.Board != d.UIBoard {
 			return fmt.Errorf("conflicting LAN models for %s: StageLinQ %s, console %s; nothing flashed", d.IP, d.Board, d.UIBoard)
 		}
+	}
+	if err := checkInstallerDecks(devices); err != nil {
+		return err
 	}
 	if o.RestoreStock {
 		var candidates []deck
@@ -1990,7 +2162,7 @@ func run(ctx context.Context, o *options) error {
 			return errors.New("局域网中未发现可卸载的碟机：--uninstall 需碟机开机、接入同一网络并开启 SSH / no deck found on the LAN to uninstall: --uninstall requires the deck to be powered on, on the same network, with SSH accessible")
 		}
 		if board, line := usbDeck(ctx, o, gen2USB); board != "" { // a stock 2nd-gen deck on USB, in any mode: wait for it to reboot into fastboot
-			return modeAB(ctx, o, deck{Name: line, Board: board})
+			return modeAB(ctx, o, deck{Name: line, Board: board, Known: true})
 		}
 		// Every unverified candidate shares the same host USB bus. Wait once,
 		// rather than giving each unauthenticated IP its own full USB timeout.
@@ -2010,12 +2182,18 @@ func run(ctx context.Context, o *options) error {
 
 // detectOnly never claims an interface, installs drivers, dials SSH or selects a package.
 func detectOnly(ctx context.Context, o *options) error {
-	fmt.Fprintf(o.Out, "EngineX %s %s/%s: detection only, no installation\n", installerVersion, goos, runtime.GOARCH)
 	devices, usbErr := o.enumerateUSB(ctx)
+	writeDetection(o.Out, devices, discover(ctx, o))
+	return errors.Join(usbErr, ctx.Err())
+}
+
+// Format the snapshot already collected for either the CLI or the GUI.
+func writeDetection(out io.Writer, devices []usb.DeviceInfo, decks []deck) {
+	fmt.Fprintf(out, "EngineX %s %s/%s: detection only, no installation\n", guiVersion(), goos, runtime.GOARCH)
 	for _, info := range devices {
 		id := fmt.Sprintf("%04x:%04x", info.VID, info.PID)
 		if id == "15e4:e008" {
-			fmt.Fprintln(o.Out, "USB 15e4:e008 PRIME 4+ hub (ignored)")
+			fmt.Fprintln(out, "USB 15e4:e008 PRIME 4+ hub (ignored)")
 			continue
 		}
 		board := gen2USB[id]
@@ -2026,21 +2204,20 @@ func detectOnly(ctx context.Context, o *options) error {
 		if !known && id != azID && id != "18d1:4ee0" && !strings.HasPrefix(id, "2207:") {
 			continue
 		}
-		fmt.Fprintf(o.Out, "USB %s %s: %d interface(s), %d update/recovery candidate(s)\n", id, m.Name, len(info.Interfaces), len(updateCandidates([]usb.DeviceInfo{info})))
+		fmt.Fprintf(out, "USB %s %s: %d interface(s), %d update/recovery candidate(s)\n", id, m.Name, len(info.Interfaces), len(updateCandidates([]usb.DeviceInfo{info})))
 		for _, it := range uniqueInterfaces(info.Interfaces) {
-			fmt.Fprintf(o.Out, "  interface %d alt %d class %02x/%02x/%02x\n", it.Number, it.Alternate, it.Class, it.Subclass, it.Protocol)
+			fmt.Fprintf(out, "  interface %d alt %d class %02x/%02x/%02x\n", it.Number, it.Alternate, it.Class, it.Subclass, it.Protocol)
 		}
 	}
 	candidates := updateCandidates(devices)
 	if len(candidates) > 1 {
-		fmt.Fprintln(o.Out, ambiguousUSB(candidates))
+		fmt.Fprintln(out, ambiguousUSB(candidates))
 	}
 	if len(candidates) == 0 {
-		fmt.Fprintln(o.Out, "No supported USB update interface. Select Firmware Update Mode on the deck.")
+		fmt.Fprintln(out, "No supported USB update interface. Select Firmware Update Mode on the deck.")
 	}
-	decks := discover(ctx, o)
 	if len(decks) == 0 {
-		fmt.Fprintln(o.Out, "No LAN announcements or EngineX consoles found.")
+		fmt.Fprintln(out, "No LAN announcements or EngineX consoles found.")
 	}
 	for _, d := range decks {
 		code := d.Board
@@ -2054,9 +2231,8 @@ func detectOnly(ctx context.Context, o *options) error {
 		if d.Board != "" && d.UIBoard != "" && d.Board != d.UIBoard {
 			label = "model conflict"
 		}
-		fmt.Fprintf(o.Out, "LAN %s: %s (StageLinQ=%q console=%q EAAS=%t; unverified)\n", d.IP, label, d.Board, d.UIBoard, d.FromEAAS)
+		fmt.Fprintf(out, "LAN %s: %s (StageLinQ=%q console=%q EAAS=%t; unverified)\n", d.IP, label, d.Board, d.UIBoard, d.FromEAAS)
 	}
-	return errors.Join(usbErr, ctx.Err())
 }
 
 func registerFlags(fs *flag.FlagSet, o *options) {
@@ -2072,7 +2248,22 @@ func registerFlags(fs *flag.FlagSet, o *options) {
 	fs.BoolVar(&o.RestoreStock, "restore-stock", false, "restore official Engine OS 5.4.0 on a 1st-gen deck; uninstall over LAN on 2nd-gen decks")
 	fs.BoolVar(&o.Detect, "detect", false, "list USB and LAN model evidence without opening USB, logging in or installing")
 	fs.BoolVar(&o.SetupBackend, "setup-backend", false, "set the backend address on a running deck (asks for its console code; no firmware write)")
+	fs.BoolVar(&o.GUI, "gui", false, "open the interactive desktop GUI")
+	fs.BoolVar(&o.CLI, "cli", false, "run in terminal mode without opening the GUI")
+	fs.StringVar(&o.GUIAddr, "gui-addr", "127.0.0.1:0", "loopback address for the GUI server")
+	fs.BoolVar(&o.NoOpen, "no-open", false, "start the GUI server without opening a browser window")
 	fs.BoolVar(&o.Uninstall, "uninstall", false, "remove the EngineX data bundle from a 2nd-generation deck over SSH and return to stock")
+}
+
+func shouldStartGUI(o *options, nflag, narg int) bool {
+	if o.CLI {
+		return false
+	}
+	if o.GUI {
+		return true
+	}
+	st, err := os.Stdin.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0 && nflag == 0 && narg == 0 && os.Getenv("ENGINEX_CLI") != "1"
 }
 
 func main() {
@@ -2081,16 +2272,24 @@ func main() {
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	err := run(ctx, o)
-	if err == nil && !o.Detect && !o.SetupBackend && !o.Uninstall && !o.RestoreStock {
+	gui := shouldStartGUI(o, flag.NFlag(), flag.NArg())
+	var err error
+	if gui {
+		err = runGUI(ctx, o)
+	} else {
+		err = run(ctx, o)
+	}
+	if err == nil && !gui && !o.Detect && !o.SetupBackend && !o.Uninstall && !o.RestoreStock {
 		o.say("开机后可运行 --setup-backend 设置后端地址。", "After the deck boots, run --setup-backend to configure its backend address.")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "错误 / Error:", err)
 	}
-	if st, e := os.Stdin.Stat(); e == nil && st.Mode()&os.ModeCharDevice != 0 && !o.Yes && os.Getenv("ENGINEX_LAUNCHER") != "1" { // double-clicked: keep the window
-		fmt.Print("\n按回车退出 / Press Enter to exit")
-		bufio.NewReader(os.Stdin).ReadString('\n')
+	if !gui {
+		if st, e := os.Stdin.Stat(); e == nil && st.Mode()&os.ModeCharDevice != 0 && !o.Yes && os.Getenv("ENGINEX_LAUNCHER") != "1" { // double-clicked: keep the window
+			fmt.Print("\n按回车退出 / Press Enter to exit")
+			bufio.NewReader(os.Stdin).ReadString('\n')
+		}
 	}
 	if err != nil {
 		os.Exit(1)

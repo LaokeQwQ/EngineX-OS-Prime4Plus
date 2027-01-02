@@ -379,7 +379,7 @@ printf '%s\n' "$TAG" > "$OUT/RELEASE-TAG.txt"
 # 7. Build cross-platform EngineX-Installer archives unless --skip-installers.
 if [ "$SKIP_INSTALLERS" -eq 0 ]; then
     log "Building EngineX-Installer-$VERSION$REV host archives..."
-    sh tools/az01-packer/build-installer.sh "$VERSION" "$OUT" >/dev/null
+    PRIME4PLUS_INSTALLER=1 sh tools/az01-packer/build-installer.sh "$VERSION" "$OUT" >/dev/null
 fi
 
 # 8. Write combined SHA256SUMS.txt covering every generated artifact.

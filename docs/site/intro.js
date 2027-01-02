@@ -14,7 +14,7 @@ window.ENGINEX_INTRO = {
     "title": {"s": "PRIME 4+ 专版 · 仅适用于 JC11S", "t": "PRIME 4+ 專版 · 僅適用於 JC11S", "e": "PRIME 4+ edition · JC11S only"},
     "downloads": {"s": "下载本仓库的签名版本", "t": "下載本儲存庫的簽署版本", "e": "Download the signed PRIME 4+ release"},
     "warning": {"s": "请勿用于 PRIME 4 或 PRIME 4 G2。安装器和固件请从同一个专版发布页下载，不要混用上游文件。首次安装可能清空内置存储，请先备份音乐、曲库和设置。", "t": "請勿用於 PRIME 4 或 PRIME 4 G2。安裝程式與韌體請從同一個專版發行頁面下載，勿混用上游檔案。首次安裝可能清空內建儲存空間，請先備份音樂、曲庫與設定。", "e": "Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same PRIME 4+ release, not the upstream catalog. Back up your music, library and settings first: initial installation may erase internal storage."},
-    "performance": {"s": "**PRIME 4+ 专版 5.4.0.6-r4：** 在 **配置 → 播放 → Roll** 选 **原版** 或 **Shift 二层**。按 Shift + ROLL 进入二层，松开 Shift 后上排人声、下排鼓组。再按住 Shift + 下排 5–8，分别自动加花 4、8、16、32 拍，松垫即停。无需改键，跟随量化。**配置 → 播放 → 双盘雷达** 可看播放中的原厂 Stems 当前人声强度；提前预览需节拍网格和人声分析。即时 Stems 和分轨方式在 **配置 → 曲库 → 分轨**。\n\n**开机影片：** 本分支默认使用初音未来主题（1280 × 800，20 fps，静音，9.4 秒），主界面就绪就切入。OTA 保留自定义画面或关闭状态。", "t": "**PRIME 4+ 專版 5.4.0.6-r4：** 在 **設定檔 → 播放 → Roll** 選 **原版** 或 **Shift 第二層**。按 Shift + ROLL 進入第二層，放開 Shift 後上排人聲、下排鼓組。再按住 Shift + 下排 5–8，分別自動加花 4、8、16、32 拍，放開打擊墊即停。不必改鍵，跟隨量化。**設定檔 → 播放 → 雙盤雷達** 可看播放中的原廠 Stems 目前人聲強度；提前預覽需節拍網格與人聲分析。即時 Stems 與分軌方式在 **設定檔 → 曲庫 → 分軌**。\n\n**開機影片：** 此分支預設使用初音未來主題（1280 × 800，20 fps，靜音，9.4 秒），主畫面就緒就切入。OTA 會保留自訂畫面或關閉狀態。", "e": "**PRIME 4+ edition 5.4.0.6-r4:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer**. Press Shift + ROLL and release Shift for vocals above and drums below. Hold Shift + pad 5, 6, 7 or 8 to build up over 4, 8, 16 or 32 beats (AutoBuildUp). Release the pad to stop. Both follow Quantize. No remapping needed. **Profile → Playback → A/B Radar** shows the current vocal level during playback of original Engine DJ Stems. Previews require a beat grid and vocal analysis. Choose Instant Stems and processing options in **Profile → Library → Stems**.\n\n**Startup film:** This edition defaults to Hatsune Miku (1280 × 800, silent, 20 fps, 9.4 s). The main screen takes over when ready. OTA keeps your custom scene or disabled film."},
+    "performance": {"s": "**PRIME 4+ 专版 5.4.0.6-r4：** 在 **配置 → 播放 → Roll** 选 **原版** 或 **Shift 二层**。按 Shift + ROLL 进入二层，松开 Shift 后上排人声、下排鼓组。再按住 Shift + 下排 5–8，分别自动加花 4、8、16、32 拍，松垫即停。无需改键，跟随量化。**配置 → 播放 → 双盘雷达** 可看播放中的原厂 Stems 当前人声强度；提前预览需节拍网格和人声分析。即时 Stems 和分轨方式在 **配置 → 曲库 → 分轨**。\n\n**开机影片：** 本分支默认使用初音未来主题（1280 × 800，20 fps，静音，9.4 秒），主界面就绪就切入。OTA 保留自定义画面或关闭状态。\n\n**电脑安装器：** 已装专版可直接 OTA。首次安装时，只连接一台 PRIME 4+，解压对应平台的安装包，核对窗口顶部的完整版本号。\n\nWindows: `EngineX-Installer-GUI.bat` · macOS: `EngineX-Installer-GUI.command` · Linux: `./enginex-installer-gui.sh`", "t": "**PRIME 4+ 專版 5.4.0.6-r4：** 在 **設定檔 → 播放 → Roll** 選 **原版** 或 **Shift 第二層**。按 Shift + ROLL 進入第二層，放開 Shift 後上排人聲、下排鼓組。再按住 Shift + 下排 5–8，分別自動加花 4、8、16、32 拍，放開打擊墊即停。不必改鍵，跟隨量化。**設定檔 → 播放 → 雙盤雷達** 可看播放中的原廠 Stems 目前人聲強度；提前預覽需節拍網格與人聲分析。即時 Stems 與分軌方式在 **設定檔 → 曲庫 → 分軌**。\n\n**開機影片：** 此分支預設使用初音未來主題（1280 × 800，20 fps，靜音，9.4 秒），主畫面就緒就切入。OTA 會保留自訂畫面或關閉狀態。\n\n**電腦安裝程式：** 已安裝專版可直接透過 OTA 更新。首次安裝時，只連接一台 PRIME 4+，解壓縮對應平台的安裝包，核對視窗頂端的完整版本號。\n\nWindows: `EngineX-Installer-GUI.bat` · macOS: `EngineX-Installer-GUI.command` · Linux: `./enginex-installer-gui.sh`", "e": "**PRIME 4+ edition 5.4.0.6-r4:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer**. Press Shift + ROLL and release Shift for vocals above and drums below. Hold Shift + pad 5, 6, 7 or 8 to build up over 4, 8, 16 or 32 beats (AutoBuildUp). Release the pad to stop. Both follow Quantize. No remapping needed. **Profile → Playback → A/B Radar** shows the current vocal level during playback of original Engine DJ Stems. Previews require a beat grid and vocal analysis. Choose Instant Stems and processing options in **Profile → Library → Stems**.\n\n**Startup film:** This edition defaults to Hatsune Miku (1280 × 800, silent, 20 fps, 9.4 s). The main screen takes over when ready. OTA keeps your custom scene or disabled film.\n\n**Desktop installer:** Already on this edition? Use OTA. For a first install, connect one PRIME 4+ only, unpack the installer for your platform and check the full release tag in the header.\n\nWindows: `EngineX-Installer-GUI.bat` · macOS: `EngineX-Installer-GUI.command` · Linux: `./enginex-installer-gui.sh`"},
     "upstream": {"s": "下方是上游的多机型说明，并非本专版的支持机型列表。菜单路径可能不同：本版 DVS 在「设置 → 混音台 → DVS」，输出 EQ 在「设置 → 混音台 → 均衡器」。", "t": "下方為上游的多機型說明，並非本專版的支援機型清單。選單路徑可能不同：本版 DVS 在「設定 → 混音器 → DVS」，輸出 EQ 在「設定 → 混音器 → 等化器」。", "e": "The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition. Paths may differ: on this edition use Settings → Mixer → DVS for timecode and Settings → Mixer → EQ for Output EQ."},
     "more": {"s": "上游通用安装说明与下载（非本专版）", "t": "上游通用安裝說明與下載（非本專版）", "e": "Upstream instructions and downloads (not the PRIME 4+ edition)"},
     "report": {"s": "反馈专版问题", "t": "回報專版問題", "e": "Report an issue with this edition"}
@@ -655,9 +655,9 @@ window.ENGINEX_INTRO = {
       {
         "t": { "s": "下载适合你机型的文件", "t": "下載適合你機型的檔案", "e": "Download the file for your model" },
         "d": {
-          "s": "每款机型一个 `*-Update.img`，文件名不要改。原厂二代机还需要电脑上的 EngineX 安装器。",
-          "t": "每款機型一個 `*-Update.img`，檔名不要改。原廠二代機還需要電腦上的 EngineX 安裝器。",
-          "e": "One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX installer on a computer."
+          "s": "每款机型一个 `*-Update.img`，文件名不要改。原厂二代机还需要电脑上的 EngineX 桌面安装器；它打开图形界面，自动找机、显示进度，不用命令行。",
+          "t": "每款機型一個 `*-Update.img`，檔名不要改。原廠二代機還需要電腦上的 EngineX 桌面安裝器；它開啟圖形介面，自動找機、顯示進度，不用命令列。",
+          "e": "One `*-Update.img` per model; keep its name. A stock second-generation unit also needs the EngineX Desktop Installer: it opens a guided GUI, finds the deck and shows progress, with no command line needed."
         }
       },
       {
@@ -680,7 +680,7 @@ window.ENGINEX_INTRO = {
     "pick": { "s": "选择你的机型", "t": "選擇你的機型", "e": "Choose your model" },
     "gen1": { "s": "一代机：U 盘直接安装", "t": "一代機：隨身碟直接安裝", "e": "First generation: installs from a USB stick" },
     "gen2": { "s": "二代机：第一次用安装器，之后用 U 盘或屏幕升级", "t": "二代機：第一次用安裝器，之後用隨身碟或螢幕升級", "e": "Second generation: the installer once, then USB stick or screen" },
-    "installer": { "s": "EngineX 安装器（电脑）", "t": "EngineX 安裝器（電腦）", "e": "EngineX installer for your computer" },
+    "installer": { "s": "EngineX 桌面安装器（图形界面）", "t": "EngineX 桌面安裝器（圖形介面）", "e": "EngineX Desktop Installer (GUI)" },
     "film": {
       "s": "PRIME 4+ 的内置默认开机动画（初音未来）。可以关闭或换成自己的动画。",
       "t": "PRIME 4+ 的內建預設開機動畫（初音未來）。可以關閉或換成自己的動畫。",
@@ -689,9 +689,9 @@ window.ENGINEX_INTRO = {
     "every": { "s": "全部下载", "t": "全部下載", "e": "All downloads" },
     "back_title": { "s": "换回官方系统", "t": "換回官方系統", "e": "Going back to the official system" },
     "back": {
-      "s": "二代机：在网页控制台点 **卸载恢复原厂**，音乐和设置都会保留。一代机：运行安装器文件夹里的 `Restore-Official-Firmware`。",
-      "t": "二代機：在網頁主控台點 **解除安裝恢復原廠**，音樂和設定都會保留。一代機：執行安裝器資料夾裡的 `Restore-Official-Firmware`。",
-      "e": "Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: run `Restore-Official-Firmware` from the installer folder."
+      "s": "二代机：在网页控制台点 **卸载恢复原厂**，音乐和设置都会保留。一代机：用图形安装器恢复，或运行安装器文件夹里的 `Restore-Official-Firmware`。",
+      "t": "二代機：在網頁主控台點 **解除安裝恢復原廠**，音樂和設定都會保留。一代機：用圖形安裝器恢復，或執行安裝器資料夾裡的 `Restore-Official-Firmware`。",
+      "e": "Second generation: click **Revert to Stock** in the Web Console; music and settings are kept. First generation: use the graphical installer's restore action or run `Restore-Official-Firmware` from the installer folder."
     }
   },
   "support": {

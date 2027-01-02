@@ -297,6 +297,7 @@ type darwinBackend struct {
 	mu          sync.Mutex
 	a           *darwinAPI
 	attachments map[DeviceID]darwinAttachment
+	aliases     map[uint64]uint64
 }
 
 func NewBackend() (Backend, error) {
@@ -310,14 +311,12 @@ func NewBackend() (Backend, error) {
 func (b *darwinBackend) Enumerate(ctx context.Context) ([]DeviceInfo, error) {
 	a := b.a
 	devices := map[uint64]*darwinAttachment{}
-	for _, class := range []string{"IOUSBHostDevice", "IOUSBDevice"} {
+	var candidates []darwinDeviceCandidate
+	for _, class := range []string{"IOUSBDevice", "IOUSBHostDevice"} {
 		err := a.walk(ctx, class, func(service uint32) error {
 			var id uint64
 			if e := darwinError("registry identity", a.entryID(service, &id), false); e != nil {
 				return e
-			}
-			if devices[id] != nil {
-				return nil
 			}
 			vid, vok := a.number(service, "idVendor")
 			pid, pok := a.number(service, "idProduct")
@@ -328,14 +327,30 @@ func (b *darwinBackend) Enumerate(ctx context.Context) ([]DeviceInfo, error) {
 			if value, ok := a.number(service, "locationID"); ok {
 				location = fmt.Sprintf("0x%08x", value)
 			}
-			devices[id] = &darwinAttachment{registryID: id, interfaces: map[uint8]uint64{}, info: DeviceInfo{VID: uint16(vid), PID: uint16(pid), Product: a.text(service, "USB Product Name"), Serial: a.text(service, "USB Serial Number"), Location: location}}
+			candidate := darwinDeviceCandidate{
+				RegistryID: id, VID: uint16(vid), PID: uint16(pid), Location: location,
+				Product: a.text(service, "USB Product Name"), Serial: a.text(service, "USB Serial Number"),
+				FromLegacyClass: class == "IOUSBDevice",
+			}
+			if class == "IOUSBHostDevice" {
+				candidate.LegacyRegistryID, _ = a.number(service, "IOServiceLegacyMatchingRegistryID")
+			}
+			candidates = append(candidates, candidate)
+			devices[id] = &darwinAttachment{registryID: id, interfaces: map[uint8]uint64{}, info: DeviceInfo{VID: uint16(vid), PID: uint16(pid), Product: candidate.Product, Serial: candidate.Serial, Location: location}}
 			return nil
 		})
 		if err != nil {
 			return nil, err
 		}
 	}
-	for _, class := range []string{"IOUSBHostInterface", "IOUSBInterface"} {
+	kept := dedupDarwinCandidates(candidates)
+	aliases := darwinDedupAliases(candidates, kept)
+	selected := make(map[uint64]*darwinAttachment, len(kept))
+	for _, candidate := range kept {
+		selected[candidate.RegistryID] = devices[candidate.RegistryID]
+	}
+	devices = selected
+	for _, class := range []string{"IOUSBInterface", "IOUSBHostInterface"} {
 		err := a.walk(ctx, class, func(service uint32) error {
 			var interfaceID uint64
 			if e := darwinError("interface identity", a.entryID(service, &interfaceID), false); e != nil {
@@ -351,6 +366,11 @@ func (b *darwinBackend) Enumerate(ctx context.Context) ([]DeviceInfo, error) {
 				return nil
 			}
 			device := devices[parentID]
+			if device == nil {
+				if retained, ok := aliases[parentID]; ok {
+					device = devices[retained]
+				}
+			}
 			if device == nil {
 				return nil
 			}
@@ -382,6 +402,7 @@ func (b *darwinBackend) Enumerate(ctx context.Context) ([]DeviceInfo, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.attachments = map[DeviceID]darwinAttachment{}
+	b.aliases = aliases
 	var result []DeviceInfo
 	ids := make([]uint64, 0, len(devices))
 	for id := range devices {
@@ -432,7 +453,12 @@ func (b *darwinBackend) Open(ctx context.Context, id DeviceID, number, alternate
 		return nil, e
 	}
 	if parentID != attachment.registryID {
-		return nil, fault("open", Disconnected, false, errors.New("interface attachment changed"))
+		b.mu.Lock()
+		retained, aliased := b.aliases[parentID]
+		b.mu.Unlock()
+		if !aliased || retained != attachment.registryID {
+			return nil, fault("open", Disconnected, false, errors.New("interface attachment changed"))
+		}
 	}
 	iface, err := b.a.queryInterface(service)
 	if err != nil {

@@ -78,6 +78,7 @@ jobs:
           set -eu
           test -z "$(gofmt -l .)"
           go vet ./...
+          node --check cmd/enginex-installer/gui_ui/app.js
           GOOS=linux GOARCH=arm GOARM=7 go build -o /dev/null ./cmd/enginex-suite
           cmp -s rootfs-overlay/etc/enginex/libengine-ui-hook.so rootfs-overlay/usr/local/lib/enginex/libengine-ui-hook.so
           python3 tools/ui-mod/check_hook_features.py --target-arch armhf
@@ -607,6 +608,7 @@ jobs:
           print("PRIME 4+ bundle: both armhf hooks, white logo and boot error assets match")
           PY
           python3 -I tools/az01-packer/check_prime4plus_boot_error.py "$TOP"
+          python3 -I tools/az01-packer/check_prime4plus_installer.py out/prime4plus
           for name in enginex-aacenc enginex-avdec enginex-dvsd enginex-bootvid fsck.hfsplus; do
             test -x "$TOP/bin/$name"
             arm-linux-gnueabihf-readelf -h "$TOP/bin/$name" | grep -Eq 'Machine: +ARM$'

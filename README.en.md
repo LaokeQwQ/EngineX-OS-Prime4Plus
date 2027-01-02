@@ -261,6 +261,10 @@ Use the [latest signed PRIME 4+ release](https://github.com/LaokeQwQ/EngineX-OS-
 
 ### Steps
 
+**Desktop installer:** Already on this edition? Use OTA. For a first install, connect one PRIME 4+ only, unpack the installer for your platform and check the full release tag in the header.
+
+Windows: `EngineX-Installer-GUI.bat` · macOS: `EngineX-Installer-GUI.command` · Linux: `./enginex-installer-gui.sh`
+
 1. **Before installing:** Back up and check your music, library and settings on another device. Keep one release per folder. Confirm the unit is a **PRIME 4+ (JC11S)**, not a PRIME 4 or PRIME 4 G2.
 2. **First installation from stock:** Confirm official Engine OS **5.4.0 or newer** under **Settings → About / Update**. Remove USB drives and SD cards. Extract the matching desktop installer and follow its prompts for Firmware Update Mode and the USB-B connection. **Writing a fresh data partition over USB erases the music, library and settings on internal storage.** A USB stick alone cannot install this edition on a stock unit.
 3. **Later updates:** On a unit already running this edition, check **Settings → About / Update** → **Updates** or the `:8080` Web Console. Confirm the source is this fork. For offline updates or migration from another build, follow the selected PRIME 4+ release instructions.
