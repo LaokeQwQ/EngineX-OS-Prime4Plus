@@ -141,6 +141,8 @@ ctx.fetch=async(url,opts={})=>{
  {
   const deck=html.split('id="s-deck"')[1].split('<section class="sec')[0],pages=[],targets=new Map();
   const classes=()=>({contains:()=>false,toggle(k,v){this[k]=v}});
+  ui.beatFxNames=['Echo','Delay'];paintPrefs();
+  const list={id:'beatFxHideList',hidden:el('beatFxHideList').hidden,classList:classes(),querySelector:()=>null};
   for(const part of deck.split('<div class="pg"').slice(1)){
    const rows=[],pg={classList:classes(),querySelectorAll:q=>q==='.setting'?rows:[]};
    for(const [,attrs,alias,title] of part.matchAll(/<div class="setting"([^>]*data-search="([^"]+)"[^>]*)>\s*<div class="txt"><b data-i18n="([^"]+)"/g)){
@@ -148,11 +150,14 @@ ctx.fetch=async(url,opts={})=>{
     const row={classList:classes(),dataset:{search:alias},hidden:id&&el(id).hidden,
      querySelector:q=>q==='b',textContent:run("t('"+title+"')")};
     rows.push(row);targets.set(title,{row,pg});
+    if(id==='beatFxHideRow')rows.push(list);
    }
    if(rows.length)pages.push(pg);
   }
   const input=el('find'),query=document.querySelectorAll,timer=ctx.setTimeout,prev=run('area');
-  document.querySelectorAll=q=>q==='#s-deck .pg'?pages:query(q);
+  const fx=targets.get('tBeatFxHide').row;
+  const group={querySelector:()=>[fx,list].find(r=>!r.hidden&&!r.classList.miss)};
+  document.querySelectorAll=q=>q==='#s-deck .pg'?pages:q==='#s-deck .audioGroup'?[group]:query(q);
   ctx.setTimeout=f=>f(); // flush the input debounce without sleeping
   run("area='s-deck'");
   assert(el('customPadsRow').hidden&&!el('performanceSettings').hidden);
@@ -170,9 +175,14 @@ ctx.fetch=async(url,opts={})=>{
     assert(target.pg.classList.on&&!target.row.hidden&&target.row.classList.miss===false,term+' → '+title);
    }
   }
+  // The Beat FX checkboxes have no title of their own. They follow their parent in search.
+  input.value='节拍效果';input.oninput();
+  assert(!group.hidden&&!fx.classList.miss&&!list.hidden&&list.classList.miss===false);
   input.value='no-such-deck-setting';input.oninput();
+  assert(group.hidden&&list.classList.miss,'an unmatched group should not take up space');
   assert(!el('foundNone').hidden,'old matches must clear');
   input.value='';document.querySelectorAll=query;ctx.setTimeout=timer;run('area='+JSON.stringify(prev));
+  delete ui.beatFxNames;paintPrefs();
  }
  // The physical Shift + ROLL layer is independent of Custom and Echo.
  ui.rollShiftLayer=true;ui.stemsFx=false;paintPrefs();

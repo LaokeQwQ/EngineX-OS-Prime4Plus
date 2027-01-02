@@ -150,7 +150,7 @@
 
 ### 1. JC11S 硬件深度专精与实时音频保护
 - **面向 JC11S 的构建**：本仓库的专版只发布 PRIME 4+ 的固件和数据包。设备端目标为 RK3288 四核 Cortex-A17（32 位 ARMv7 / armhf，NEON + VFPv4）；仓库中仍保留上游共享代码和多机型资料。
-- **解锁高端机型原生 Main / Booth / Zone Output EQ**：原生开启 Engine OS 5.4.0 内建的高端机型 10 段 **Main Out EQ**、**Booth Out EQ** 与 **Zone Out EQ** 真实音频 DSP 与触控均衡曲线界面（位于 `设置 → 混音台 → 增益与均衡 → 输出 EQ`，支持独立开关与重置，可在 `output-eq` 特性开关控制）。
+- **解锁高端机型原生 Main / Booth / Zone Output EQ**：原生开启 Engine OS 5.4.0 内建的高端机型 10 段 **Main Out EQ**、**Booth Out EQ** 与 **Zone Out EQ** 真实音频 DSP 与触控均衡曲线界面（位于 `设置 → 混音台 → 均衡器 → 输出 EQ`，支持独立开关与重置，可在 `output-eq` 特性开关控制）。
 - **后台隔离与内存保护**：把曲库、同步等后台服务放入 `enginex-background.slice`，限制内存和 CPU 用量。内存紧张时优先保护播放进程，保留原厂内核的音频中断调度。
 - **内置 2.5" SATA SSD / USB / SD**：识别内置盘后才启用对应的 SQLite 内存映射。可热拔的外接盘不沿用内置盘策略，避免拔盘时继续访问已失效的映射。
 
@@ -299,7 +299,7 @@ Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same
 
 **PRIME 4+ edition 5.4.0.6-r3:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer** for Shift + ROLL (vocals above, drums below). No remapping needed. Use **Profile → Playback → A/B Radar** for vocal previews (requires a beat grid and vocal analysis) and **Profile → Library → Stems** for Instant Stems and processing options.
 
-<sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition. Paths may differ: on this edition use Settings → Mixer → DVS for timecode and Settings → Mixer → Gain &amp; EQ for Output EQ.</sub>
+<sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition. Paths may differ: on this edition use Settings → Mixer → DVS for timecode and Settings → Mixer → EQ for Output EQ.</sub>
 
 **English** · [简体中文](./README.zh-CN.md) · [繁體中文](./README.zh-TW.md)
 

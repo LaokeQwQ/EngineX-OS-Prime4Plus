@@ -336,6 +336,8 @@ Item {
             check(root.scBoard === "JC11S" && root.scLang === lang, "wrong board or language")
             console.warn("P4PERF PRIMARY|" + lang + "|" + modeList(Config.device.primaryPadModes) + "|")
             console.warn("P4PERF SECONDARY|" + lang + "|" + modeList(Config.device.secondaryPadModes) + "|")
+            console.warn("P4PERF BOOT|" + lang + "|" + (reload ? "reload" : "initial") + "|"
+                         + root.scPadModeSlots.join(",") + "|" + root.scRollShiftLayer + "|" + root.scVocalRadar + "|")
             assertPads(reload)
             check(root.scVocalRadar === reload && root.scRollShiftLayer === reload, "bad saved choices")
             enter("page")

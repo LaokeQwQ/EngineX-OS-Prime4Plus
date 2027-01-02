@@ -715,11 +715,27 @@ for lang in zh-Hans zh-Hant en es; do
     if [ "$lang" = en ]; then
         # A new Engine and service must restore the choices from the same
         # /data. The second probe reads only; it sends no settings writes.
-        sed "s/@LANG@/$lang/g; s/@RELOAD@/true/g" "$SCRIPT_DIR/prime4plus-performance-probe.qml" > "$probe"
+        # The hook indexes all files (including the sandbox-only driver)
+        # by .pack-id, not per-file mtime. Replacing only that file can run
+        # the initial driver again from the index. Retain the first index
+        # outside the test pack; never touch settings or the shipped pack.
+        cached="$sbx/data/enginex/ui/packs/$lang/.pack.bin"
+        if [ -f "$cached" ]; then
+            if LC_ALL=C grep -aFq 'readonly property bool reload: "false"' "$cached"; then
+                log "Sandbox cache contains the initial driver; reindex for the read-only reload"
+            fi
+            mv "$cached" "$sbx/first-driver.pack.bin"
+        fi
+        sed "s/@LANG@/$lang/g; s/@RELOAD@/true/g" "$SCRIPT_DIR/prime4plus-performance-probe.qml" > "$sbx/reload.qml"
+        mv "$sbx/reload.qml" "$probe"
         if ! run_qml_engine performance "$lang" "$sbx" reload; then
             copy_previews "$sbx" "$lang"
             die "Control Center reload failed ($lang)"
         fi
+        for keep in 'roll_shift_layer=1' 'vocal_radar=1' 'pad_mode_slots=Default,Default,Default,CUSTOM' \
+                    "custom_pads=AUTO_BUILD_UP_8,${bank#*,},$bank"; do
+            grep -Fxq "$keep" "$settings" || die "Performance: changed during reload (${keep%%=*})"
+        done
     fi
     rm -rf "$sbx"
 done

@@ -74,7 +74,11 @@ class PerformancePage(unittest.TestCase):
         self.assertEqual(menu.SECTIONS["Playback"]["Roll"], "roll triplets")
         self.assertEqual(menu.SECTIONS["Layout"]["Custom pads"], "custom")
         self.assertIn("instant auto_stream", menu.SECTIONS["Library"]["Stems"])
-        self.assertIn("gain", menu.SECTIONS["Mixer"]["Gain & EQ"])
+        self.assertIn("gain", menu.SECTIONS["Mixer"]["Gain"])
+        self.assertEqual(menu.SECTIONS["Mixer"]["EQ"], "eq_type eq")
+        self.assertIn("crossfade", menu.SECTIONS["Mixer"]["Faders"])
+        self.assertEqual(menu.SECTIONS["Device"]["Date & time"], "clock")
+        self.assertIn("jog_cue", menu.SECTIONS["Device"]["Jog wheels"])
         self.assertIn("radar", menu.SECTIONS["Playback"]["A/B Radar"])
         for page, groups in menu.SECTIONS.items():
             names = list(groups)

@@ -59,11 +59,13 @@ Older screenshots and the upstream guide may show different paths. In r3, choose
 | Familiar control | PRIME 4+ r3 location |
 | --- | --- |
 | Instant Stems from Services, Stems downloads from Device | **Profile → Library → Stems** |
-| DVS, Track Gain on Load and loudness analysis from Playback | **Settings → Mixer → DVS** for deck assignments; **Gain & EQ** for gain, loudness, Track Sound and Output EQ |
-| Fader Echo | **Settings → Mixer → Faders** |
+| DVS, Track Gain on Load and loudness analysis from Playback | **Settings → Mixer → DVS** for deck assignments; **Gain** for gain, loudness and Track Sound |
+| EQ type, crossovers and Output EQ | **Settings → Mixer → EQ** |
+| Fader Echo and Playlist Deck Crossfade Time | **Settings → Mixer → Faders** |
 | Auto Mix, speed range, Color FX | **Profile → Playback**: **Mix History**, **Tempo** and **FX**, respectively |
 | Key Shift and Hide Roll Triplets from Layout | **Profile → Playback → Key Play** and **Roll** |
 | Deck arrangement, Cue Countdown, pad mode buttons | **Layout**: **Decks**, **Display** and **Mode keys**, respectively |
+| Date, clock format and time zone | **Settings → Device → Date & time** |
 | Theme, Performance Mode, network, copying settings from another deck | **Settings → Device**: **Appearance**, **Performance**, **Connections** and **Transfer**, respectively |
 | Pro DJ Link, StageLinQ, recording and lighting | **Settings → Services → Link** or **Record & lights** |
 | Check for updates, Web Console QR code | **Settings → About / Update → Updates** or **Console** |

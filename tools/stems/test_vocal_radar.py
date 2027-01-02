@@ -205,10 +205,10 @@ class RadarSidecars(unittest.TestCase):
             self.assertEqual(d._radar_levels(f, rate, frames, sizes), self.levels)
             codec.AudioResampler.assert_called_with(format='flt', layout='8 channels', rate=rate)
             second = 44 + sizes[0]
-            f = io.BytesIO(self.old[:second] + b'?' + self.old[second+1:])
-            f.seek(44)
+            unmarked = io.BytesIO(self.old[:second] + b'?' + self.old[second+1:])
+            unmarked.seek(44)
             with self.assertRaisesRegex(d.LeftOut, 'unmarked'):
-                d._radar_levels(f, rate, frames, sizes)
+                d._radar_levels(unmarked, rate, frames, sizes)
             f.seek(44)
             for wrong in ('stereo', '7.1'):
                 frame.layout.name = wrong

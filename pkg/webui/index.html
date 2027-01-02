@@ -41,7 +41,8 @@ body:not(.sub1) #s-music .pgs .pausedHint{display:none!important}.offline .rib d
 .rg .txt{display:flex;flex-wrap:wrap;gap:0 12px;flex:1 1 100%}.rg input[type=range]{flex:1 1 40%;min-width:0}.nu{flex:none;font-size:24px}.rg .txt b,.rg .txt .ex{flex:1}.rg .txt .ex b{flex:0 1 auto}.rg .txt .sub{margin:0;font-size:16px;font-weight:600;color:var(--tx);white-space:nowrap}.rg .txt .sub[data-i18n]{order:1;flex:1 1 100%;font-weight:400;color:var(--dim);white-space:normal}#beatFxHideRow:not(.open)+#beatFxHideList{display:none}#failRing{flex:none}#stemsProblems .row::before{content:"×";flex:none;width:30px;height:30px;border-radius:50%;background:var(--s2);font:700 24px/27px var(--ui);text-align:center}#stemsProblems>b{display:block;margin:0 4px 6px}.kid{padding-left:30px}.kid::before{content:"";position:absolute;left:14px;top:14px;bottom:14px;width:5px;border-radius:3px;background:var(--a)}
 .chips,.multi,.seg{display:flex;flex-wrap:wrap;gap:6px;flex:1 1 100%}.chip,.seg button,.multi label,.langs button{min-height:46px;padding:10px 15px;border-radius:12px;background:var(--s2);font-weight:600;font-size:15px;line-height:1.2;display:inline-flex;align-items:center;gap:8px;cursor:pointer}.chip[aria-pressed=true],.seg button.on,.langs button.on{background:var(--a);color:var(--ink)}
 .chip[aria-pressed=true]::before,.seg button.on::before,.langs button.on::before{content:"";flex:none;width:9px;height:9px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 2.5px var(--a),0 0 0 5px var(--ink);margin:0 4px}.chip{min-width:46px}.hero>span{min-width:0}.chip,.tag,.multi label,.hero>span{max-width:100%;word-break:break-word}.chip:disabled{opacity:.45;cursor:default}#cfUrl{padding:12px 0}.two .chip,.langs button{flex:1 1 calc(50% - 6px);min-height:56px}.four{display:grid;grid-template-columns:repeat(4,1fr)}.four .chip{padding:10px 6px;justify-content:center}.long .chip{flex:1 1 100%;min-height:54px}
-.finding #performancePanel,.finding #performanceScenes,.finding #performanceTabs,.finding #performanceSettings>.lead,.finding #relaySettings,.finding .pg[data-pg=hands] .gt,.finding #padModeHint{display:none}
+#s-deck:not(.finding) .audioGroup:not([hidden])~.audioGroup{margin-top:16px}
+.finding .audioGroup .gt,.finding #performancePanel,.finding #performanceScenes,.finding #performanceTabs,.finding #performanceSettings>.lead,.finding #relaySettings,.finding .pg[data-pg=hands] .gt,.finding #padModeHint{display:none}
 #s-deck:not(.finding) #performanceSettings .pm-away{display:none}
 #performanceTabs .chips{margin-bottom:12px;flex-wrap:wrap}#performanceTabs .chip{flex:1 1 auto;min-height:44px;justify-content:center;padding:9px;overflow-wrap:anywhere}
 #performanceSettings>.lead,#padModeHint{display:block;margin:0 0 12px}
@@ -330,31 +331,40 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
  <small id="uiState"></small>
 </div>
 <div class="pgs">
- <div class="pg" data-pg="sound" data-def="wide" data-t="nSound"><h2 class="pt" data-i18n="nSound"></h2><div class="set">
+ <div class="pg" data-pg="sound" data-def="wide" data-t="nSound"><h2 class="pt" data-i18n="nSound"></h2>
+  <div class="audioGroup"><h3 class="gt" data-i18n="pOutputMonitor"></h3><div class="set">
   <div class="setting" data-sound="eq"><div class="txt"><b data-i18n="tOutEq"></b><span class="sub" data-i18n="sOutEq"></span></div><label class="sw"><input type="checkbox" data-toggle="outputEq" data-i18n-aria="tOutEq"><span></span></label></div>
   <div class="setting" data-sound="eqOn"><div class="txt"><b data-i18n="outEqLow"></b><span class="sub" data-val="outputEqLow"></span></div><input type="range" min="-12" max="12" step="1" data-num="outputEqLow" data-i18n-aria="outEqLow"></div>
   <div class="setting" data-sound="eqOn"><div class="txt"><b data-i18n="outEqMid"></b><span class="sub" data-val="outputEqMid"></span></div><input type="range" min="-12" max="12" step="1" data-num="outputEqMid" data-i18n-aria="outEqMid"></div>
   <div class="setting" data-sound="eqOn"><div class="txt"><b data-i18n="outEqHigh"></b><span class="sub" data-val="outputEqHigh"></span></div><input type="range" min="-12" max="12" step="1" data-num="outputEqHigh" data-i18n-aria="outEqHigh"></div>
   <div class="setting" data-sound="eqBooth"><div class="txt"><b data-i18n="outEqBooth"></b></div><label class="sw"><input type="checkbox" data-toggle="outputEqBooth" data-i18n-aria="outEqBooth"><span></span></label></div>
   <div class="setting" data-sound="phones"><div class="txt"><b data-i18n="tPhonesGain"></b><span class="sub" data-i18n="sPhonesGain"></span><span class="sub" data-val="headphoneGain"></span></div><input type="range" min="-10" max="10" step="1" data-num="headphoneGain" data-i18n-aria="tPhonesGain"></div>
+  </div></div>
+  <div class="audioGroup"><h3 class="gt" data-i18n="pMicrophones"></h3><div class="set">
   <div class="setting" data-sound="mic"><div class="txt"><b data-i18n="micFx"></b><span class="sub" data-i18n="micFxHint"></span><span class="sub" data-sound="mic2" data-i18n="micFxBoth"></span></div><select id="micFx" data-i18n-aria="micFx"><option value="off" data-i18n="trackGainOff"></option><option value="reverb">Reverb</option><option value="echo">Echo</option></select></div>
   <div class="setting" data-sound="micOn"><div class="txt"><b data-i18n="micFxAmount"></b><span class="sub" data-val="micFxAmount"></span></div><input type="range" min="0" max="100" step="1" data-num="micFxAmount" data-i18n-aria="micFxAmount"></div>
   <div class="setting" data-sound="micEcho"><div class="txt"><b data-i18n="micFxBeats"></b></div><select id="micFxBeats" data-i18n-aria="micFxBeats"><option value="0.25">1/4</option><option value="0.5">1/2</option><option value="0.75">3/4</option><option value="1">1</option></select></div>
   <div class="setting" data-sound="echoBeat"><div class="txt"><b data-i18n="micFxBeats"></b><span class="sub" data-i18n="micEchoBeatsHint"></span></div><select id="micEchoBeats" data-i18n-aria="micFxBeats"><option value="off" data-i18n="trackGainOff"></option><option value="0.25">1/4</option><option value="0.5">1/2</option><option value="0.75">3/4</option><option value="1">1</option></select></div>
   <div class="setting" data-sound="mic2"><div class="txt"><b data-i18n="micFx2"></b></div><select id="micFx2" data-i18n-aria="micFx2"><option value="same" data-i18n="micFx2Same"></option><option value="off" data-i18n="trackGainOff"></option><option value="reverb">Reverb</option><option value="echo">Echo</option></select></div>
   <div class="setting" data-sound="mic2On"><div class="txt"><b data-i18n="micFx2Amount"></b><span class="sub" data-val="micFx2Amount"></span></div><input type="range" min="0" max="100" step="1" data-num="micFx2Amount" data-i18n-aria="micFx2Amount"></div>
+  </div></div>
+  <div class="audioGroup"><h3 class="gt" data-i18n="pGainLoudness"></h3><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="tLimiter"></b><span class="sub" data-i18n="sLimiter"></span></div><label class="sw"><input type="checkbox" data-toggle="masterLimiter"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tGain"></b><span class="sub" data-i18n="sGain"></span></div><label class="sw"><input type="checkbox" data-toggle="autoGain"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="trackGain"></b><span class="sub" data-i18n="trackGainHint"></span></div><select id="trackGain" data-i18n-aria="trackGain"><option value="off" data-i18n="trackGainOff"></option><option value="0">0 dB</option><option value="-3">-3 dB</option><option value="-6">-6 dB</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tgBackfill"></b><span class="sub" data-i18n="tgBackfillHint"></span><progress id="tgBackfillBar" max="1" value="0" hidden></progress><span class="sub" id="tgBackfillState" role="status"></span></div><button class="btn" id="tgBackfillBtn" data-i18n="tgBackfill"></button></div>
   <div class="setting"><div class="txt"><b data-i18n="tLoudnessOnDrive"></b><span class="sub" data-i18n="sLoudnessOnDrive"></span></div><label class="sw"><input type="checkbox" data-toggle="loudnessOnDrive" data-i18n-aria="tLoudnessOnDrive"><span></span></label></div>
+  </div></div>
+  <div class="audioGroup"><h3 class="gt" data-i18n="pAudioRouting"></h3><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="tBtOut"></b><span class="sub" data-i18n="sBtOut"></span></div><select id="btOut" aria-label="Bluetooth"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPhonoA"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoA" data-i18n-aria="tPhonoA"><option value="line" data-i18n="phonoLine"></option><option value="1.228v">Line 1.228 V</option><option value="0.316v">Line 0.316 V</option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tPhonoB"></b><span class="sub" data-i18n="sPhono"></span></div><select id="phonoB" data-i18n-aria="tPhonoB"><option value="line" data-i18n="phonoLine"></option><option value="1.228v">Line 1.228 V</option><option value="0.316v">Line 0.316 V</option><option value="2mv">Phono 2 mV</option><option value="5mv">Phono 5 mV</option><option value="10mv">Phono 10 mV</option><option value="20mv">Phono 20 mV</option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tSrcMode"></b><span class="sub" data-i18n="sSrcMode"></span></div><select id="srcMode" data-i18n-aria="tSrcMode"><option value="sinc" data-i18n="srcSinc"></option><option value="cubic" data-i18n="srcCubic"></option><option value="direct" data-i18n="srcDirect"></option></select></div>
   <div class="setting" id="trackSoundRow"><div class="txt"><b data-i18n="tTrackSound"></b><span class="sub" data-i18n="sTrackSound"></span></div><select id="trackSound" data-i18n-aria="tTrackSound"><option value="clean" data-i18n="trackSoundClean"></option><option value="stock" data-i18n="trackSoundStock"></option></select></div>
- </div><small class="lead end" data-lack hidden></small></div>
- <div class="pg" data-pg="fx" data-t="nFx"><h2 class="pt" data-i18n="nFx"></h2><div class="set">
+  </div></div>
+ <small class="lead end" data-lack hidden></small></div>
+ <div class="pg" data-pg="fx" data-t="nFx"><h2 class="pt" data-i18n="nFx"></h2>
+  <div class="audioGroup"><h3 class="gt" data-i18n="pFaderColor"></h3><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="tEcho"></b><span class="sub" data-i18n="sEcho"></span></div><label class="sw"><input type="checkbox" data-toggle="upfaderEcho"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxSlot"></b><span class="sub" data-i18n="sColorFxSlot"></span></div><select id="colorFxSlot" data-i18n-aria="tColorFxSlot"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFx"></b><span class="sub" data-i18n="sColorFx"></span></div><select id="pioneerFx" data-i18n-aria="tColorFx"></select></div>
@@ -363,17 +373,22 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting"><div class="txt"><b data-i18n="tColorFxEcho"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxEcho" data-i18n-aria="tColorFxEcho"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxWash"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxWash" data-i18n-aria="tColorFxWash"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tColorFxReverb"></b><span class="sub" data-i18n="sColorFxSweep"></span></div><select id="pioneerFxReverb" data-i18n-aria="tColorFxReverb"></select></div>
+  </div></div>
+  <div class="audioGroup"><h3 class="gt" data-i18n="pBeatTails"></h3><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="tFxTimeMode"></b><span class="sub" data-i18n="sFxTimeMode"></span></div><div class="seg" data-seg="fxTimeMode"><button data-v="beats" data-i18n="fxBeats"></button><button data-v="ms">ms</button></div></div>
   <div class="setting"><div class="txt"><b data-i18n="tReverbOffTail"></b><span class="sub" data-i18n="sReverbOffTail"></span></div><select id="reverbOffTail" data-i18n-aria="tReverbOffTail"><option value="off" data-i18n="cfxOff"></option><option value="5-8s">5–8 s</option><option value="8-12s">8–12 s</option><option value="follow" data-i18n="revOffFollow"></option></select></div>
-  <div class="setting" id="beatFxHideRow"><div class="txt"><b data-i18n="tBeatFxHide"></b><span class="sub" data-i18n="sBeatFxHide"></span></div></div>
+  <div class="setting" id="beatFxHideRow" data-search="findBeatFx"><div class="txt"><b data-i18n="tBeatFxHide"></b><span class="sub" data-i18n="sBeatFxHide"></span></div></div>
   <div class="setting multi" id="beatFxHideList" role="group" data-i18n-aria="tBeatFxHide"></div>
   <div class="setting"><div class="txt"><b data-i18n="tFxOffOnLoad"></b><span class="sub" data-i18n="sFxOffOnLoad"></span></div><label class="sw"><input type="checkbox" data-toggle="fxOffOnLoad"><span></span></label></div>
+  </div></div>
+  <div class="audioGroup"><h3 class="gt" data-i18n="pFxButtons"></h3><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="tEqModeBadges"></b><span class="sub" data-i18n="sEqModeBadges"></span></div><label class="sw"><input type="checkbox" data-toggle="eqModeBadges"><span></span></label></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx1"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx1" aria-label="FX 1"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx2"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx2" aria-label="FX 2"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx3"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx3" aria-label="FX 3"></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tMixstreamFx4"></b><span class="sub" data-i18n="sMixstreamFx"></span></div><select id="mixstreamFx4" aria-label="FX 4"></select></div>
- </div><small class="lead end" data-lack hidden></small></div>
+  </div></div>
+ <small class="lead end" data-lack hidden></small></div>
  <div class="pg" data-pg="stems" data-t="padStems"><h2 class="pt" data-i18n="padStems"></h2><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting" id="stemsQualityRow"><div class="txt"><b data-i18n="stemsQuality"></b><span class="sub" data-i18n="stemsQualityHint"></span></div><select id="stemsQuality" data-i18n-aria="stemsQuality"><option value="standard" data-i18n="stemsQualityStandard"></option><option value="high" data-i18n="stemsQualityHigh"></option></select></div>
@@ -1388,6 +1403,7 @@ tPadModeSlot1:['Pad mode slot 1','打击垫模式槽位 1','打擊墊模式槽�
 tPadModeSlot2:['Pad mode slot 2','打击垫模式槽位 2','打擊墊模式槽位 2','Ranura de modo de pad 2'],
 tPadModeSlot3:['Pad mode slot 3','打击垫模式槽位 3','打擊墊模式槽位 3','Ranura de modo de pad 3'],
 tPadModeSlot4:['Pad mode slot 4','打击垫模式槽位 4','打擊墊模式槽位 4','Ranura de modo de pad 4'],
+findBeatFx:['beat fx','节拍效果','節拍效果','efectos de ritmo'],
 findInstant:['instant stems','即时 stems 即时分轨','即時 stems 即時分軌','stems instantáneos'],
 findRoll:['vocal roll drum roll shift+roll shift + roll','人声roll 鼓组roll 人声 roll 鼓组 roll','人聲roll 鼓組roll 人聲 roll 鼓組 roll','roll vocal roll de batería'],
 findModes:['mode keys pad modes','模式键','模式鍵','botones de modo'],
@@ -2017,6 +2033,13 @@ nAfterSet:['After the set','演出之后','演出之後','Después de la sesión
 nCare:['Look after the drives','维护磁盘','維護磁碟','Cuidar las unidades'],
 nFind:['Find a setting','查找设置','尋找設定','Buscar un ajuste'],
 nNothing:['Nothing found','没有找到','找不到','Nada encontrado'],
+pOutputMonitor:['Output EQ & monitoring','输出 EQ 与监听','輸出 EQ 與監聽','EQ de salida y monitorización'],
+pMicrophones:['Microphones','麦克风','麥克風','Micrófonos'],
+pGainLoudness:['Gain & loudness','增益与响度','增益與響度','Ganancia y sonoridad'],
+pAudioRouting:['Playback quality & routing','播放音质与路由','播放音質與路由','Calidad de reproducción y rutas de audio'],
+pFaderColor:['Fader & Color FX','推子与 Color FX','推桿與 Color FX','Fader y Color FX'],
+pBeatTails:['Beat FX & tails','节拍效果与尾音','節拍效果與尾音','Beat FX y colas'],
+pFxButtons:['FX buttons & mode badges','效果键与模式标识','效果鍵與模式標示','Botones de FX e indicadores de modo'],
 nSound:['Sound','声音','聲音','Sonido'],
 nFx:['Effects','效果器','效果器','Efectos'],
 nDvs:['Turntables (DVS)','唱盘（DVS）','唱盤（DVS）','Platos (DVS)'],
@@ -3204,10 +3227,15 @@ function dressRows(){let n=0;for(const r of qs('#s-deck .set .setting,#s-help .m
  for(const e of qs('.to'))if(!e.querySelector('.i'))e.append(icon('r'))}
 // Long help: its first sentence, the rest after a tap.
 function foldLeads(){for(const e of qs('.lead[data-i18n]')){const s=t(e.dataset.i18n),m=(lang[0]==='z'?/^([\s\S]{9,}?[.。!！])(?=\s|[^\x00-\x7f])\s*([\s\S]+)$/:/^([\s\S]{24,}?[.!])(?=\s)\s*([\s\S]+)$/).exec(s);if(!m||e.classList.contains('full')||m[2].length<(lang[0]==='z'?14:44)){e.textContent=s;continue}e.textContent=m[1]+' ';const b=document.createElement('button');b.type='button';b.className='mo';b.textContent=t('nMore');b.setAttribute('aria-label',t('nMoreAbout',m[1].slice(0,40)));b.onclick=()=>{e.textContent=s};e.append(b)}}
+// Keep unavailable hardware sections and groups without search hits out of the layout.
+function syncAudioGroups(){
+ for(const g of qs('#s-deck .audioGroup'))g.hidden=!g.querySelector('.setting:not([hidden]):not(.miss)')
+}
 // Rows this model lacks are named, so nobody looks for them in vain.
 // What only the running Engine reports (Color FX, the list of Beat FX) is no fault of the model while it is not running.
 function lacks(v){const off=(Array.isArray(v.featuresOff)&&v.featuresOff.length)>0,caps=v.capabilities||{},asleep=caps.mixer!==false&&(!!v.safeMode||!!lastHF&&lastHF.engineKnown===false);let said=false;for(const p of qs('#s-deck .pg')){const e=p.querySelector('[data-lack]'),n=[];if(!e)continue;for(const r of p.querySelectorAll('.setting')){const b=r.querySelector('b');if(!r.hidden||!b||r.classList.contains('kid')||r.id==='customPadsRow'||r.id==='customSplitRow'&&caps.mixer!==false||r.id==='stemsQualityRow'&&caps.remoteStems!==false||r.querySelector('[data-seg=keyboardLayout]'))continue;if(asleep&&(r.id==='beatFxHideRow'||r.querySelector('#colorFxSlot,[id^=pioneerFx]'))){said=p;continue}n.push(b.textContent)}
   e.hidden=!n.length;e.textContent=n.length?t(off?'nLackOff':'nLack',modelName()||t('nThisDeck'))+': '+n.join(' · '):'';if(said===p){e.hidden=false;e.textContent=t('hfUnknown')+(n.length?' '+e.textContent:'')}}
+ syncAudioGroups();
  for(const g of qs('#groups .to')){
   const name=g.dataset.go.split('.')[1],p=document.querySelector('#s-deck [data-pg='+name+']');
   const r=[...p.querySelectorAll('.setting:not([hidden]):not(.kid) b')].slice(0,3).map(b=>b.textContent);
@@ -3225,7 +3253,19 @@ function elsewhere(q){const box=$('elseBox');box.replaceChildren();if(!q)return 
  for(const r of qs('[data-for=spotify] .setting'))if(has(r.textContent)){put(r.querySelector('b').textContent,'Spotify','s-music.spotify');break}
  return box.children.length}
 function finding(q){q=q.trim().toLowerCase();const s=$('s-deck'),on=!!q&&area==='s-deck';if(!on&&!s.classList.contains('finding')){if(!q)$('find').value='';return}s.classList.toggle('finding',on);let hits=0;
- for(const p of qs('#s-deck .pg')){let any=false,up=false;for(const r of p.querySelectorAll('.setting')){const kid=r.classList.contains('kid'),hit=on&&!!r.querySelector('b')&&(r.textContent.toLowerCase().includes(q)||(r.dataset.search&&T[r.dataset.search].some(alias=>alias.includes(q)))||kid&&up);if(!kid)up=hit;r.classList.toggle('miss',on&&!hit);if(hit&&!r.hidden){any=true;hits++}}if(on)p.classList.toggle('on',any)}
+ for(const p of qs('#s-deck .pg')){
+  let any=false,up=false;
+  for(const r of p.querySelectorAll('.setting')){
+   // The checkbox list belongs to the preceding Beat FX row. Keep its normal fold and hardware gates.
+   if(r.id==='beatFxHideList'){r.classList.toggle('miss',on&&!up);continue}
+   const kid=r.classList.contains('kid'),hit=on&&!!r.querySelector('b')&&(r.textContent.toLowerCase().includes(q)||(r.dataset.search&&T[r.dataset.search].some(alias=>alias.includes(q)))||kid&&up);
+   if(!kid)up=hit;
+   r.classList.toggle('miss',on&&!hit);
+   if(hit&&!r.hidden){any=true;hits++}
+  }
+  if(on)p.classList.toggle('on',any)
+ }
+ syncAudioGroups();
  hits+=elsewhere(on?q:'');$('foundNone').hidden=!on||hits>0;if(!on){$('find').value='';route()}}
 // Brings everything that only looks in step with what the deck said.
 function look(){pickSession();const pz=PAUSES(lastUI);if(pz!==wasPaused){wasPaused=pz;stripes(area==='s-help'?5:Math.max(0,AREAS.indexOf(area)))}for(const s of qs('select[data-chips],#s-deck select'))chips(s);chips($('deckLang'),$('deckLangs'));for(const b of qs('.seg button'))b.setAttribute('aria-pressed',String(b.classList.contains('on')));for(const e of qs('[data-num]'))fillRange(e);showService();paint();trackRings();drivePaths();$('tlBox').classList.toggle('unseen',!tlSeen);const l=document.documentElement.getAttribute?document.documentElement.getAttribute('data-light')||'night':'night';for(const b of qs('[data-set-light]'))b.setAttribute('aria-pressed',String(b.dataset.setLight===l));if(wide.matches)$('railQr').src=$('consoleQr').src;if($('s-deck').classList.contains('finding')&&$('find').value.trim())finding($('find').value)}

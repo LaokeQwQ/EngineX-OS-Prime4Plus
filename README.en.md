@@ -151,7 +151,7 @@ Under **Profile → Playback → Key Play**, enable **Key Shift (Shift + HOT CUE
 ### 1. JC11S Hardware Specialization & Real-Time Audio Safety
 
 - **Single-model packaging & Cortex-A17 tuning**: The firmware package targets the RK3288 quad-core Cortex-A17 (ARMv7, NEON + VFPv4, 2 GB RAM, 10.1″ 1280×800 four-deck console). Shared source files still cover other hardware.
-- **Native Main / Booth / Zone Output EQ**: Use the 10-band **Main Out EQ**, **Booth Out EQ** and **Zone Out EQ** controls in `Settings → Mixer → Gain & EQ → Output EQ`. The `output-eq` feature switch controls the touchscreen interface and DSP integration.
+- **Native Main / Booth / Zone Output EQ**: Use the 10-band **Main Out EQ**, **Booth Out EQ** and **Zone Out EQ** controls in `Settings → Mixer → EQ → Output EQ`. The `output-eq` feature switch controls the touchscreen interface and DSP integration.
 - **CPU 2 isolation & memory limits**: Background services run on CPU 2 in `enginex-background.slice` (`MemoryHigh=160M`, `MemoryMax=240M`). The stream service sets `GOMEMLIMIT=48MiB` and `engine.service` uses `OOMScoreAdjust=-900`. The 32-bit ARM low-memory reserve (`min_free_kbytes=32768`, `watermark_scale_factor=100`) and `LowFree` checks help keep memory available for playback.
 - **Internal 2.5″ SATA, USB/SD queues & network tuning**: The internal bay check uses the USB port, JMS578 bridge and non-removable flag before enabling SQLite `mmap_size`. Block tuning includes `add_random=0`, `rq_affinity=2` and, on supported non-rotational devices, BFQ `low_latency=1` and `slice_idle=0`. Network settings include `tcp_fastopen=3`, `tcp_slow_start_after_idle=0`, `tcp_mtu_probing=1` and `netdev_max_backlog=4096`.
 

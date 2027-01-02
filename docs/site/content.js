@@ -1644,9 +1644,9 @@
         ] },
         { k: "h", id: "ownfx", x: L("输出 EQ、麦克风效果与分轨效果打击垫", "輸出 EQ、麥克風效果與分軌效果打擊墊", "Output EQ, Mic FX & Stems FX Pads") },
         { k: "note", x: L(
-          "PRIME 4+ 专版 r3：输出 EQ 在 `设置 → 混音台 → 增益与均衡`；分轨效果打击垫在 `配置 → 播放 → 分轨效果`。",
-          "PRIME 4+ 專版 r3：輸出 EQ 在 `設定 → 混音器 → 增益與等化`；分軌效果打擊墊在 `設定檔 → 播放 → 分軌效果`。",
-          "PRIME 4+ edition r3: find Output EQ under `Settings → Mixer → Gain & EQ` and Stems FX Pads under `Profile → Playback → Stem FX`."
+          "PRIME 4+ 专版 r3：输出 EQ 在 `设置 → 混音台 → 均衡器`；分轨效果打击垫在 `配置 → 播放 → 分轨效果`。",
+          "PRIME 4+ 專版 r3：輸出 EQ 在 `設定 → 混音器 → 等化器`；分軌效果打擊墊在 `設定檔 → 播放 → 分軌效果`。",
+          "PRIME 4+ edition r3: find Output EQ under `Settings → Mixer → EQ` and Stems FX Pads under `Profile → Playback → Stem FX`."
         ) },
         { k: "p", x: L(
           "EngineX 自己的效果，用于没有对应原厂功能的机型。全部默认关闭，关闭时不改变任何声音。",
@@ -1705,9 +1705,9 @@
         ] },
         { k: "h", id: "trackgain", x: L("载入曲目增益（Track Gain on Load）", "載入曲目增益（Track Gain on Load）", "Track Gain on Load") },
         { k: "note", x: L(
-          "PRIME 4+ 专版 r3：载入曲目增益、响度分析和曲目声音在 `设置 → 混音台 → 增益与均衡`。",
-          "PRIME 4+ 專版 r3：載入曲目增益、響度分析與曲目聲音在 `設定 → 混音器 → 增益與等化`。",
-          "PRIME 4+ edition r3: find Track Gain on Load, loudness analysis and Track Sound under `Settings → Mixer → Gain & EQ`."
+          "PRIME 4+ 专版 r3：载入曲目增益、响度分析和曲目声音在 `设置 → 混音台 → 增益与响度`。",
+          "PRIME 4+ 專版 r3：載入曲目增益、響度分析與曲目聲音在 `設定 → 混音器 → 增益與響度`。",
+          "PRIME 4+ edition r3: find Track Gain on Load, loudness analysis and Track Sound under `Settings → Mixer → Gain`."
         ) },
         { k: "p", x: L(
           "全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
