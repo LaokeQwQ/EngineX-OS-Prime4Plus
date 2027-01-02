@@ -663,7 +663,8 @@ def _radar_levels(f, rate, frames, sizes):
         a = decoded[0]
         if (a.samples != FRAME or a.sample_rate != rate or len(a.layout.channels) != 8
                 or a.layout.name != 'octagonal' or getattr(a, 'is_corrupt', False)):
-            raise LeftOut('unexpected AAC frame size, rate or channel layout')
+            raise LeftOut('unexpected AAC frame size, rate or channel layout (%d, %d, %s)' %
+                          (a.samples, a.sample_rate, a.layout.name))
         if i == 0:  # The edit list skips one frame of AAC encoder delay.
             continue
         # Older PyAV cannot expose eight planar channels; convert to packed floats, never remix.

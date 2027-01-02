@@ -307,6 +307,13 @@ def _render(page, text, bounds, sections, stock):
     if indent.strip():
         raise ValueError(f"{page}: expected content at start of line")
     prefix = before[:at]
+    # Grouped pages no longer pass through lazy_engine_rows, which also
+    # supplied this import for bare stock pages such as Mixer.
+    if not re.search(r"(?m)^import QtQuick\.Layouts(?:\s+\d+\.\d+)?[ \t]*$", prefix):
+        qt = re.search(r"(?m)^import QtQuick \d+\.\d+\n", prefix)
+        if not qt:
+            raise ValueError(f"{page}: expected QtQuick import")
+        prefix = prefix[:qt.end()] + "import QtQuick.Layouts 1.12\n" + prefix[qt.end():]
     if not re.search(r"\bid:\s*" + owner + r"\b", prefix):
         if page == "Layout" or prefix.count("FlickableTabContent {") != 1:
             raise ValueError(f"{page}: lost FlickableTabContent")

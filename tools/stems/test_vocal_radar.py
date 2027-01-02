@@ -228,9 +228,16 @@ class RadarSidecars(unittest.TestCase):
                     writer.packet(msg[-struct.unpack_from('<I', msg, 4)[0]:])
             writer.finish(8 * n)
         before = self.render.read_bytes()
-        with contextlib.redirect_stdout(io.StringIO()):
+        # A skipped drive entry is normally not a CLI error. Exercise the decoder
+        # separately so unsupported channel layouts cannot pass as an empty drive.
+        with self.render.open('rb') as f:
+            rate, frames, sizes, _ = d._radar_index(f)
+            decoded = d._radar_levels(f, rate, frames, sizes)
+        with contextlib.redirect_stdout(io.StringIO()) as report:
             self.assertEqual(d.main(['--drive', str(self.root), '--radar']), 0)
         self.assertEqual(before, self.render.read_bytes())
+        self.assertTrue(self.side.is_file(), report.getvalue())
         levels = self.side.read_bytes()[8:-20]
+        self.assertEqual(levels, decoded)
         self.assertEqual(len(levels), 32)
         self.assertEqual(list(levels[2::4]), [100, 100, 0, 0, 0, 0, 0, 0])

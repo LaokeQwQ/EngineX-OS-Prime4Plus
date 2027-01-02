@@ -377,7 +377,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
  <div class="pg" data-pg="stems" data-t="padStems"><h2 class="pt" data-i18n="padStems"></h2><div class="set">
   <div class="setting"><div class="txt"><b data-i18n="stemsTarget"></b><span class="sub" data-i18n="stemsTargetHint"></span></div><select id="stemsTarget" data-i18n-aria="stemsTarget"><option value="official" data-i18n="stemsTargetOfficial"></option><option value="auto" data-i18n="stemsTargetAuto"></option><option value="lan" data-i18n="stemsTargetLan"></option><option value="server" data-i18n="stemsTargetServer"></option><option value="local" data-i18n="stemsTargetLocal"></option></select></div>
   <div class="setting" id="stemsQualityRow"><div class="txt"><b data-i18n="stemsQuality"></b><span class="sub" data-i18n="stemsQualityHint"></span></div><select id="stemsQuality" data-i18n-aria="stemsQuality"><option value="standard" data-i18n="stemsQualityStandard"></option><option value="high" data-i18n="stemsQualityHigh"></option></select></div>
-  <div class="setting" id="instantStemsRow" data-search="instant stems 即时 stems 即時 stems 即时分轨 即時分軌"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" id="instantStemsSub" data-i18n="sInstantStemsNeedExt"></span><span class="sub" id="instantStemsHint" data-i18n="sInstantStemsNeedExt" hidden></span></div><label class="sw"><input type="checkbox" id="instantStems" data-i18n-aria="tInstantStems" disabled><span></span></label></div>
+  <div class="setting" id="instantStemsRow" data-search="findInstant"><div class="txt"><b data-i18n="tInstantStems"></b><span class="sub" id="instantStemsSub" data-i18n="sInstantStemsNeedExt"></span><span class="sub" id="instantStemsHint" data-i18n="sInstantStemsNeedExt" hidden></span></div><label class="sw"><input type="checkbox" id="instantStems" data-i18n-aria="tInstantStems" disabled><span></span></label></div>
   <div class="setting kid" id="streamStemsAutoRow" hidden><div class="txt"><b data-i18n="tStreamStemsAuto"></b><span class="sub" data-i18n="sStreamStemsAuto"></span></div><label class="sw"><input type="checkbox" data-toggle="streamStemsAuto" data-i18n-aria="tStreamStemsAuto"><span></span></label></div>
   <div class="setting" id="stemsEqPastRow"><div class="txt"><b data-i18n="tStemsEqPast"></b><span class="sub" data-i18n="sStemsEqPast"></span></div><select id="stemsEqPast" data-i18n-aria="tStemsEqPast"><option value="louder" data-i18n="stemsEqPastLouder"></option><option value="only" data-i18n="stemsEqPastOnly"></option></select></div>
   <div class="setting"><div class="txt"><b data-i18n="tStemsHome"></b><span class="sub" data-i18n="sStemsHome"></span></div><select id="stemsHome" data-i18n-aria="tStemsHome"><option value="library" data-i18n="stemsHomeLibrary"></option><option value="enginex" data-i18n="stemsHomeOurs"></option></select></div>
@@ -419,7 +419,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   </div></div>
   <div id="handsPads">
    <h3 class="gt" data-i18n="pRollKeys"></h3><div class="set">
-  <div class="setting" id="rollShiftLayerRow" data-search="vocal roll drum roll shift+roll 人声roll 鼓组roll 人聲roll 鼓組roll" hidden>
+  <div class="setting" id="rollShiftLayerRow" data-search="findRoll" hidden>
    <div class="txt"><b data-i18n="tRollShiftLayer"></b><span class="sub" id="rollShiftHint" data-i18n="sRollShiftLayer"></span></div>
    <label class="sw"><input type="checkbox" data-toggle="rollShiftLayer" data-i18n-aria="tRollShiftLayer" aria-describedby="rollShiftHint"><span></span></label>
    <div id="rollShiftMap" hidden>
@@ -440,10 +440,10 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting kid" id="keyPlayGlideRow" hidden><div class="txt"><b data-i18n="tKeyPlayGlide"></b></div><select id="keyPlayGlide" data-i18n-aria="tKeyPlayGlide"><option value="off" data-i18n="off"></option><option value="short" data-i18n="keyPlayShort"></option><option value="long" data-i18n="keyPlayLong"></option></select></div>
   <div class="setting kid" id="keyPlayVocalRow" hidden><div class="txt"><b data-i18n="tKeyPlayVocal"></b><span class="sub" data-i18n="sKeyPlayVocal"></span><span class="sub warnt" id="keyPlayVocalHint" hidden></span></div><label class="sw"><input type="checkbox" data-toggle="keyPlayVocal" data-i18n-aria="tKeyPlayVocal"><span></span></label></div>
   </div><h3 class="gt" data-i18n="pModePads"></h3><small class="lead full" id="padModeHint" data-i18n="sModePads" hidden></small><div class="set">
-  <div class="setting" data-search="mode keys 模式键 模式鍵"><div class="txt"><b data-i18n="tPadModeSlot1"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot1" data-i18n-aria="tPadModeSlot1"></select></div>
-  <div class="setting" data-search="mode keys 模式键 模式鍵"><div class="txt"><b data-i18n="tPadModeSlot2"></b></div><select id="padModeSlot2" data-i18n-aria="tPadModeSlot2"></select></div>
-  <div class="setting" data-search="mode keys 模式键 模式鍵"><div class="txt"><b data-i18n="tPadModeSlot3"></b></div><select id="padModeSlot3" data-i18n-aria="tPadModeSlot3"></select></div>
-  <div class="setting" data-search="mode keys 模式键 模式鍵"><div class="txt"><b data-i18n="tPadModeSlot4"></b></div><select id="padModeSlot4" data-i18n-aria="tPadModeSlot4"></select></div>
+  <div class="setting" data-search="findModes"><div class="txt"><b data-i18n="tPadModeSlot1"></b><span class="sub" data-i18n="sPadModeSlot"></span></div><select id="padModeSlot1" data-i18n-aria="tPadModeSlot1"></select></div>
+  <div class="setting" data-search="findModes"><div class="txt"><b data-i18n="tPadModeSlot2"></b></div><select id="padModeSlot2" data-i18n-aria="tPadModeSlot2"></select></div>
+  <div class="setting" data-search="findModes"><div class="txt"><b data-i18n="tPadModeSlot3"></b></div><select id="padModeSlot3" data-i18n-aria="tPadModeSlot3"></select></div>
+  <div class="setting" data-search="findModes"><div class="txt"><b data-i18n="tPadModeSlot4"></b></div><select id="padModeSlot4" data-i18n-aria="tPadModeSlot4"></select></div>
   <div class="setting" id="customPadsRow" hidden><div class="txt"><b data-i18n="tCustomPads"></b><span class="sub" id="customPadsHint" data-i18n="sCustomPads"></span></div><div class="chips" id="cpSets" role="group" data-i18n-aria="cpSets"></div><div class="cpads" id="customPadsGrid"></div><div class="cpick" id="customPadsPick" hidden></div></div>
   <div class="setting kid" id="buildCurveRow" hidden><div class="txt"><b data-i18n="tBuildCurve"></b></div><select id="buildCurve" data-i18n-aria="tBuildCurve"><option value="even" data-i18n="curveEven"></option><option value="late" data-i18n="curveLate"></option><option value="early" data-i18n="curveEarly"></option></select></div>
   <div class="setting kid" id="buildSpaceRow" hidden><div class="txt"><b data-i18n="tBuildSpace"></b><span class="sub" data-i18n="sBuildSpace"></span></div><label class="sw"><input type="checkbox" data-toggle="buildSpace" data-i18n-aria="tBuildSpace"><span></span></label></div>
@@ -458,7 +458,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div id="performanceTabs" hidden></div>
   <div id="performanceSettings" hidden>
    <div class="set" data-pm="radar">
-  <div class="setting" id="vocalRadarRow" data-search="vocal radar a/b radar 人声雷达 人聲雷達 双盘雷达 雙盤雷達" hidden><div class="txt"><b data-i18n="tVocalRadar"></b><span class="sub" id="vocalRadarHint" data-i18n="sVocalRadar"></span></div><label class="sw"><input type="checkbox" data-toggle="vocalRadar" data-i18n-aria="tVocalRadar"><span></span></label></div>
+  <div class="setting" id="vocalRadarRow" data-search="findRadar" hidden><div class="txt"><b data-i18n="tVocalRadar"></b><span class="sub" id="vocalRadarHint" data-i18n="sVocalRadar"></span></div><label class="sw"><input type="checkbox" data-toggle="vocalRadar" data-i18n-aria="tVocalRadar"><span></span></label></div>
   <div class="setting kid" id="radarBarsRow" data-direct hidden><div class="txt"><b data-i18n="tRadarBars"></b></div><select id="radarBars" data-i18n-aria="tRadarBars"><option value="8">8</option><option value="16">16</option><option value="32">32</option></select></div>
    </div>
    <small class="lead full" data-i18n="sDeckPair" data-pm="pair"></small>
@@ -472,10 +472,10 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
   <div class="setting kid" id="guideCueBRow" hidden><div class="txt"><b data-i18n="tGuideCueB"></b></div><select id="guideCueB" data-i18n-aria="tGuideCueB"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></div>
    </div>
    <div class="set" data-pm="mix">
-  <div class="setting" id="mixMemoryRow" data-search="mix history mix memory" hidden><div class="txt"><b data-i18n="tMixMemory"></b><span class="sub" data-i18n="sMixMemory"></span></div><label class="sw"><input type="checkbox" data-toggle="mixMemory" data-i18n-aria="tMixMemory"><span></span></label></div>
+  <div class="setting" id="mixMemoryRow" data-search="findMix" hidden><div class="txt"><b data-i18n="tMixMemory"></b><span class="sub" data-i18n="sMixMemory"></span></div><label class="sw"><input type="checkbox" data-toggle="mixMemory" data-i18n-aria="tMixMemory"><span></span></label></div>
    </div>
    <div class="set" data-pm="play">
-  <div class="setting" id="gigMemoryRow" data-search="gig memory" hidden><div class="txt"><b data-i18n="tGigMemory"></b><span class="sub" data-i18n="sGigMemory"></span></div><label class="sw"><input type="checkbox" data-toggle="gigMemory" data-i18n-aria="tGigMemory"><span></span></label></div>
+  <div class="setting" id="gigMemoryRow" data-search="findGig" hidden><div class="txt"><b data-i18n="tGigMemory"></b><span class="sub" data-i18n="sGigMemory"></span></div><label class="sw"><input type="checkbox" data-toggle="gigMemory" data-i18n-aria="tGigMemory"><span></span></label></div>
    </div>
   </div>
   <div id="performancePanel" hidden></div>
@@ -1388,7 +1388,13 @@ tPadModeSlot1:['Pad mode slot 1','打击垫模式槽位 1','打擊墊模式槽�
 tPadModeSlot2:['Pad mode slot 2','打击垫模式槽位 2','打擊墊模式槽位 2','Ranura de modo de pad 2'],
 tPadModeSlot3:['Pad mode slot 3','打击垫模式槽位 3','打擊墊模式槽位 3','Ranura de modo de pad 3'],
 tPadModeSlot4:['Pad mode slot 4','打击垫模式槽位 4','打擊墊模式槽位 4','Ranura de modo de pad 4'],
-sPadModeSlot:['On PRIME 4+, slots 1–4 correspond to the four physical mode buttons, not individual pads.','PRIME 4+ 的槽位 1–4 对应四个实体模式键，不是垫号。','PRIME 4+ 的槽位 1–4 對應四個實體模式鍵，不是墊號。','En PRIME 4+, las ranuras 1–4 corresponden a los cuatro botones físicos de modo, no a los pads.'],
+findInstant:['instant stems','即时 stems 即时分轨','即時 stems 即時分軌','stems instantáneos'],
+findRoll:['vocal roll drum roll shift+roll shift + roll','人声roll 鼓组roll 人声 roll 鼓组 roll','人聲roll 鼓組roll 人聲 roll 鼓組 roll','roll vocal roll de batería'],
+findModes:['mode keys pad modes','模式键','模式鍵','botones de modo'],
+findRadar:['vocal radar a/b radar','人声雷达 双盘雷达','人聲雷達 雙盤雷達','radar vocal radar a/b'],
+findMix:['mix history mix memory','混音记录 混音记忆','混音記錄 混音記憶','historial de mezclas'],
+findGig:['gig memory','全场选歌记忆','全場選歌記憶','memoria de sesión'],
+sPadModeSlot:['PRIME 4+: slots 1–4 are mode buttons, not pads.','PRIME 4+ 的槽位 1–4 对应四个实体模式键，不是垫号。','PRIME 4+ 的槽位 1–4 對應四個實體模式鍵，不是墊號。','En PRIME 4+, las ranuras 1–4 corresponden a los cuatro botones físicos de modo, no a los pads.'],
 padDefault:['Default','默认','預設','Predeterminado'],
 padCues:['Hot Cue','Hot Cue','Hot Cue','Hot Cue'],
 padLoops:['Saved Loop','Saved Loop','Saved Loop','Loop guardado'],
@@ -1940,7 +1946,7 @@ perfAskUltra:['Switch to Ultra?','切换到极速模式？','切換到極速模�
 perfBodyClub:['Downloads, Stems, Live Stream, EngineX streaming and sign-ins, library analysis and Mods pause.\nUSB/SD, rekordbox, Pro DJ Link and Engine Link keep working.','下载、Stems、直播推流、EngineX 串流及登录、曲库分析和 Mod 将暂停。\nUSB/SD、rekordbox、Pro DJ Link 和 Engine Link 照常工作。','下載、Stems、直播推流、EngineX 串流及登入、曲庫分析和 Mod 將暫停。\nUSB/SD、rekordbox、Pro DJ Link 和 Engine Link 照常運作。','Se pausan descargas, Stems, transmisión en vivo, streaming y cuentas de EngineX, análisis de la biblioteca y Mods.\nUSB/SD, rekordbox, Pro DJ Link y Engine Link siguen funcionando.'],
 perfBodyMinimal:['Same as Club, and the EngineX extras on screen are hidden.\nUSB/SD, rekordbox, Pro DJ Link and Engine Link keep working.','与俱乐部模式相同，并隐藏屏幕上的 EngineX 附加内容。\nUSB/SD、rekordbox、Pro DJ Link 和 Engine Link 照常工作。','與俱樂部模式相同，並隱藏螢幕上的 EngineX 附加內容。\nUSB/SD、rekordbox、Pro DJ Link 和 Engine Link 照常運作。','Igual que Club, y se ocultan los extras de EngineX en pantalla.\nUSB/SD, rekordbox, Pro DJ Link y Engine Link siguen funcionando.'],
 perfBodyUltra:['The stock Engine screen. Bluetooth and SoundSwitch are off.\nEngine restarts.','使用原厂 Engine 界面，蓝牙和 SoundSwitch 关闭。\nEngine 会重启。','使用原廠 Engine 介面，藍牙和 SoundSwitch 關閉。\nEngine 會重新啟動。','Pantalla original de Engine. Bluetooth y SoundSwitch quedan desactivados.\nEngine se reinicia.'],
-perfBack:['To switch back, open Settings → Device → Performance Mode. On PRIME 4+ use the Performance tab, or the first row of Device in Ultra.','切回时打开设置 → 设备，选择「性能模式」。PRIME 4+ 先点「性能」分组；极速模式下直接点设备页首行。','切回時開啟設定 → 裝置，選擇「效能模式」。PRIME 4+ 先點「效能」分組；極速模式下直接點裝置頁首列。','Para volver, abre Ajustes → Dispositivo y elige Modo de rendimiento. En PRIME 4+, abre Rendimiento o, en Ultra, la primera fila de Dispositivo.'],
+perfBack:['Switch back any time in Settings → Device → Performance Mode. On PRIME 4+ use the Performance tab, or the first row of Device in Ultra.','切回时打开设置 → 设备，选择「性能模式」。PRIME 4+ 先点「性能」分组；极速模式下直接点设备页首行。','切回時開啟設定 → 裝置，選擇「效能模式」。PRIME 4+ 先點「效能」分組；極速模式下直接點裝置頁首列。','Para volver, abre Ajustes → Dispositivo y elige Modo de rendimiento. En PRIME 4+, abre Rendimiento o, en Ultra, la primera fila de Dispositivo.'],
 perfLvlClub:['Club','俱乐部','俱樂部','Club'],
 perfLvlMinimal:['Minimal','精简','精簡','Mínimo'],
 perfLvlUltra:['Ultra','极速','極速','Ultra'],
@@ -3219,7 +3225,7 @@ function elsewhere(q){const box=$('elseBox');box.replaceChildren();if(!q)return 
  for(const r of qs('[data-for=spotify] .setting'))if(has(r.textContent)){put(r.querySelector('b').textContent,'Spotify','s-music.spotify');break}
  return box.children.length}
 function finding(q){q=q.trim().toLowerCase();const s=$('s-deck'),on=!!q&&area==='s-deck';if(!on&&!s.classList.contains('finding')){if(!q)$('find').value='';return}s.classList.toggle('finding',on);let hits=0;
- for(const p of qs('#s-deck .pg')){let any=false,up=false;for(const r of p.querySelectorAll('.setting')){const kid=r.classList.contains('kid'),hit=on&&!!r.querySelector('b')&&(r.textContent.toLowerCase().includes(q)||(r.dataset.search||'').includes(q)||kid&&up);if(!kid)up=hit;r.classList.toggle('miss',on&&!hit);if(hit&&!r.hidden){any=true;hits++}}if(on)p.classList.toggle('on',any)}
+ for(const p of qs('#s-deck .pg')){let any=false,up=false;for(const r of p.querySelectorAll('.setting')){const kid=r.classList.contains('kid'),hit=on&&!!r.querySelector('b')&&(r.textContent.toLowerCase().includes(q)||(r.dataset.search&&T[r.dataset.search].some(alias=>alias.includes(q)))||kid&&up);if(!kid)up=hit;r.classList.toggle('miss',on&&!hit);if(hit&&!r.hidden){any=true;hits++}}if(on)p.classList.toggle('on',any)}
  hits+=elsewhere(on?q:'');$('foundNone').hidden=!on||hits>0;if(!on){$('find').value='';route()}}
 // Brings everything that only looks in step with what the deck said.
 function look(){pickSession();const pz=PAUSES(lastUI);if(pz!==wasPaused){wasPaused=pz;stripes(area==='s-help'?5:Math.max(0,AREAS.indexOf(area)))}for(const s of qs('select[data-chips],#s-deck select'))chips(s);chips($('deckLang'),$('deckLangs'));for(const b of qs('.seg button'))b.setAttribute('aria-pressed',String(b.classList.contains('on')));for(const e of qs('[data-num]'))fillRange(e);showService();paint();trackRings();drivePaths();$('tlBox').classList.toggle('unseen',!tlSeen);const l=document.documentElement.getAttribute?document.documentElement.getAttribute('data-light')||'night':'night';for(const b of qs('[data-set-light]'))b.setAttribute('aria-pressed',String(b.dataset.setLight===l));if(wide.matches)$('railQr').src=$('consoleQr').src;if($('s-deck').classList.contains('finding')&&$('find').value.trim())finding($('find').value)}

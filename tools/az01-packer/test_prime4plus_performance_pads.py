@@ -51,7 +51,7 @@ class PrimePerformancePads(unittest.TestCase):
             # A QML object starts with all declared properties. A plain
             # JS "with" object would otherwise leak assignments onto globalThis.
             defaults={k: json.loads(v) for k, v in re.findall(
-                r'^\s*property (?:int|bool|string) (sc(?:KeyPlay|Build|Word|Relay|MixMemory|GigMemory|DropGuide|VocalRadar|Guide|RadarBars|PerformanceSynced|StreamStemsAuto)\w*): (true|false|\d+|"[^"]*")\s*$',
+                r'^\s*property (?:int|bool|string) (sc(?:KeyPlay|Build|Word|Relay|MixMemory|GigMemory|DropGuide|VocalRadar|Guide|RadarBars|PerformanceSynced|StreamStemsAuto|RollShiftLayer)\w*): (true|false|\d+|"[^"]*")\s*$',
                 main, re.M)},
             performance=functions(main, "scReadPerformance scPackPerformance scPublishPerformance scStemRollLit scDeckClockTrackNet"),
             controller=dict(re.findall(r"readonly property (?:int|bool|string) (sc\w+): (.+)", bp.PERFORMANCE_CONTROL)),
@@ -139,15 +139,19 @@ function read() {
 root.scReadPerformance({},true); read();
 assert.deepEqual([g.scGuideA,g.scGuideB,g.scKeyPlayScale,g.scWordPitch,root.scRadarBars,root.scMixMemory,root.scGigMemory],
     [1,2,'chromatic',0,16,true,true]);
-root.scReadPerformance({guide_a:'4',guide_b:'3',guide_cue_a:'8',guide_cue_b:'7',key_play_hold:'1',key_play_vocal:'1',
+assert.equal(root.scRollShiftLayer,false);
+root.scReadPerformance({roll_shift_layer:'1',guide_a:'4',guide_b:'3',guide_cue_a:'8',guide_cue_b:'7',key_play_hold:'1',key_play_vocal:'1',
     key_play_scale:'minor',key_play_glide:'long',build_curve:'early',build_space:'1',word_pitch:'-5',word_decay:'1',
     relay_latch:'1',radar_bars:'32',gig_memory:'0',mix_memory:'0',drop_guide:'1',vocal_radar:'1'},true); read();
 assert.deepEqual([g.scKeyPlayScale,g.scKeyPlayGlide,g.scKeyPlayVocal,g.scKeyPlayHold,g.scWordDecay,g.scBuildSpace,
     g.scRelayLatch,g.scGuideA,g.scGuideB,root.scGuideCueA,root.scGuideCueB,root.scRadarBars,root.scDropGuide,root.scVocalRadar,root.scGigMemory,root.scMixMemory],
     ['minor','long',true,true,true,true,true,4,3,8,7,32,true,true,false,false]);
+assert.equal(root.scRollShiftLayer,true);
 root.scReadPerformance({guideA:3,guideB:4,keyPlayGlide:'short',keyPlayScale:'major',wordPitch:12,wordDecay:false},false); read();
 assert.deepEqual([g.scGuideA,g.scGuideB,g.scWordPitch,g.scWordDecay,g.scKeyPlayScale],[3,4,12,false,'major']);
-root.scReadPerformance({guideA:4,wordPitch:8,keyPlayScale:'no'},false); read();
+assert.equal(root.scRollShiftLayer,true);
+root.scReadPerformance({rollShiftLayer:false,guideA:4,wordPitch:8,keyPlayScale:'no'},false); read();
+assert.equal(root.scRollShiftLayer,false);
 assert.deepEqual([g.scGuideA,g.scGuideB,g.scWordPitch,g.scKeyPlayScale],[3,4,12,'major']);
 root.scReadPerformance({},true); read();
 assert.deepEqual([g.scBuildSpace,g.scGuideA,g.scGuideB,root.scMixMemory],[false,1,2,true]);

@@ -93,6 +93,17 @@ class PerformancePage(unittest.TestCase):
             menu._collect("Device", ['EntryBase.ListEntry { text: "Language" }'])
         self.assertEqual(menu.organize({}, "", None, bp.qml_split_list), set())
 
+    def test_stock_mixer_and_modified_tabs_import_layouts_once(self):
+        menu = bp.prime4plus_menu
+        for layouts in ("", "import QtQuick.Layouts 1.12\n"):
+            source = ("import QtQuick 2.12\n" + layouts +
+                      'import "Base"\nFlickableTabContent {\n    content: [ MasterLimiter {} ]\n}\n')
+            start, end, rows = menu._list(source, bp.qml_split_list, "Mixer")
+            out = menu._render("Mixer", source, (start, end), [rows], set())
+            self.assertEqual(out.count("import QtQuick.Layouts "), 1)
+            self.assertLess(out.index("import QtQuick.Layouts"), out.index("FlickableTabContent {"))
+            self.assertIn("ColumnLayout {", out)
+
     def test_choices_and_translations(self):
         rows = bp.load_dict()
         self.assertEqual(rows["Shift layer"]["zh-Hans"], "Shift 二层")

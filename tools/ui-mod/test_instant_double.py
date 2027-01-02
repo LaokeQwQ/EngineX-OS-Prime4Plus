@@ -181,8 +181,14 @@ class InstantDoublePrime4PlusTest(unittest.TestCase):
             prime = bp.edits(dev)
             for rel in PLAYER_ONLY:
                 self.assertNotIn(rel, generic, (dev, rel))
+            # Only the JC11S Roll bank may differ here. Keep comparing the
+            # complete mappings, not just a few Instant Double spellings.
+            self.assertNotIn("scRollModePress", repr(generic))
+            self.assertNotIn("scInstantDoubleAction", repr(prime))
+            expected = {path: list(changes) for path, changes in generic.items()}
+            bp.prime4plus_roll.apply(expected, bp.ROOT)
             for rel in (CSM + "Sync.qml", CSM + "GlobalAssignmentConfig.qml"):
-                self.assertEqual(generic[rel], prime[rel], (dev, rel))
+                self.assertEqual(expected[rel], prime[rel], (dev, rel))
             self.assertNotIn("scInstantDoubleAction", repr(generic))
             self.assertNotIn("EngineXInstantDouble", repr(generic))
 

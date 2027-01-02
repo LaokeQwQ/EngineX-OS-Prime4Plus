@@ -9,7 +9,7 @@ QtObject {
 			EntryBase.ListEntry {
 				objectName: "EngineX_RollMode"
 				text: root.scT("ROLL button")
-				values: [root.scT("Original"), root.scT("Shift layer")]
+				values: ["Original", "Shift layer"]
 				currentValue: values[root.scRollShiftLayer ? 1 : 0]
 				onSelected: function(index) {
 					if ((index === 0 || index === 1) && !!index !== root.scRollShiftLayer)
