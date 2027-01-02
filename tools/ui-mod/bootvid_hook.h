@@ -361,12 +361,16 @@ static int bv_film_on(const char *ui_root) {
         const int tail = continued;
         continued = strchr(line, '\n') == NULL && !feof(f);
         if (tail || continued) continue; /* e.g. a long custom_pads= line */
-        char *key = line + strspn(line, " \t");
-        size_t n = strlen(key);
-        while (n && strchr(" \t\r\n", key[n - 1])) key[--n] = '\0';
-        if (!strncmp(key, "boot_film=", 10)) on = strcmp(key + 10, "0") && strcasecmp(key + 10, "false");
-        if (!strncmp(key, "boot_anim=", 10)) {
-            const char *mode = key + 10;
+        /* Trim before comparing the two 10-byte prefixes. Always read
+         * the value from the fixed buffer, even on a whitespace-only line. */
+        size_t n = strlen(line);
+        while (n && strchr(" \t\r\n", line[n - 1])) line[--n] = '\0';
+        const size_t start = strspn(line, " \t");
+        if (start > n || n - start < 10) continue;
+        if (start) memmove(line, line + start, n - start + 1);
+        if (!memcmp(line, "boot_film=", 10)) on = strcmp(line + 10, "0") && strcasecmp(line + 10, "false");
+        if (!memcmp(line, "boot_anim=", 10)) {
+            const char *mode = line + 10;
             if (!strcmp(mode, "stock")) stock = 1;
             else if (!strcmp(mode, "custom") || !strcmp(mode, "cyber") || !strcmp(mode, "vinyl") || !strcmp(mode, "minimal")) stock = 0;
         }

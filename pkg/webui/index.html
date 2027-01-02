@@ -581,7 +581,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
    <div class="cfx-head">
     <div class="txt"><b data-i18n="themeBootTitle"></b><span class="sub" data-i18n="themeBootSub"></span><span class="sub" id="bsState"></span></div>
     <select id="bootAnim" data-i18n-aria="themeBootTitle">
-     <option value="stock" data-i18n="bootStock"></option>
+     <option value="stock" data-i18n="bootStock" id="bootStockLabel"></option>
      <option value="cyber" data-i18n="bootCyber"></option>
      <option value="vinyl" data-i18n="bootVinyl"></option>
      <option value="minimal" data-i18n="bootMinimal"></option>
@@ -892,6 +892,7 @@ wpCropErr:['Could not decode image file.','无法解码所选图片，请更换 
 themeBootTitle:['Boot Animation','开机动画','開機動畫','Animación de arranque'],
 themeBootSub:['Plays while Engine starts. Animation: GIF or animated WebP. Still: PNG, JPEG or WebP. Up to 12 MiB. 16:10 recommended for PRIME 4+. No MP4.','Engine 启动期间播放。动画：GIF、动态 WebP；静态图：PNG、JPEG、WebP。最大 12 MiB，PRIME 4+ 推荐 16:10，不支持 MP4。','Engine 啟動期間播放。動畫：GIF、動態 WebP；靜態圖：PNG、JPEG、WebP。最大 12 MiB，PRIME 4+ 建議 16:10，不支援 MP4。','Se muestra al iniciar Engine. Animación: GIF o WebP animado. Imagen fija: PNG, JPEG o WebP. Máximo 12 MiB. Se recomienda 16:10 en PRIME 4+. No admite MP4.'],
 bootStock:['Denon Stock','原厂默认','原廠預設','Original Denon'],
+bootStockPlus:['Built-in · Hatsune Miku','内置默认 · 初音未来','內建預設 · 初音未來','Integrada · Hatsune Miku'],
 bootCyber:['Cyber Pulse','赛博脉冲','賽博脈衝','Pulso Ciber'],
 bootVinyl:['Vinyl Spin','黑胶唱盘','黑膠唱盤','Giro Vinilo'],
 bootMinimal:['Minimal Dark','极简暗夜','極簡暗夜','Minimal Oscuro'],
@@ -2397,7 +2398,10 @@ function dvsTooLoud(v){const d=(Array.isArray(v&&v.decks)?v.decks:[]).filter(x=>
 setInterval(()=>{if(lastUI&&!document.hidden)showDvsStatus().catch(()=>{})},1000)
 // PRIME 4+ performance controls. Keep hidden selections when their parent mode is off.
 const playDefaults={keyPlayScale:'chromatic',keyPlayGlide:'off',buildCurve:'even',wordPitch:0,guideA:1,guideB:2,guideCueA:1,guideCueB:1,radarBars:16};
-function rollLayerEnabled(v){return v.board==='PRIME4PLUS'&&!!v.rollShiftLayer}
+// Hardware reason: only JC11S exposes the Shift + ROLL layer and its lower-row Build gesture.
+function rollLayerEnabled(v){
+ return v.board==='PRIME4PLUS'&&!!v.rollShiftLayer
+}
 function showRollLayer(v){
  const plus=v.board==='PRIME4PLUS',on=rollLayerEnabled(v);
  const pads=$('handsPads'),motion=$('handsMotion');
@@ -2449,6 +2453,10 @@ let lastHttps=null;
 // The deck numbers its answers: an older one that arrives last does not paint over a newer one.
 function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastUI.rev)v=lastUI;if(v.settingsUnsaved&&lastUI&&!quiet)setTimeout(()=>notice(t('settingsUnsaved')),0);lastUI=v;
  for(const name of ['googledrive','onedrive'])document.querySelector('[data-provider="'+name+'"]').style.display=(v.cloudAvailable||[]).includes(name)?'':'none';
+ // Hardware reason: only the JC11S bundle carries the silent PRIME 4+ film.
+ const stockName=t(v.board==='PRIME4PLUS'?'bootStockPlus':'bootStock');
+ const stockOption=$('bootStockLabel');
+ if(stockOption&&stockOption.textContent!==stockName)stockOption.textContent=stockName;
  const httpsOn=!!v.consoleHttps;
  const link=$('consoleHttpsLink');
  if(httpsOn){const h=location.hostname.includes(':')&&!location.hostname.startsWith('[')?'['+location.hostname+']':location.hostname;const u='https://'+h+':'+(v.httpsPort||8443);link.href=u;link.textContent=u;link.hidden=false}else{link.hidden=true;link.removeAttribute('href');link.textContent=''}

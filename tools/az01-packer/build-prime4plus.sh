@@ -429,6 +429,32 @@ TOP_DIR="$WORK/verify-bundle/${MODEL_PREFIX}-${VERSION}-EngineX-OS-Data-Bundle"
 [ "$(tr -d '\r\n' < "$TOP_DIR/model")" = "$MODEL_PREFIX" ] || die "bundle model marker mismatch"
 [ -x "$TOP_DIR/bin/enginex-usb-audio" ] || die "missing executable bin/enginex-usb-audio in bundle"
 [ "$(cat "$TOP_DIR/release-tag")" = "$TAG" ] || die "bundle release tag mismatch"
+# Check the payload actually installed by OTA, not just the source assets.
+# A retired intro in an old input archive must not survive repackaging.
+python3 -I - "$TOP_DIR/ui-packs.tar" <<'PY'
+import sys, tarfile
+from pathlib import Path
+
+assets = Path("tools/ui-mod/icons/splash/clips")
+boot = "icons/splash/1280x800/"
+expected = {
+    boot + "start.mp4": (assets / "prime4plus-start.mp4").read_bytes(),
+    boot + "start.ovl": b"EXSTART1" + bytes(4),
+    "packs/shared/Skins/Embedded/img/SplashScreen.png": (assets / "prime4plus-still.png").read_bytes(),
+}
+with tarfile.open(sys.argv[1]) as packs:
+    for member in packs:
+        name = member.name.removeprefix("./")
+        if name == boot + "intro.mp4":
+            raise SystemExit("legacy fallback film still present")
+        if name in expected:
+            if not member.isfile() or packs.extractfile(member).read() != expected[name]:
+                raise SystemExit(f"wrong PRIME 4+ start asset: {name}")
+            expected[name] = None  # duplicate names will also fail the comparison
+if any(expected.values()):
+    raise SystemExit("incomplete PRIME 4+ start assets")
+print("PRIME 4+ start film, zero-sprite title and matching still verified; no legacy intro")
+PY
 set -- enginex-suite enginex-avdec enginex-dvsd enginex-bootvid fsck.hfsplus
 [ -z "$AACENC" ] || set -- "$@" enginex-aacenc
 [ -z "$APFS_FUSE" ] || set -- "$@" apfs-fuse

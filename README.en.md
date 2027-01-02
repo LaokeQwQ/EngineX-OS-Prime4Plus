@@ -80,7 +80,7 @@ Open **Control Center → Profile → Playback** and choose a group at the top. 
 | Choose a Stems method and quality | **Profile → Library → Stems**. For Instant Stems, select Auto, LAN Computer or Server. Pair a computer that supports real-time processing, keep it online and enable Instant Stems. Automatic processing for eligible cached personal streams can be turned off separately. |
 | Switch to Standard mode | Stop playback and open **Settings → Device → Performance**. In Ultra, tap **Performance Mode** in the first row of **Settings → Device** instead. Select **Standard** and follow any restart prompt. |
 
-- **Startup and menus:** If the custom startup screen is not ready, the deck keeps the still logo instead of playing the factory movie. In Standard mode, Control Center follows your drag. On release or reversal the transition time adjusts to the distance left.
+- **Startup and menus:** The default PRIME 4+ film is **Hatsune Miku** (1280 × 800, 20 fps, silent, 9.4 s). Engine takes over as soon as it is ready. OTA keeps your custom scene or disabled film. If the player is unavailable, a matching still replaces the old field scene. In Standard mode, Control Center follows your drag. On release or reversal the transition time adjusts to the distance left.
 - **Playback first:** Background work yields on playback or load; live decoding uses smaller blocks.
 - **rekordbox drives:** Changing or clearing a star rating twice in one second no longer causes write-back to miss the final rating.
 
@@ -145,7 +145,7 @@ Under **Profile → Playback → Key Play**, enable **Key Shift (Shift + HOT CUE
 - **Scheduling:** With automatic scheduling enabled in `balanced`, the background services' CPU quota is 30% during playback or when idle status is uncertain. When playback is confirmed idle, the quota is normally 75%, or 60% during a temporary boost. At 82 °C the scheduler suppresses boosts; at 85 °C it enters the thermal tier. These quotas apply to background services, not the audio engine. Fixed profiles also recheck clock limits when a temperature threshold is crossed, not on every poll.
 - **Memory:** Clearing browse entries does not force immediate garbage collection. The reclaimer rechecks playback telemetry and audio activity before dropping clean file-cache pages. A stopped master callback no longer renews the idle heartbeat.
 - **Library indexing:** djay imports reuse a per-scan directory index on spelling or normalization misses. Verified local path repairs can restore unavailable tracks without changing the edit date.
-- **Startup:** Only the selected boot scene loads. In **Stock**, the separate **Start-up film** switch controls whether the film plays. The splash screen does not load the film layer behind Cyber Pulse, Vinyl Spin, Minimal Dark or a custom image. If a custom image is missing or fails to load, the static splash appears instead. The on-screen preview loads on demand and closes on tap or after 4.5 seconds.
+- **Startup:** Only the selected boot scene loads. For **Built-in · Hatsune Miku** (`stock`), the separate **Start-up film** switch controls playback. The splash screen does not load the film layer behind Cyber Pulse, Vinyl Spin, Minimal Dark or a custom image. If a custom image is missing or fails to load, the static splash appears instead. The on-screen preview loads on demand and closes on tap or after 4.5 seconds.
 
 ---
 

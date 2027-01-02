@@ -896,7 +896,7 @@ class XMLHttpRequest {{
     }}
 }}
 const ctx = {{ bootAnim: "stock", customSplashUrl: "", Qt, Component, XMLHttpRequest, JSON, String,
-    Image: {{ Ready: 1 }}, scBootFilmSwitch: {{ status: 1 }} }};
+    Image: {{ Ready: 1 }}, scBootFilmSwitch: {{ status: 1, implicitHeight: 2 }} }};
 vm.createContext(ctx);
 vm.runInContext({json.dumps(m_apply.group(0))}, ctx);
 vm.runInContext({json.dumps(m_cfg.group(0))}, ctx);
@@ -923,6 +923,12 @@ assert.deepEqual(outputs("stock", "", false, true), [false, true]);
 assert.deepEqual(outputs("stock", "", false, false, true), [false, true]);
 assert.deepEqual(outputs("stock", "", false), [true, false]);
 
+// Engine-only restart: no early player. A valid 1x1 switch must not
+// bring back the old landscape or a second decoder over the JC11S poster.
+ctx.scBootFilmSwitch.implicitHeight = 1;
+assert.deepEqual(outputs("stock", "", false), [false, true]);
+assert.deepEqual(outputs("custom", "boot-splash.gif", true), [false, false]);
+ctx.scBootFilmSwitch.implicitHeight = 2;
 // No local snapshot, no loopback response and no switch: still, never the film.
 ctx.scBootFilmSwitch.status = 3;
 ctx.readBootSplashConfig();

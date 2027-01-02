@@ -404,6 +404,12 @@ static void test_film_switch(void) {
     assert(unlink(conf) == 0);
     write_file(conf, "boot_film=FALSE\n", 0644);
     assert(!bv_film_on(root));
+    write_file(conf, "\t \r\n    boot_ani\n  boot_film=0 \t\r\nboot_anim=\n", 0644);
+    assert(!bv_film_on(root));
+    write_file(conf, " \tboot_anim=custom\t\n\tboot_film=1\n", 0644);
+    assert(!bv_film_on(root));
+    write_file(conf, " \tboot_anim=stock\t\n  boot_film=on\r\n", 0644);
+    assert(bv_film_on(root));
 
     write_file(conf, "lang=en\nboot_film=0\n", 0644);
     memset(&g_bv, 0, sizeof(g_bv));
@@ -497,7 +503,7 @@ static void *comes_late(void *none) { usleep(120000); write_file(fpath("sentinel
 static void test_start_film(void) {
     install_mocks();
     snprintf(fdir, sizeof(fdir), "/tmp/bv-unit-start-%d", (int)getpid());
-    char cmd[256];
+    char cmd[4 * sizeof(fdir) + 128]; /* mock player script embeds the directory four times */
     snprintf(cmd, sizeof(cmd), "mkdir -p %s/ui/icons/splash/1280x800", fdir);
     assert(system(cmd) == 0);
     /* The player: says what it was given and what it has open. */

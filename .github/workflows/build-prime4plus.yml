@@ -47,7 +47,7 @@ jobs:
         id: toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3 python3-pil python3-numpy python3-venv
+          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3 python3-pil python3-numpy python3-venv ffmpeg
           # The overlay tests compare both shipped hooks byte-for-byte. Use the
           # signed Noble archive that supplied their GCC 13.3 and Binutils 2.42.
           snapshot="$RUNNER_TEMP/arm-toolchain.list"
@@ -129,6 +129,7 @@ jobs:
             tools/az01-packer/test_prime4plus_scheduler.py \
             tools/az01-packer/test_prime4plus_performance_pads.py \
             tools/az01-packer/test_prime4plus_roll_layer.py \
+            tools/az01-packer/test_prime4plus_start_film.py \
             tools/az01-packer/test_prime4plus_performance_page.py \
             tools/az01-packer/test_prime4plus_key_play.py \
             tools/az01-packer/test_prime4plus_relay.py \

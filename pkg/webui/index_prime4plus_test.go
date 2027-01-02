@@ -73,6 +73,7 @@ ctx.fetch=async(url,opts={})=>{
   assert(part.includes('data-go="'+section+'.'+k+'"')&&part.includes('data-pg="'+k+'"'),k);
  }
  run('showUI('+JSON.stringify(ui)+')');
+ assert.equal(el('bootStockLabel').textContent,run("t('bootStockPlus')"));
  for(const k of ['fanMode','perfProfile','githubMirror','stagelinqTimeout','keyShiftCue'])assert.equal(el(k).value,String(ui[k]),k);
  for(const k of ['imeFuzzy','keyShiftPads','autoSched','autoGc','stageLinqRelay','playlistButtons','showStemsSource'])assert(toggle(k).checked&&typeof toggle(k).onchange==='function',k);
  assert(html.includes('data-seg="imeMode"')&&modes[1].on&&!modes[0].on);
@@ -293,6 +294,7 @@ ctx.fetch=async(url,opts={})=>{
  ui.featuresOff=['stems'];select(3);
  assert.equal(picker[3].textContent,run("t('cpStemRollOff')"));
  ui.rollShiftLayer=true;ui.board='PRIME4';select(3);
+ assert.equal(el('bootStockLabel').textContent,run("t('bootStock')"));
  assert(el('rollShiftLayerRow').hidden&&el('rollShiftMap').hidden&&el('performanceTabs').hidden);
  assert(el('buildCurveRow').hidden&&el('buildSpaceRow').hidden);
  assert(!pick('cpBuildUp')&&!pick('cpLastWord')&&!pick('cpRelay'));
