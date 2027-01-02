@@ -23,10 +23,10 @@ QtObject {
 				font.pixelSize: 20
 				color: root.scRollShiftLayer && !root.scRollShiftLayerOn ? "#ffbe65" : "#c2ccd1"
 				text: {
-					if (!root.scRollShiftLayer) return root.scT("Original keeps your pads. Choose Shift layer for Vocal Roll and Drum Roll.")
+					if (!root.scRollShiftLayer) return root.scT("Choose Shift layer for vocal / drum Roll and AutoBuildUp without remapping pads.")
 					if (root.scPerformanceMode !== "standard") return root.scT("Select Standard in Settings → Device → Performance.")
 					if (!root.scRollShiftLayerOn) return root.scT("Enable Stems and DSP Guards in the web console. Then load a track with Stems.")
-					return root.scT("Shift + ROLL enters or leaves the layer. Release Shift, then hold a pad. ROLL alone stays unchanged.")
+					return root.scT("Shift + ROLL toggles the layer. Hold pads for Roll or Shift + pads 5–8 for AutoBuildUp.")
 				}
 			}
 			// The rows mirror the physical bank, left to right. These labels are
@@ -36,11 +36,12 @@ QtObject {
 				Layout.leftMargin: 24; Layout.rightMargin: 24
 				spacing: 5
 				Repeater {
-					model: 2
+					model: 3
 					delegate: RowLayout {
 						id: rollRow
 						readonly property bool vox: index === 0
-						readonly property color accent: !root.scRollShiftLayerOn ? "#9aa5ae" : (vox ? "#e78cfc" : "#50ddd6")
+						readonly property bool buildUp: index === 2
+						readonly property color accent: !root.scRollShiftLayerOn ? "#9aa5ae" : (vox ? "#e78cfc" : buildUp ? "#ffc877" : "#50ddd6")
 						Layout.fillWidth: true
 						spacing: 6
 						Text {
@@ -48,14 +49,14 @@ QtObject {
 							font.pixelSize: 21; font.bold: true
 							fontSizeMode: Text.HorizontalFit; minimumPixelSize: 17
 							color: rollRow.accent
-							text: rollRow.vox ? root.scT("Vocal Roll") : root.scT("Drum Roll")
+							text: rollRow.vox ? root.scT("Vocal Roll") : rollRow.buildUp ? root.scT("Shift: AutoBuildUp") : root.scT("Drum Roll")
 						}
 						Repeater {
-							model: ["1/8", "1/4", "1/2", "1"]
+							model: rollRow.buildUp ? ["4", "8", "16", "32"] : ["1/8", "1/4", "1/2", "1"]
 							delegate: Rectangle {
 								Layout.fillWidth: true; Layout.preferredWidth: 1
-								Layout.preferredHeight: 48
-								color: !root.scRollShiftLayerOn ? "#1c2023" : rollRow.vox ? "#2d1f33" : "#112c2b"
+								Layout.preferredHeight: 43
+								color: !root.scRollShiftLayerOn ? "#1c2023" : rollRow.vox ? "#2d1f33" : rollRow.buildUp ? "#392914" : "#112c2b"
 								radius: 4
 								Text {
 									anchors.left: parent.left; anchors.leftMargin: 12
@@ -78,7 +79,16 @@ QtObject {
 				leftPadding: 24; rightPadding: 24
 				wrapMode: Text.WordWrap
 				font.pixelSize: 19; color: "#adb7bf"
-				text: root.scT("Play an audible stem. Follows Quantize. Release to return to the timeline.")
+				objectName: "EngineX_RollQuantize"
+				text: {
+					const q = root.scTr("/Engine/Master/QuantizeEnabled")
+					let status = root.scT("Off · instant")
+					if (q && q.state) {
+						const part = root.scStemRollGrid(root.scTr("/Client/Preferences/Profile/Application/QuantizeToGrid"))
+						status = (part < 1 ? "1/" + Math.round(1 / part) : String(part)) + "  (Cue/Loop)"
+					}
+					return "Quantize: " + status + "   ·   " + root.scT("Hold to repeat. Release to return to the timeline.")
+				}
 			}
 		},
 
@@ -306,7 +316,7 @@ QtObject {
 				wrapMode: Text.WordWrap
 				font.pixelSize: 20
 				color: root.scStemRollEnabled ? "#aeb9c0" : "#ffbe65"
-				text: root.scStemPadHint()
+				text: root.scRollShiftLayerOn ? root.scT("Hold Shift + pads 5–8 for AutoBuildUp. Release the pad to stop.") : root.scStemPadHint()
 			}
 			EntryBase.ListEntry {
 				text: "AutoBuildUp curve"

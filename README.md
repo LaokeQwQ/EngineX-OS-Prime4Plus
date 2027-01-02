@@ -50,23 +50,30 @@
 
 <a id="prime-news"></a>
 
-## 5.4.0.6-r3 · 机身菜单与 Shift + ROLL
+## 5.4.0.6-r4 · 原厂 Stems、自动加花与 Shift + ROLL
 
-[完整操作指南与示例](./PRIME4PLUS-performance.zh-CN.md) · [旧设置搬到哪里了？](./PRIME4PLUS-performance.zh-CN.md#menu-map) · [English guide](./PRIME4PLUS-performance.en.md)
+[r4 专版发布页](https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.6-r4) · [完整操作指南与示例](./PRIME4PLUS-performance.zh-CN.md) · [旧设置搬到哪里了？](./PRIME4PLUS-performance.zh-CN.md#menu-map) · [English guide](./PRIME4PLUS-performance.en.md)
 
 从 **控制中心** 进入 **配置 → 播放**，顶部直接选分组，不用再打开单独的面板。原来的键位、垫映射和 Echo 设置都保留。
 
 **先试人声 Roll：** 在 **配置 → 播放 → Roll** 选 **Shift 二层**，播放一首已分轨且人声未静音的歌。按 **Shift + 实体 ROLL**，放开 Shift，再按住 2 号垫听人声每 1/4 拍重复。松开后按住 6 号垫，同样拍长就只循环鼓组。单按 ROLL 不变，不必配置自定义垫。
 
+**再试自动加花（AutoBuildUp）：** 留在二层，确保鼓组未静音。按住 **Shift**，再按住下排 **6 号垫**，听 8 拍加花。**松垫即停**，先松 Shift 不会变成鼓组 Roll。不用改自定义垫或开启 Echo。
+
+![配置 → 播放 → Roll：第三行是按住 Shift 时的下排功能，不是额外的垫（ARM 模拟器截图）](./docs/assets/screenshots/zh-CN/prime4plus-performance-tools.png)
+
+**原厂 Stems：** 可以直接用碟机已经载入、解码的 Engine DJ 分轨文件。目标声部须在播放且未静音。没有可用声部时不改用整轨。暂停时垫上不再显示“请播放曲目”，也不会触发声音。
+
 | 想做什么 | 去哪里 |
 | --- | --- |
-| 看人声与双盘重叠 | **配置 → 播放 → 双盘雷达**。开启 Vocal Radar，选中有节拍网格和人声分析的盘，保持人声未静音。单盘暂停可预览，双盘只比较已分析的区间。双 Drop 引导和雷达共用原 Cue 位置，默认关闭。 |
-| 设置变调、加花和回抓 | **配置 → 播放 → Key Play** 选音阶、滑音与变调方式；**分轨效果** 调整 AutoBuildUp（4、8、16、32 拍）和 Last Word（尾词音高、渐弱）。 |
+| 看人声与双盘重叠 | **配置 → 播放 → 双盘雷达**。打开 Vocal Radar，选盘并保持人声未静音。原厂分轨没有预览分析时，播放中可看**当前人声强度（0–100）**。空白并非 0，读数不预测未来。预览须有节拍网格和人声分析；单盘暂停也能预览，双盘只比较已分析的区间。双 Drop 引导和雷达共用原 Cue 位置，默认关闭。 |
+| 设置变调、加花和回抓 | **配置 → 播放 → Key Play** 选音阶、滑音与变调方式；**分轨效果** 调整 AutoBuildUp 的加速曲线、空间渐进和 Last Word（尾词音高、渐弱）。 |
 | 改键位或单个垫 | **布局 → 模式键**、**布局 → 自定义垫**，可分配加花、回抓或 Stem Relay（两盘交接声部）。 |
 | 自动记录转场与选歌 | **配置 → 播放 → 混音记录**。Mix Memory 自动记转场，全场选歌记忆用封面角标提示重复。网页 **碟机 → 人声雷达与记录** 可查记录、用 Next Track 找本地曲目，或停播后切换场景。 |
 | 选择分轨方式与质量 | **配置 → 曲库 → 分轨**。用即时 Stems 时选自动、局域网电脑或服务器，配对实时分轨电脑并保持在线，再开启即时 Stems。完整缓存后自动分析符合条件的个人流媒体曲目，可单独关闭。 |
 | 切回标准模式 | 停播后进入 **设置 → 设备 → 性能**。极速模式下直接点 **设置 → 设备** 首行的 **性能模式**，选 **标准**，按提示重启。 |
 
+- **开机与菜单**：PRIME 4+ 内置默认使用 **初音未来** 影片（1280 × 800、20 fps、静音、9.4 秒）。主界面就绪就切入。OTA 保留已选的自定义画面和关闭状态，影片接管失败时显示同款静帧，不回到麦田。标准模式下拖动控制中心仍跟手，松开或反向时按剩余距离调整过渡时间。
 - **播放优先**：后台调度在播放或加载开始时及时让路，实时分轨分块解码。
 - **rekordbox U 盘**：修复短时间内反复改星或清空星级时，因两次编辑落在同一秒而漏写最后一次评分的问题。
 
@@ -100,9 +107,11 @@
 | 上排 · 人声 Roll（Vocal Roll） | 垫 1 | 垫 2 | 垫 3 | 垫 4 |
 | 下排 · 鼓组 Roll（Drum Roll） | 垫 5 | 垫 6 | 垫 7 | 垫 8 |
 
+**二层内按住 Shift + 下排**：垫 5 → 4 拍、垫 6 → 8 拍、垫 7 → 16 拍、垫 8 → 32 拍自动加花。拍数是加速时长，到 1/32 拍后继续按住会保持该速度。屏幕第三行对应这四个实体垫。
+
 **可选：自定义拍长。** 仍可在 **布局 → 模式键** 和 **布局 → 自定义垫** 给自定义垫分配人声或鼓组 Roll，拍长可选 `1/32`、`1/16`、`1/8`、`1/4`、`1/2`、`1` 拍。自定义分轨效果、Echo 与仅人声变调需要在 **配置 → 播放 → 分轨效果** 开启 **分轨效果打击垫**。网页设置在 **碟机 → 打击垫、转盘与速度**。
 
-- **触发时机**：开启全局 **量化**（Quantize）且曲目有有效节拍网格时，Roll 起点按 **Cue/Loop 量化精度**（Cue/Loop Quantization）对齐。按下时如果刚过格点，起点也可能吸附到该格点。关闭量化或没有有效网格时，按下即触发。
+- **触发时机**：Roll 页直接显示全局 **量化（Quantize）** 状态和 **Cue/Loop 量化精度**。量化开启且网格有效时，Roll 和自动加花按该精度对齐起点，不改变垫上标的拍长。刚过格点时可吸附到上一格，否则对齐下一格；关闭量化或没有有效网格时，按下即触发。
 - **循环长度**：这六种长度不受 **Roll 打击垫：隐藏三连音** 影响。速度极慢或采样率极高时，一次循环可能超过 96,000 个原始采样帧。此时保留原声，不会自动改用其他拍长；可手动选择更短的长度。
 - **作用范围**：没有可用分轨时，分轨 Roll 不生效。现成组合 **分轨与 Roll** 中的普通 **Roll** 仍作用于整轨，需手动改为人声或鼓组 Roll 才能单独循环该声部。
 
@@ -140,7 +149,7 @@
 - **动态调度：** 在 `balanced` 模式下启用自动调度后，播放中或无法确认空闲时，后台服务的 CPU 配额为 30%。确认未播放时，常规配额为 75%，短时加速期间为 60%。温度达到 82 °C 时暂停加速，达到 85 °C 时进入温控档。这些配额只针对后台服务，不限制音频引擎。固定性能模式也会在温度跨档时重新检查频率限制，无需每次轮询都运行调频脚本。
 - **内存回收：** 清理浏览缓存不再强制立即执行垃圾回收。清理未修改的文件缓存页前，系统会复查播放状态和音频活动。主音频回调停止后，不再持续上报空闲。
 - **曲库索引：** 导入 djay 曲库时，若原路径未命中，会按需建立并复用目录索引，匹配大小写和 Unicode 写法不同的文件。修正已核实的本地路径时，可恢复曲目的可用状态，并保留编辑时间。
-- **开机画面：** 只加载选中的场景。选择 **Stock** 时，影片是否播放由独立的 **Start-up film** 开关控制。选择 Cyber Pulse、Vinyl Spin、Minimal Dark 或自定义图片时，开机界面不会在这些场景背后加载影片层。自定义图片缺失或加载失败时，回退到静态开机图。屏幕预览按需加载，轻触可关闭，也可等待 4.5 秒自动关闭。
+- **开机画面：** 只加载选中的场景。选择 **内置默认 · 初音未来**（设置值 `stock`）时，是否播放影片由 **屏幕与语言 → 开机动画** 控制。选择 Cyber Pulse、Vinyl Spin、Minimal Dark 或自定义图片时，开机界面不会在这些场景背后加载影片层。自定义图片缺失或加载失败时，回退到静态开机图。屏幕预览按需加载，轻触可关闭，也可等待 4.5 秒自动关闭。
 
 ---
 
@@ -166,8 +175,8 @@
   - **自动壁纸双色提取 + WCAG 2.1 防冲突反色引擎（Go 后端 + 在线工坊双端一致）**：上传或拖入任意 JPG/PNG/WebP 壁纸时自动执行 36 扇区 HSV 色相聚类，提取 **主高亮色 (`Accent 1`) + 差异色相 ≥ 32° 的次高亮色 (`Accent 2`)**（单色壁纸自动补全分裂互补次色）；同时测量全局、顶部状态栏区域（上 18%）与 90 分位高光亮度，遇到亮天空/高光壁纸自动平衡烟熏玻璃浓度与焦晕去浊保护（避免搜索框/筛选项变脏黄或叠出黑块），在半透明 Alpha 合成背景上强制执行 **WCAG 2.1 防冲突守护**（主文字 ≥ 7.0:1 AAA、辅助文字 ≥ 4.8:1、双高亮色 ≥ 4.5:1）与 **自动反色（`fontInverted02Color` / `activePadFontColor` / 26 键确认键自动切换 `#090b12` 深墨或 `#ffffff` 亮白，保障 ≥ 6.2:1）**。
   - 设备端 `设置 → 设备 → 外观` 与 `:8080` Web 控制台均可一键实时切换，无需重启，零 GPU 模糊着色器开销；26 键中文输入法配色与反色自动联动，且中文界面完整保留 `Stems`、`Output EQ`、`Main`/`Booth`/`Zone`、`Key`、`Loop`、`Hot Cue` 等专业术语。
   - **DreamSkin Studio 2.0 在线工作台（`http://<打碟机IP>:8080/skin-editor`）**：配备 **1:1 还原 PRIME 4+ Engine OS 5.4.0 实机界面的 1280×800 五视图交互画布**（`曲库搜索` / `四碟波形` / `控制中心` / `Output EQ` / `26键输入法`）与 **4 标签分段专业检查器**（`场景画作` / `氛围贴纸` / `色彩四碟` / `50 令牌`）；支持直接在屏幕上拖拽调整背景构图焦点或贴纸坐标、1-Click `双色提取 + 反色护眼`、WCAG 实时对比度遥测、按住对比原厂、撤销/重做、多套已保存皮肤库（`/data/enginex/ui/skins/`），以及含全素材 SHA-256 校验的 **`.dreamskin.zip`（v2 多场景格式，向下兼容 v1）** 便携皮肤包导入/导出。
-- **自定义开机动画（60fps GPU 加速）**：接入原厂 `SplashScreen.qml`（完整保留安全提示确认与安全模式原厂回退，并通过零警告本地 `boot-splash-config.qml` + 回环接口实现 冷启动时读取设置）：
-  - 内置 **4 套升级版 60fps 纯净多图层预设**（`原厂`、`赛博脉冲`：扫描线 + 音频频谱灯条 + 星轨HUD；`黑胶唱盘`：光泽唱片沟槽 + 动态唱臂 + 频闪环；`极简暗夜`：呼吸极光光晕 + 进度流光），并支持上传 **自定义动态 GIF / 动态 WebP / PNG / JPG**（≤ 12 MiB，硬件加速解码）。
+- **自定义开机动画**：接入原厂 `SplashScreen.qml`（完整保留安全提示确认与安全模式原厂回退，并通过零警告本地 `boot-splash-config.qml` + 回环接口实现 冷启动时读取设置）：
+  - 内置 **4 套预设**（`内置默认 · 初音未来`、`赛博脉冲`：扫描线 + 音频频谱灯条 + 星轨HUD；`黑胶唱盘`：光泽唱片沟槽 + 动态唱臂 + 频闪环；`极简暗夜`：呼吸极光光晕 + 进度流光），并支持上传 **自定义动态 GIF / 动态 WebP / PNG / JPG**（≤ 12 MiB，硬件加速解码）。
   - 支持 Web 控制台及皮肤工坊一键 **实机即时预览开机动画**（无需重启，点击屏幕任意处关闭）。
 
 ### 4. StageLinQ 增强、自动 BBR 与低延迟网络栈
@@ -234,13 +243,13 @@
 - `PRIME4PLUS-<版本>-EngineX-OS-Data-Bundle.tar.gz`（不带修订号的数据归档包）
 - `EngineX-Installer-<版本>[-rNN]-<平台>`（Windows / macOS Intel & Apple Silicon / Linux 安装器）
 - `SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig`（完整校验清单与本仓库 Ed25519 发布签名）
-- `RELEASE-TAG.txt`（完整发布标签，例如 `-r1` 在镜像和安装器文件名中写作 `-r01`）
+- `RELEASE-TAG.txt`（完整发布标签，例如 `v5.4.0.6-r4` 在镜像和安装器文件名中使用 `-r04-`，Data Bundle 不带修订号）
 
 ### 安装步骤
 
 1. **准备**：确认已完成异机备份，PRIME 4+ 运行原厂 Engine OS **5.4.0 或更高版本**，并核对所选发布版的具体要求。
 2. **首次安装或迁移**：从原厂系统首次安装时，先移除 U 盘和 SD 卡，按安装器提示进入 Firmware Update Mode 并连接 USB-B。选择适合电脑系统的 EngineX-Installer，按该发布版说明连接设备。确认识别结果为 **PRIME 4+ / JC11S**，校验清单和签名均通过再继续。机型或校验不符时停止安装。
-3. **后续更新**：通过碟机 `设置 → 关于 / 更新`（r3 进入「更新」分组） 或 `:8080` Web 控制台检查本分支更新，也可使用同一发布版的本地安装包。离线安装时每个版本单独放一个目录，保留原文件名和签名清单。镜像与数据包的用途不同，按发布说明选择。
+3. **后续更新**：通过碟机 `设置 → 关于 / 更新`，进入「更新」分组，或通过 `:8080` Web 控制台检查本分支更新，也可使用同一发布版的本地安装包。离线安装时每个版本单独放一个目录，保留原文件名和签名清单。镜像与数据包的用途不同，按发布说明选择。
 
 ---
 
@@ -297,7 +306,9 @@ sh tools/az01-packer/check-release-manifest.sh --prime4plus out/prime4plus
 
 Not for PRIME 4 or PRIME 4 G2. Download the installer and firmware from the same PRIME 4+ release, not the upstream catalog. Back up your music, library and settings first: initial installation may erase internal storage.
 
-**PRIME 4+ edition 5.4.0.6-r3:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer** for Shift + ROLL (vocals above, drums below). No remapping needed. Use **Profile → Playback → A/B Radar** for vocal previews (requires a beat grid and vocal analysis) and **Profile → Library → Stems** for Instant Stems and processing options.
+**PRIME 4+ edition 5.4.0.6-r4:** In **Profile → Playback → Roll**, keep **Original** or choose **Shift layer**. Press Shift + ROLL and release Shift for vocals above and drums below. Hold Shift + pad 5, 6, 7 or 8 to build up over 4, 8, 16 or 32 beats (AutoBuildUp). Release the pad to stop. Both follow Quantize. No remapping needed. **Profile → Playback → A/B Radar** shows the current vocal level during playback of original Engine DJ Stems. Previews require a beat grid and vocal analysis. Choose Instant Stems and processing options in **Profile → Library → Stems**.
+
+**Startup film:** This edition defaults to Hatsune Miku (1280 × 800, silent, 20 fps, 9.4 s). The main screen takes over when ready. OTA keeps your custom scene or disabled film.
 
 <sub>The multi-model guide below describes upstream EngineX OS, not the devices supported by this edition. Paths may differ: on this edition use Settings → Mixer → DVS for timecode and Settings → Mixer → EQ for Output EQ.</sub>
 

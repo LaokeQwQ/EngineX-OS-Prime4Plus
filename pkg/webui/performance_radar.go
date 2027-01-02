@@ -16,6 +16,7 @@ type performanceRadar struct {
 	mu      sync.Mutex
 	slots   [5]*radarSlot // one per physical deck, numbered 1–4
 	loading bool
+	meter   nativeMeter
 }
 
 type radarSlot struct {
@@ -46,10 +47,10 @@ func (r *performanceRadar) lookup(decks [2]int, tracks [2]radarTrack, load func(
 			reasons[i] = "pending"
 		} else {
 			out[i], reasons[i] = slot.data, slot.reason
-			// Start up to two deck polls early. "missing" enables live Stems;
-			// returning "pending" for a poll would also blank a working live row.
+			// Start up to two polls early; "missing" can enable Live Stems
+			// and "native" the current meter. Keep both during refresh.
 			// Keep the original hard expiry even if the reader is slow.
-			if (slot.data != nil || slot.reason == "missing") && slot.until.Sub(now) <= 3*time.Second {
+			if (slot.data != nil || slot.reason == "missing" || slot.reason == "native") && slot.until.Sub(now) <= 3*time.Second {
 				todo[i] = slot
 			}
 		}
@@ -98,12 +99,16 @@ type radarResult struct {
 	Bars      int     `json:"bars"`
 	TrackA    int64   `json:"trackA"`
 	TrackB    int64   `json:"trackB"`
-	Ready     bool    `json:"ready"`
-	Reason    string  `json:"reason,omitempty"`
-	VoiceA    []int   `json:"voiceA,omitempty"`
-	VoiceB    []int   `json:"voiceB,omitempty"`
-	Clash     []int   `json:"clash,omitempty"`
-	DelayBars int     `json:"delayBars,omitempty"`
+	// Current stock vocal level only. A measured zero is not a missing
+	// sample and neither a level nor its absence is a prediction.
+	NowA      *int   `json:"nowA,omitempty"`
+	NowB      *int   `json:"nowB,omitempty"`
+	Ready     bool   `json:"ready"`
+	Reason    string `json:"reason,omitempty"`
+	VoiceA    []int  `json:"voiceA,omitempty"`
+	VoiceB    []int  `json:"voiceB,omitempty"`
+	Clash     []int  `json:"clash,omitempty"`
+	DelayBars int    `json:"delayBars,omitempty"`
 }
 
 type radarClock struct {
@@ -336,6 +341,7 @@ func (s *Server) handlePerformanceRadar(w http.ResponseWriter, req *http.Request
 		}
 	}
 	res.PositionA, res.PositionB = clocks[0].position/1000, clocks[1].position/1000
+	var native [2]radarTrack
 	voices, status := s.radar.lookup(decks, tracks, s.loadVocalEnvelope)
 	for i, frame := range frames {
 		if why[i] != "" {
@@ -346,8 +352,14 @@ func (s *Server) handlePerformanceRadar(w http.ResponseWriter, req *http.Request
 		// attribute a different render to a known on-disk Stems file.
 		if frame.streamID != 0 || status[i] == "missing" && !frame.fileStems {
 			voices[i], why[i] = s.liveVocalEnvelope(frame)
+		} else if status[i] == "native" && frame.fileStems && clocks[i].playing && now-frame.state.At <= 1250 {
+			// The meter needs a fresher transport witness than a forecast.
+			// Omit it rather than invalidating the other deck's valid bars.
+			native[i] = tracks[i]
 		}
 	}
+	nowLevels := s.radar.nativeLevels(decks, native, clocks, res.FeedAt)
+	res.NowA, res.NowB = nowLevels[0], nowLevels[1]
 	res.ReasonA, res.ReasonB = why[0], why[1]
 	res.predict(clocks, voices)
 	respond(w, res)

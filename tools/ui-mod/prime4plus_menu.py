@@ -352,12 +352,45 @@ def _flickable(text):
     return text
 
 
+def _settle_drawer(text):
+    """Keep the stock top Drawer in sole control of position and touch arbitration.
+
+    Qt snapshots NumberAnimation's duration and easing for each transition.
+    A button starts at rest; a drag or a reversal is already moving. Settle
+    only the remaining travel, without animating the drag itself or copying
+    a screen-sized texture. Other performance profiles keep the stock timing.
+    """
+    if text.count("    id: drawer\n") != 1 or text.count("    edge: Qt.TopEdge\n") != 1:
+        raise ValueError("PRIME 4+ control center: expected a top Drawer")
+    for direction, rest, duration in (("enter", 0, "200 - 136 * drawer.position"),
+                                      ("exit", 1, "56 + 120 * drawer.position")):
+        old = f"""    {direction}: Transition {{
+        NumberAnimation {{
+            property: "position"
+            duration: 200
+            easing.type: Easing.OutQuad
+        }}
+    }}"""
+        if text.count(old) != 1:
+            raise ValueError(f"PRIME 4+ control center: expected one {direction} slide")
+        new = old.replace("duration: 200", f"duration: drawer.scSoftSettle ? Math.round({duration}) : 200")
+        new = new.replace("easing.type: Easing.OutQuad",
+                          f"easing.type: !drawer.scSoftSettle ? Easing.OutQuad : drawer.position === {rest} ? Easing.InOutSine : Easing.OutSine")
+        if direction == "enter":
+            new = ('    readonly property bool scSoftSettle: typeof root !== "undefined" && !!root && '
+                   'root.scBoard === "JC11S" && root.scPerformanceMode === "standard"\n' + new)
+        text = text.replace(old, new)
+    return text
+
+
 def organize(base, root, qrc, split):
     """Operate only on the JC11S skin. Short pages keep the stock, ungrouped UI."""
     tabs = root + "Views/ControlCenter/Tabs/"
     prefs = tabs + "Preferences/"
     if "EngineX_PerformanceRoll" not in base.get(prefs + "PlaybackTabContent.qml", ""):
         return set()
+    drawer = root + "Views/ControlCenter/ControlCenter.qml"
+    base[drawer] = _settle_drawer(base[drawer])
     paths = {name: tabs + "LayoutManagerTab.qml" if name == "Layout" else prefs + name + "TabContent.qml"
              for name in RUNS}
     runs, bounds, stock = {}, {}, set()

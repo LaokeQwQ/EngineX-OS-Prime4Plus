@@ -43,9 +43,37 @@ func TestConsoleMarkIsPublicSquareAndSmall(t *testing.T) {
 	if err != nil || c.Width != c.Height || c.Width < 256 {
 		t.Errorf("logo %dx%d (%v), want a square of at least 256 pixels", c.Width, c.Height, err)
 	}
+	// Both the old and versioned URLs must serve the original monochrome mark,
+	// not the previous gold icon. A blank file is not a valid replacement.
+	logo, err := jpeg.Decode(bytes.NewReader(w.Body.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	white, black := 0, 0
+	for y := 0; y < c.Height; y++ {
+		for x := 0; x < c.Width; x++ {
+			r, g, b, _ := logo.At(x, y).RGBA()
+			if r != g || g != b {
+				t.Fatal("expected the white headphone logo")
+			}
+			if r > 0xe000 {
+				white++
+			} else if r < 0x2000 {
+				black++
+			}
+		}
+	}
+	if white < c.Width*c.Height/10 || black < c.Width*c.Height/2 {
+		t.Fatal("missing mark or backdrop")
+	}
+	fresh := httptest.NewRecorder()
+	s.ServeHTTP(fresh, httptest.NewRequest("GET", "/icons/enginex?v=white1", nil))
+	if fresh.Code != 200 || !bytes.Equal(w.Body.Bytes(), fresh.Body.Bytes()) {
+		t.Fatal("console logo URLs disagree")
+	}
 	console, signIn := consolePages(t)
 	for name, page := range map[string]string{"console": console, "sign-in page": signIn} {
-		if !strings.Contains(page, `<img src="/icons/enginex"`) || !strings.Contains(page, `<link rel="icon" href="/icons/enginex">`) {
+		if !strings.Contains(page, `<img src="/icons/enginex?v=white1"`) || !strings.Contains(page, `<link rel="icon" href="/icons/enginex?v=white1">`) {
 			t.Errorf("the %s does not show the logo", name)
 		}
 	}

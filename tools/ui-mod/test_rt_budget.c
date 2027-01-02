@@ -1,5 +1,6 @@
 /* #237: host-side budget for our DSP helpers, NOT Engine or deck certification.
  * gcc -std=c11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_rt_budget.c -lm -o rt-budget
+ * ./rt-budget stem-roll runs only the PRIME 4+ source-domain cases.
  * Also run test_dsp_smooth.c with ASan/UBSan and TSan. This harness has no worker
  * concurrency; its timings include cold/reset blocks and must not be averaged.
  * A block's time is the least it took in PASSES identical passes: a shared build host
@@ -40,6 +41,10 @@ static void report(const char *path, unsigned frames, unsigned ms,
  * This is a source check, not interposition on libc or vendor callees. */
 #include "live_tap.h"
 #include "tap4.h"
+/* Control has a non-RT settings path; no device mapping in this fixture. */
+#define SC_ROLL_SYNTHETIC_ONLY
+#include "stem_roll_control.h"
+#undef SC_ROLL_SYNTHETIC_ONLY
 #pragma GCC poison malloc calloc realloc free aligned_alloc posix_memalign
 #pragma GCC poison pthread_mutex_lock pthread_mutex_trylock pthread_rwlock_rdlock pthread_rwlock_wrlock
 #pragma GCC poison pthread_cond_wait pthread_cond_timedwait pthread_join sem_wait sem_timedwait
@@ -51,6 +56,7 @@ static void report(const char *path, unsigned frames, unsigned ms,
 #include "mic_fx.h"
 #include "mic_echo_beat.h"
 #include "stem_fx.h"
+#include "stem_roll.h"
 #include "auto_mix.h"
 #include "phono_output.h"
 #include "jog_nudge.h"
@@ -379,8 +385,102 @@ static unsigned keylock_blocks(void)
     return missed;
 }
 
-int main(void)
+/* PRIME 4+ source-domain DSP only: neither the controller nor the decoder.
+ * A timed block is two voices, as on one deck. Exercise the 64-frame direct
+ * reader and a 512-frame time-stretcher read. At 197 BPM / 48 kHz the beat
+ * is fractional and four beats plus a future grid point fit before lift.
+ * Use the suite's 96 kHz deadline even with a 48 kHz source (2x speed). */
+static unsigned stem_roll_blocks(void)
 {
+    enum { FRAMES = 512, DOWN = 8, LIFT = BLOCKS - 3, CHANGE = 12 };
+    enum { ROLL_IDLE, ROLL_FAST, ROLL_BUILD };
+    static const char *const names[] = {"stem-roll-idle", "stem-roll-fast-dual", "stem-roll-quantized-build"};
+    static struct sc_roll_voice voice[2];
+    static struct sc_roll_storage store[2];
+    static float in[2][2][FRAMES], add[2][FRAMES];
+    static uint64_t best[BLOCKS];
+    const uint64_t budget = (uint64_t)FRAMES * 1000000000u / 96000u;
+    unsigned failures = 0;
+    resident(store, sizeof store);
+    for (unsigned path = ROLL_IDLE; path <= ROLL_BUILD; ++path) {
+        const unsigned piece = path == ROLL_BUILD ? FRAMES : 64;
+        for (unsigned b = 0; b < BLOCKS; ++b) best[b] = UINT64_MAX;
+        for (unsigned pass = 0; pass < PASSES; ++pass) {
+            struct sc_roll_command cmd[2] = {{0}};
+            uint32_t seed = 1;
+            int heard = 0;
+            memset(voice, 0, sizeof voice);
+            for (unsigned b = 0; b < BLOCKS; ++b) {
+                const uint32_t at = b * FRAMES;
+                /* Deterministic stereo input. Timings exclude setup
+                 * and verification, but include each capture, seam and fade. */
+                for (unsigned v = 0; v < 2; ++v)
+                    for (unsigned c = 0; c < 2; ++c)
+                        for (unsigned i = 0; i < FRAMES; ++i) {
+                            seed = seed * 1664525u + 1013904223u;
+                            in[v][c][i] = (float)(seed >> 16) / 131072.0f - 0.25f;
+                        }
+                memset(add, 0, sizeof add);
+                const uint32_t grid = at + FRAMES + 129; /* one frame inside a direct read */
+                if (path == ROLL_FAST && b >= DOWN && b < LIFT && (b - DOWN) % CHANGE == 0) {
+                    static const uint32_t divs[] = {8, 16, 4, 32};
+                    const unsigned k = (b - DOWN) / CHANGE;
+                    for (unsigned v = 0; v < 2; ++v)
+                        cmd[v] = (struct sc_roll_command){k + 1, divs[(k + 2 * v) % 4], grid};
+                } else if (path == ROLL_BUILD && b == DOWN) {
+                    cmd[1] = (struct sc_roll_command){1, 0x1804u, grid}; /* four beats, even, space */
+                }
+                if (b == LIFT) cmd[0].div = cmd[1].div = 0;
+                const uint64_t start = now_ns();
+                for (unsigned off = 0; off < FRAMES; off += piece)
+                    for (unsigned v = 0; v < 2; ++v)
+                        sc_roll_render(&voice[v], &store[v], cmd[v], at + off, piece, 197.0, 48000.0,
+                                       1.0f, in[v][0] + off, in[v][1] + off, add[0] + off, add[1] + off);
+                const uint64_t elapsed = now_ns() - start;
+                if (elapsed < best[b]) best[b] = elapsed;
+
+                int changed = 0;
+                for (unsigned i = 0; i < FRAMES; ++i) {
+                    assert(sc_dsp_finite_f32(add[0][i]) && sc_dsp_finite_f32(add[1][i]));
+                    changed |= add[0][i] != 0.0f || add[1][i] != 0.0f;
+                }
+                heard |= changed;
+                if (path == ROLL_IDLE || b <= DOWN + 1 || b > LIFT) assert(!changed);
+                for (unsigned v = 0; v < 2; ++v) {
+                    assert(voice[v].history && voice[v].next == at + FRAMES);
+                    if (path == ROLL_FAST && b >= DOWN + CHANGE && b < LIFT) {
+                        /* The previous voice must remain wet until the new grid. */
+                        const unsigned pending = (b - DOWN) % CHANGE == 0;
+                        assert(voice[v].wet && voice[v].serial == cmd[v].serial - pending);
+                    }
+                    if (b > LIFT) assert(!voice[v].period && !voice[v].wet);
+                }
+                if (path == ROLL_BUILD && b == LIFT - 1) {
+                    assert(voice[1].repeat == cmd[1].start + sc_roll_period(197.0, 48000.0, 2));
+                    assert(!voice[0].wet && voice[1].wet && voice[1].stage == 4 && voice[1].space.written);
+                }
+                observed = add[0][FRAMES - 1];
+            }
+            assert(heard == (path != ROLL_IDLE));
+        }
+        uint64_t maximum = 0;
+        unsigned misses = 0;
+        for (unsigned b = 0; b < BLOCKS; ++b) {
+            if (best[b] > maximum) maximum = best[b];
+            misses += best[b] > budget;
+        }
+        report(names[path], FRAMES, 0, budget, maximum, misses);
+        failures += misses;
+    }
+    return failures;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) {
+        if (argc != 2 || strcmp(argv[1], "stem-roll")) return EXIT_FAILURE;
+        return stem_roll_blocks() ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
     resident(limiter, sizeof limiter); resident(&selector, sizeof selector);
     resident(&tap, sizeof tap);
     resident(&tap4, sizeof tap4);
@@ -518,6 +618,7 @@ int main(void)
         report(as_one ? "stem-fx-as-one" : "stem-fx-4-decks", frames, 0, budget, maximum, misses);
         failures += misses;
     }
+    failures += stem_roll_blocks();
     failures += song_blocks();
     failures += keylock_blocks();
     failures += mic_echo_blocks();

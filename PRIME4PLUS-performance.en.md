@@ -1,8 +1,8 @@
-# PRIME 4+ performance tools (5.4.0.6-r3)
+# PRIME 4+ performance tools (5.4.0.6-r4)
 
 [简体中文](./PRIME4PLUS-performance.zh-CN.md) · **English** · [PRIME 4+ release guide](./README.en.md)
 
-> **Denon DJ PRIME 4+ (JC11S) only.** In r3, choose a group directly in Control Center. There is no separate panel or master switch. The update keeps your pad layout. This guide is not a hardware acceptance report.
+> **Denon DJ PRIME 4+ (JC11S) only.** Choose a group directly in Control Center. There is no separate panel or master switch. The update keeps your pad layout. This guide is not a hardware acceptance report.
 
 ## Set up directly on the PRIME 4+
 
@@ -14,7 +14,7 @@ Open **Control Center → Profile → Playback**. The first visit starts in **Ge
 
 | In Control Center | What to set |
 | --- | --- |
-| **Profile → Playback → Roll** | Keep **Original** (default) or use the **Shift layer** for Vocal Roll and Drum Roll. |
+| **Profile → Playback → Roll** | Keep **Original** (default) or use the **Shift layer** for Vocal Roll, Drum Roll and AutoBuildUp. |
 | **Profile → Playback → A/B Radar** | Preview vocals, choose the deck pair, set the look-ahead, relay latch and Double Drop target cues. |
 | **Profile → Playback → Key Play** | Key Shift, target Hot Cue, hold, scale, glide and vocal-only pitch. |
 | **Profile → Playback → Stem FX** | Stems FX Pads for Echo, Custom stem effects and vocal-only pitch. Adjust build curve, space, last-word pitch and decay. |
@@ -23,23 +23,26 @@ Open **Control Center → Profile → Playback**. The first visit starts in **Ge
 | **Layout → Mode keys** or **Custom pads** | Change a mode button or assign an individual pad. Both are optional. |
 | **Settings → Device → Performance** | Select **Standard** for the full controls and effects. |
 
-### Try Vocal Roll and Drum Roll without remapping
+### Try Roll and AutoBuildUp without remapping
 
-1. In **Profile → Playback → Roll**, select **Shift layer**. The default, **Original**, leaves the shortcut alone. Pressing **ROLL** without Shift still uses your usual mapping in either setting. You do not need to enable **Stems FX Pads**.
-2. Play a track with ready Stems. Keep the part you want to roll audible. Hold **Shift**, press the physical **ROLL** button on that deck, then **release Shift**.
-3. Hold one physical pad. Only the selected part repeats. Release it to hear that part at the current playhead. With **Quantize** on and a valid grid, the trigger follows **Cue/Loop Quantization**. With Quantize off it is immediate.
-4. Press **Shift + ROLL** again or select a pad mode to exit. To disable the shortcut, select **Original**.
+1. In **Profile → Playback → Roll**, select **Shift layer**. The default, **Original**, leaves the shortcut alone. Pressing **ROLL** without Shift still uses your usual mapping. The layer needs neither **Stems FX Pads** nor Echo. Echo in regular Stems mode is unchanged.
+2. Use **Standard** performance mode with **Stems** and **DSP Guards** on. Play a track with ready Stems and unmute the part you want to hear. **Official Engine DJ Stems** that already play on the unit work directly. No new export is needed.
+3. Hold **Shift**, tap the physical **ROLL** button on that deck, then **release Shift**. Hold a pad to repeat just one part while the others keep playing. Release the pad to rejoin that part at the current playhead.
 
 | Fixed length in beats | 1/8 | 1/4 | 1/2 | 1 |
 | --- | --- | --- | --- | --- |
 | **Vocal Roll** · top row | 1 | 2 | 3 | 4 |
 | **Drum Roll** · bottom row | 5 | 6 | 7 | 8 |
 
-**Example:** Hold pad 2 for a quarter-beat vocal repeat. Release it, then try pad 6 for the same length on the drums. These pads do not replace the Echo functions in regular Stems mode.
+**Try a Roll:** Hold pad 2 for a quarter-beat vocal repeat. Release it, then try pad 6 for the same length on drums. Switching pads for the same part ends the previous effect.
+
+**Try AutoBuildUp:** Stay in the layer. **Hold Shift again, then hold one bottom pad.** Pads **5 / 6 / 7 / 8** tighten the drums over **4 / 8 / 16 / 32 beats**, respectively. For example, hold Shift + 6 eight beats before a drop. You can release Shift first. **Release the pad to end the build.** Set the curve and Space under **Profile → Playback → Stem FX**. Press **Shift + ROLL** again or select a pad mode to exit the layer.
+
+**Timing:** With **Quantize** on and a valid beat grid, both Roll and AutoBuildUp follow **Cue/Loop Quantization**. A slightly late press can snap to the preceding grid line. Timing uses the track’s source sample frames. Quantization sets the start, not the number of beats. With Quantize off or no valid grid, the trigger is immediate. A paused deck no longer prompts you to play; it stays silent. Press the pad during playback to hear the effect.
 
 **Missing controls or no effect?**
 
-- Check **Settings → About / Update** for this fork’s **v5.4.0.6-r3**. The base version alone does not identify the revision. No factory reset is needed.
+- **OTA:** Check **Settings → About / Update → Updates** on the unit or open `http://<deck-ip>:8080` and select **? (Help) → Firmware updates → Check for updates**. Confirm this fork’s full tag **v5.4.0.6-r4**. The base version alone does not identify the revision. No factory reset is needed.
 - **Stop playback before switching back.** In Club or Minimal, open **Settings → Device → Performance → Performance Mode**. Ultra has no group tabs: use **Performance Mode** in the first row of **Settings → Device**. Choose **Standard** and follow any restart prompt. If Stems remains inactive after leaving Club, restart Engine after your set.
 - Check the deck layer and pad hints. Start playback, wait for Stems and unmute the requested part. Keep **DSP Guards** enabled (**Web Console → EngineX features → Audio and system → dsp-guards**).
 - For Vocal Radar, [check the status of each deck](#vocal-radar). Audible Stems do not always contain vocal analysis.
@@ -54,9 +57,9 @@ Under **Profile → Playback → Stem FX**, turn on **Stems FX Pads**. Play a tr
 
 ### Where did the old settings go?
 
-Older screenshots and the upstream guide may show different paths. In r3, choose a group at the top of the page.
+Older screenshots and the upstream guide may show different paths. Choose a group at the top of the page.
 
-| Familiar control | PRIME 4+ r3 location |
+| Familiar control | PRIME 4+ r4 location |
 | --- | --- |
 | Instant Stems from Services, Stems downloads from Device | **Profile → Library → Stems** |
 | DVS, Track Gain on Load and loudness analysis from Playback | **Settings → Mixer → DVS** for deck assignments; **Gain** for gain, loudness and Track Sound |
@@ -70,6 +73,8 @@ Older screenshots and the upstream guide may show different paths. In r3, choose
 | Pro DJ Link, StageLinQ, recording and lighting | **Settings → Services → Link** or **Record & lights** |
 | Check for updates, Web Console QR code | **Settings → About / Update → Updates** or **Console** |
 
+**Control Center gestures:** In Standard mode, swipe down to open or up to dismiss. The menu follows your finger, then settles based on the distance left. Tapping to close uses a short transition. Other performance modes retain their original timing.
+
 ## Web Console
 
 Connect a phone or computer to the same network as the unit and open `http://<deck-ip>:8080`. These are **Web Console** paths. Look under **Performance & Stems** on the **Deck** page. Instructions marked “on the unit” refer to the PRIME 4+ itself.
@@ -78,11 +83,27 @@ Connect a phone or computer to the same network as the unit and open `http://<de
 | --- | --- |
 | Enable the Roll shortcut | **Deck → Pads, jog wheels & tempo → Shift + ROLL stem layer** (off by default) |
 | Assign pads, set the build curve, pitch a vocal repeat or configure Key Play | **Deck → Pads, jog wheels & tempo** |
-| Check the vocal forecast | **Deck → Vocal Radar & history → Vocal Radar** (first tab) |
+| Check the current vocal level or preview analyzed bars | **Deck → Vocal Radar & history → Vocal Radar** (first tab) |
 | Select two decks, set the relay mode and target cues | **Deck → Vocal Radar & history → Deck pair** |
 | Find another track, enable logging or review a set | **Deck → Vocal Radar & history**, then **Next Track**, **Mix History** or **Gig Memory** |
 | Save, preview or apply a layout | Expand **Performance scenes** at the bottom of **Deck → Vocal Radar & history** |
 | Set up a computer for live Stems and personal streams | **Deck → Stems** |
+
+**Built-in start-up film:** The PRIME 4+ (JC11S) defaults to the **EngineX PRIME 4+ Hatsune Miku theme** without the old version overlay. The silent H.264 film is 1280 × 800 at 20 fps and runs for 9.4 seconds. The main interface can take over as soon as it is ready, before the film ends. Updating keeps your custom selection or disabled film setting. To switch back to the built-in film, choose **Deck → DreamSkin & Boot Animation Studio → Boot Animation → Built-in · Hatsune Miku** in the Web Console, then turn on **Deck → Screen and language → Start-up film**. The change takes effect at the next start.
+
+**Custom start-up image:** In **Deck → DreamSkin & Boot Animation Studio → Boot Animation**, select **Upload Boot Media**. Use **GIF or animated WebP** for motion and **PNG, JPEG or WebP** for stills. The limit is **12 MiB per file**. MP4 and MOV are not accepted. Aim for **1280 × 800 (16:10)** and center important details to allow for cropping. Check that **Custom Upload** is selected. **Preview on Deck** runs for about **4.5 seconds**; touch the screen to stop it early. This is not a file duration limit. Actual display time depends on start-up progress. Revision r4 fixes intermittent flashes of the stock wheat field during a cold start with a custom scene selected.
+
+**On-deck startup error screen:** On the PRIME 4+ (JC11S), this static screen can appear only when the startup guard has decided to switch to the original Engine software in safe mode. Note the code if you see it:
+
+| Code | Meaning |
+| --- | --- |
+| E01 | The interface did not become ready in time. |
+| E02 | Startup failed repeatedly. |
+| E03 | Safe fallback: startup protection could not be enabled. The code does not identify the underlying cause. |
+
+The display must be available and still show the boot image or a black background. Startup does not pause for confirmation. The screen disappears as soon as the original interface takes over and may not reappear on subsequent starts after fallback. Turning off the film, missing film assets or the first retry after isolating a Mod do not by themselves trigger this screen.
+
+**Check status and save the report:** On the same network, open `http://<deck-ip>:8080/boot-error`. The console shows **Startup details** only after fallback, but you can open that address directly at any time. It shows startup status and, after fallback, whether a report was saved. It does not show logs or the specific error code. Select **Open console**, sign in and choose **Download boot report** if available before deciding whether to retry. The page does not reset anything automatically. To retry, stop playback, select **Retry EngineX** and confirm. This restarts Engine.
 
 **Optional: apply a full layout.** Stop all decks and release the pads. Under **Performance scenes**, name and save your current settings so you can restore them. Choose **Festival → Preview changes → Apply scene** and confirm. This sets slot 4 to Custom with the same layout on both sides. It also sets Last Word to +7 semitones with Fade out enabled. The defaults below refer to initial settings before applying a scene. Prepare Stems as described below, select that mode on the unit and hold pad 1 for an eight-beat drum build. Release it to hear the live drums again. Applying a scene does not generate Stems.
 
@@ -90,13 +111,15 @@ Connect a phone or computer to the same network as the unit and open `http://<de
 
 1. **On the unit**, enable Stems and **Profile → Playback → Stem FX → Stems FX Pads**. In the Web Console, leave DSP Guards (`dsp-guards`) on under **EngineX features → Audio and system**.
 2. Under **Deck → Pads, jog wheels & tempo**, set a **Pad mode slot** (1–4) to **Custom**. Under **Pads in Custom**, tap a pad and choose its job and length or stem. Both sides share eight assignments unless you turn on **Left and right different**. Multiple Custom slots use the same layout.
-3. **On the unit**, load a track with usable Stems and select the corresponding Custom mode. Start playback, unmute the part you want to process and press the pad without Shift. If a pad is dim, check the explanation in the Web Console. The extra settings for AutoBuildUp and Last Word appear after you assign those jobs. Length is per pad; the extra settings apply to all pads of that type.
+3. **On the unit**, load a track with usable Stems and select the corresponding Custom mode. Start playback, unmute the part you want to process and press the pad without Shift. If a pad is dim, check the explanation in the Web Console. Length is per pad; the extra settings apply to all pads of that type.
 
 Build and capture lengths are in **beats**, not bars. With **Quantize** on and a valid grid, the trigger follows **Cue/Loop Quantization**. A slightly late press can snap to the preceding grid line. With Quantize off, the trigger is immediate. Check the track BPM first. Avoid stacking effects on the same part: a new operation can replace the active effect, and a busy part can prevent a relay.
 
+## Stem effects in detail
+
 ### AutoBuildUp
 
-Hold the pad to tighten the drum roll through **1/2 → 1/4 → 1/8 → 1/16 → 1/32 beat**. The other parts keep playing. Choose **4, 8, 16 or 32 beats** for the build. Once it reaches 1/32, it stays there until you release the pad. Release at any point to rejoin the drums at the current playhead.
+Use **Shift + a bottom pad** in the layer, or use a separately assigned Custom pad without Shift. Hold the pad to tighten the drum roll through **1/2 → 1/4 → 1/8 → 1/16 → 1/32 beat**. The other parts keep playing. Choose **4, 8, 16 or 32 beats** for the build. Once it reaches 1/32, it stays there until you release the pad. Release at any point to rejoin the drums at the current playhead.
 
 | Acceleration | Elapsed beats at each change in an eight-beat build |
 | --- | --- |
@@ -158,8 +181,14 @@ Turn on **Double Drop guide** under **Profile → Playback → A/B Radar** (off 
 
 ### Vocal Radar
 
-1. Go to **Profile → Playback → A/B Radar** and turn on **Vocal Radar** (off by default). Check the selected decks: D1/D2 by default. If the track is on D3 or D4, select that deck as A or B. Choose **8, 16 (default) or 32 bars**.
-2. On either selected deck, load a track with a beat grid and matching vocal analysis. Leave vocals unmuted. **You can leave the track paused.** No Hot Cue or second track is required. Each row shows the number of available bars or explains what is missing, even when neither deck has data.
+Go to **Profile → Playback → A/B Radar** and turn on **Vocal Radar** (off by default). Check the selected decks: D1/D2 by default. If the track is on D3 or D4, select that deck as A or B. Leave vocals unmuted. No Hot Cue or second track is required.
+
+**Official Engine DJ Stems: current level.** During playback, Radar shows a **0–100** vocal level once it can read the current vocal audio. This is neither a probability nor a forecast. A missing reading while paused or waiting for audio is not a measured zero. Radar never edits the official files.
+
+**Matching EngineX analysis: look ahead.**
+
+1. Select **8, 16 (default) or 32 bars**.
+2. On either selected deck, load a track with a beat grid and matching vocal analysis. **You can leave the track paused.** Each row shows the available bars or explains what is missing.
 3. Read left to right from the current playhead. Each cell covers four beats of A, or of B when only B has data. **Teal** shows vocal activity. Load a second analyzed track to see **red** where vocals overlap strongly. Only bars measured on both decks count toward overlap. Empty cells mean **unknown**, not silence.
 4. Close Control Center to see the strip in the existing Cue slot above the waveforms. Narrow headers may show only the strip. **VOX 3 bars** means three bars of analysis are available. **VOX × 1/2** means strong overlap in one of two comparable bars.
 

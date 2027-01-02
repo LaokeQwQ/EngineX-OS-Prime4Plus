@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"mime"
 	"net/http"
@@ -1032,14 +1033,21 @@ func findAssetInDir(dir, prefix string, exts []string, preferredFile string) (fi
 // findBootSplashLocked locates the active boot-splash.<ext> asset (preferring boot-splash.json).
 // Caller must hold s.themeMu.
 func (s *Server) findBootSplashLocked() (file, mimeType string, size int64, ok bool) {
+	return findBootSplashInDir(s.uiDir())
+}
+
+// Only inspect the allowlisted filenames on disk: a deck save may read these
+// without themeMu. The uploader publishes atomically and refreshes the snapshot
+// once more under uiMu after the manifest has been replaced.
+func findBootSplashInDir(dir string) (file, mimeType string, size int64, ok bool) {
 	preferred := ""
-	if b, err := os.ReadFile(filepath.Join(s.uiDir(), bootSplashMetaFilename)); err == nil {
+	if b, err := readBootFile(dir, bootSplashMetaFilename, 4096); err == nil {
 		var meta bootSplashManifest
 		if json.Unmarshal(b, &meta) == nil {
 			preferred = meta.File
 		}
 	}
-	return s.findAssetLocked("boot-splash", bootSplashExts, preferred)
+	return findAssetInDir(dir, "boot-splash", bootSplashExts, preferred)
 }
 
 func swatchesFromColors(colors map[string]string) []string {
@@ -1680,22 +1688,40 @@ func (s *Server) handleThemePost(w http.ResponseWriter, r *http.Request) {
 // Caller must hold s.themeMu (and must NOT hold s.uiMu).
 func (s *Server) writeBootSplashConfigQMLLocked() {
 	s.uiMu.Lock()
-	ui := s.loadUI()
-	s.uiMu.Unlock()
-	mode := ui.BootAnim
+	defer s.uiMu.Unlock()
+	s.syncBootSplashConfigLocked(s.loadUI().BootAnim)
+}
+
+// Keep the snapshot ordered with settings.conf. Call with uiMu held and
+// never take themeMu here: theme uploads acquire those locks in reverse.
+func (s *Server) syncBootSplashConfigLocked(mode string) {
 	if !slices.Contains(uiBootAnims, mode) {
-		mode = "stock"
-	}
-	splashFile := ""
-	if file, _, _, ok := s.findBootSplashLocked(); ok {
-		splashFile = file
-	}
-	dir := s.uiDir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
+	const name = "boot-splash-config.qml"
+	dir := s.uiDir()
+	before, err := readBootFile(dir, name, 1024)
+	if mode == "stock" && errors.Is(err, os.ErrNotExist) {
+		return // the default on a fresh install; do not create a file on boot
+	}
+	splashFile := ""
+	if mode == "custom" {
+		if file, _, size, ok := findBootSplashInDir(dir); ok && size > 0 && size <= bootSplashMaxBytes {
+			splashFile = file
+		}
+	}
 	qml := fmt.Sprintf("import QtQml\nQtObject {\n    readonly property string bootAnim: %q\n    readonly property string customSplashFile: %q\n}\n", mode, splashFile)
-	_ = writeAtomicTemp(dir, ".boot-splash-cfg-*", filepath.Join(dir, "boot-splash-config.qml"), []byte(qml), 0o644)
+	if err == nil && string(before) == qml {
+		return // also called once at startup to repair older/stale snapshots
+	}
+	// The early boot player cannot use a temporary /run configuration. Do
+	// not overwrite the last persisted choice on a read error or a full disk.
+	if _, fromRun, err := readSettingsSource(dir); err != nil || fromRun {
+		return
+	}
+	if err := writeAtomicTemp(dir, ".boot-splash-cfg-*", filepath.Join(dir, name), []byte(qml), 0o644); err != nil {
+		log.Printf("stream-sync: cannot update boot splash snapshot: %v", err)
+	}
 }
 
 func (s *Server) handleBootSplashGet(w http.ResponseWriter, r *http.Request) {

@@ -501,6 +501,39 @@ mods_in_ui() {
     done
     return 1
 }
+# JC11S only. The fallback runs the original Engine with no EngineX QML.
+# Request one still from a separate process before that program draws. A
+# missing panel, decoder or asset is never a reason to delay the stock deck.
+boot_error_card() {
+    _be_bin=${0%/*}
+    [ -x "$_be_bin/enginex-bootvid" ] && [ -s "$_be_bin/../boot-error.mp4" ] || return 0
+    cm_board_read
+    [ "$cm_board" = JC11S ] || return 0
+    read_state_var safe-mode _be_reason
+    case $_be_reason in
+        ui-ready-timeout) _be_code=E01 ;;
+        crash-loop) _be_code=E02 ;;
+        previous-fallback) _be_code=E03 ;;
+        *) return 0 ;;
+    esac
+    # /run is reset at boot. Repeated starts in the vendor loop must not
+    # redraw over a subsequent screen or launch multiple renderers.
+    mkdir -p "$run_ui" || return 0
+    mkdir "$run_ui/boot-error-shown" || return 0
+    _be_lang=en
+    if [ -f "$UI/settings.conf" ] && [ ! -L "$UI/settings.conf" ]; then
+        _be_l=$(head -c 1048576 "$UI/settings.conf" | awk -F= '$1=="lang" {x=$2} END{print x}')
+        case $_be_l in en|zh-Hans|zh-Hant|es) _be_lang=$_be_l ;; esac
+    fi
+    safe_mode || return 0
+    exec "$_be_bin/enginex-bootvid" boot-error "$_be_bin/../boot-error.mp4" "$_be_lang" "$_be_code"
+}
+request_boot_error_card() {
+    [ -s "${0%/*}/../boot-error.mp4" ] && [ ! -d "$run_ui/boot-error-shown" ] || return 0
+    # The renderer never inherits the UI hook or the console's stdio. Do not
+    # wait for disk, decoding or the screen; the actual stock launch wins.
+    ( unset LD_PRELOAD; boot_error_card ) </dev/null >/dev/null 2>&1 &
+}
 fallback() {
     case $1 in ui-ready-timeout|crash-loop|previous-fallback) ;; *) return 2 ;; esac
     # #514: a Mod's interface files are not ours, and one that hangs or crashes Engine took the whole of EngineX with it.
@@ -1033,6 +1066,7 @@ launch)
     ! has_marker last-crash || "$0" pre
     if safe_mode; then
         quarantine
+        request_boot_error_card
         exec "$@"
     fi
     # The vendor loop starts Engine again after USB mode without `pre`; the console may have changed the Mods meanwhile.
@@ -1481,6 +1515,8 @@ pre|settings)
     if [ "$count" -ge "$failures" ]; then fallback crash-loop; fi
     if safe_mode; then
         quarantine
+        # A failed launcher setup can go straight to stock without "launch".
+        request_boot_error_card
         # No EngineX database/account/assignment changes on a stock fallback.
         exit 0
     else

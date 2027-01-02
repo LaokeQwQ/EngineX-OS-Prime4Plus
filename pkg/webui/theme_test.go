@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -382,6 +383,109 @@ func TestThemeCustomColorsValidationAndPersistence(t *testing.T) {
 	}
 	if len(diskReset.Colors) != 0 {
 		t.Fatalf("custom-theme.json on disk still has colors: %+v", diskReset.Colors)
+	}
+}
+
+// Changing the choice on the touchscreen uses /ui, not /theme. A cold
+// start must pick it up before a local HTTP request can complete.
+func TestThemeBootSplashDeckSelection(t *testing.T) {
+	s, dir := newThemeTestServer(t)
+	check := func(mode, file string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, "boot-splash-config.qml"))
+		if err != nil || !strings.Contains(string(b), "bootAnim: "+strconv.Quote(mode)) ||
+			!strings.Contains(string(b), "customSplashFile: "+strconv.Quote(file)) {
+			t.Fatalf("want mode=%q file=%q, got %q (%v)", mode, file, b, err)
+		}
+	}
+	selectMode := func(mode string) {
+		t.Helper()
+		w := doLocalReq(s, http.MethodPost, "/v1/enginex/ui?bootAnim="+mode, nil, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("setting %s from deck: %d %s", mode, w.Code, w.Body.String())
+		}
+	}
+	upload := func(data []byte) {
+		t.Helper()
+		w := doLocalReq(s, http.MethodPost, "/v1/enginex/theme/boot-splash", bytes.NewReader(data), "application/octet-stream")
+		if w.Code != http.StatusOK {
+			t.Fatalf("splash upload: %d %s", w.Code, w.Body.String())
+		}
+	}
+	for _, mode := range []string{"cyber", "minimal", "vinyl", "stock", "custom"} {
+		selectMode(mode)
+		check(mode, "")
+	}
+	upload(sampleGIF89a())
+	check("custom", "boot-splash.gif")
+	upload(sampleWebP()) // mode unchanged; the cached filename must follow
+	check("custom", "boot-splash.webp")
+	selectMode("minimal")
+	check("minimal", "")
+	selectMode("custom")
+	check("custom", "boot-splash.webp")
+	if w := doLocalReq(s, http.MethodDelete, "/v1/enginex/theme/boot-splash", nil, ""); w.Code != http.StatusOK {
+		t.Fatalf("delete: %d", w.Code)
+	}
+	check("stock", "")
+
+	// The fallback in /run is temporary. Don't copy its settings to the
+	// boot snapshot until a subsequent settings save succeeds on /data.
+	runDir := t.TempDir()
+	t.Setenv("ENGINEX_GUARD_RUN_DIR", runDir)
+	if err := os.Remove(filepath.Join(dir, "settings.conf")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(runDir, "settings.conf"), []byte("boot_anim=cyber\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.themeMu.Lock()
+	s.writeBootSplashConfigQMLLocked()
+	s.themeMu.Unlock()
+	check("stock", "")
+	if w := doLocalReq(s, http.MethodPost, "/v1/enginex/ui?uiTheme=stock", nil, ""); w.Code != http.StatusOK {
+		t.Fatalf("save after fallback: %d", w.Code)
+	}
+	check("cyber", "")
+}
+
+func TestThemeBootSplashRepairOnlyStaleSnapshot(t *testing.T) {
+	for _, stale := range []bool{true, false} {
+		dir := t.TempDir()
+		cfg := Config{AccessToken: "THEME-1234", UIDir: dir, StateDir: t.TempDir()}
+		put := func(name string, data []byte) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		snapshot := "boot-splash-config.qml"
+		if stale {
+			put(snapshot, []byte("import QtQml\nQtObject { readonly property string bootAnim: \"stock\" }\n"))
+		}
+		put("settings.conf", []byte("boot_anim=custom\n"))
+		put("boot-splash.gif", sampleGIF89a())
+		// An interrupted upgrade can leave a second file. Use the manifest.
+		put("boot-splash.webp", sampleWebP())
+		put(bootSplashMetaFilename, []byte("{\"file\":\"boot-splash.webp\"}\n"))
+		first := New(cfg, nil)
+		first.Close()
+		path := filepath.Join(dir, snapshot)
+		b, err := os.ReadFile(path)
+		if err != nil || !strings.Contains(string(b), "bootAnim: \"custom\"") ||
+			!strings.Contains(string(b), "customSplashFile: \"boot-splash.webp\"") {
+			t.Fatalf("repair (stale=%v): %q (%v)", stale, b, err)
+		}
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		second := New(cfg, nil)
+		second.Close()
+		after, err := os.Stat(path)
+		if err != nil || !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) {
+			t.Fatalf("unchanged snapshot rewritten: %v", err)
+		}
 	}
 }
 

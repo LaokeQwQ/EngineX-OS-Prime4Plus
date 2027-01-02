@@ -42,8 +42,12 @@
 			return {d: d, reason: "loading"}
 		const key = "Track/QuickCue" + cue
 		const mark = cue >= 1 && cue <= 8 && beat && state(key + "Exists") ? p(key + "Position") : null
-		const vocal = root.scVocalRadar && state("Stems/VocalState") ? p("Stems/VocalBackgroundActive") : null
+		// The per-part availability bit can arrive after a file-backed stem.
+		// The lamp alone is not a level; it can only veto a muted reading.
+		const fileStems = root.scVocalRadar && state("Track/Stemmed")
+		const vocal = fileStems || (root.scVocalRadar && state("Stems/VocalState")) ? p("Stems/VocalBackgroundActive") : null
 		return {d: d, track: track, live: root.scMixStreamId(uri, net), playing: state("PlayState"),
+			canMeter: !!(fileStems && vocal && vocal.state),
 			reason: vocal && !vocal.state ? "muted" : !uri && !net && !track ? "missing" : "",
 			hz: hz.value, pos: pos, own: own, bpm: bpm, pitch: p("SpeedState"), beat: beat,
 			target: mark && mark.value >= 0 && mark.value <= len.unnormalized ? mark.value : -1}
@@ -85,6 +89,14 @@
 		if (!r) return []
 		return d === root.scGuideA ? r.voiceA : d === root.scGuideB ? r.voiceB : []
 	}
+	// Never make a current reading into a one-bar forecast. Zero is a measured
+	// quiet part, distinct from a deck with no current reading.
+	function scGuideNow(d) {
+		const r = root.scGuideRadar
+		if (!r || !root.scVocalRadar) return -1
+		const value = d === root.scGuideA ? r.nowA : d === root.scGuideB ? r.nowB : undefined
+		return value === undefined ? -1 : value
+	}
 	function scGuideColor(d, i) {
 		const row = root.scGuideVoice(d)
 		if (i < 0 || i >= row.length) return "transparent"
@@ -103,6 +115,10 @@
 			const span = count + "/" + root.scRadarBars + say(" bars · Teal: voice", " 小节 · 青色人声", " 小節 · 青色人聲", " compases · Turquesa: voz")
 			return !clash ? span : span + say(" · Red: overlap ", " · 红色重叠 ", " · 紅色重疊 ", " · Rojo: cruce ") + root.scGuideRadar.overlap + "/" + clash
 		}
+		const level = root.scGuideNow(d)
+		if (level >= 0 && !deck.reason)
+			return say("Vocals now ", "当前人声 ", "目前人聲 ", "Voz ahora ") + level +
+				say("/100 · Original Stems: no forecast", "/100 · 原厂分轨无预览", "/100 · 原廠分軌無預覽", "/100 · Stems originales sin previsión")
 		const status = root.scGuideNotice
 		const reason = deck.reason || (status && ((left ? status.reasonA : status.reasonB) || status.reason))
 		switch (reason) {
@@ -117,7 +133,7 @@
 		case "tempo": return say("Check beat analysis and BPM", "请检查节拍分析和 BPM", "請檢查節拍分析和 BPM", "Comprueba el análisis de ritmo y BPM")
 		case "muted": return say("Unmute vocals", "请取消人声静音", "請取消人聲靜音", "Activa las voces")
 		case "missing": return say("Prepare EngineX Stems with vocal analysis", "请准备含人声分析的 EngineX 分轨", "請準備含人聲分析的 EngineX 分軌", "Prepara Stems de EngineX con análisis de voz")
-		case "native": return say("Stock Stems have no analysis. Use analyzed EngineX Stems.", "原厂分轨没有人声分析，请换用已分析的 EngineX 分轨", "原廠分軌沒有人聲分析，請換用已分析的 EngineX 分軌", "Los Stems originales no incluyen análisis. Usa Stems de EngineX con análisis de voz.")
+		case "native": return say("Original Stems: current vocals during playback only, no forecast", "原厂分轨仅显示播放时的当前人声，无预览", "原廠分軌僅顯示播放時的目前人聲，無預覽", "Stems originales: solo voz actual al reproducir, sin previsión")
 		case "analysis": return say("Update vocal analysis on a computer", "请用电脑补充分轨的人声分析", "請用電腦補充分軌的人聲分析", "Actualiza el análisis de voz en el ordenador")
 		case "short": return say("Less than one bar available", "可预览长度不足一小节", "可預覽長度不足一小節", "Hay menos de un compás disponible")
 		case "rendering": return say("Waiting for live Stems", "等待实时分轨", "等待即時分軌", "Esperando Stems en tiempo real")
@@ -126,13 +142,18 @@
 		default: return say("Reading vocal analysis", "正在读取人声分析", "正在讀取人聲分析", "Leyendo análisis de voz")
 		}
 	}
-	function scGuideText(d) {
+	function scGuideText(d, compact) {
 		const r = root.scGuideRadar
-		if (root.scGuideDrop && (d === root.scGuideA || !r || !r.overlap)) return root.scGuideDrop
+		if (!compact && root.scGuideDrop && (d === root.scGuideA || !r || !r.overlap)) return root.scGuideDrop
 		if (!r) return ""
-		const n = root.scGuideVoice(d).length
-		if (!n) return ""
 		const tw = root.scLang === "zh-Hant", zh = root.scLang === "zh-Hans" || tw, es = root.scLang === "es"
+		const level = root.scGuideNow(d)
+		if (level >= 0) {
+			if (compact) return (tw ? "現 " : zh ? "现 " : es ? "YA " : "NOW ") + level
+			return (tw ? "目前人聲 " : zh ? "当前人声 " : es ? "VOZ AHORA " : "VOX NOW ") + level
+		}
+		const n = root.scGuideVoice(d).length
+		if (compact || !n) return ""
 		if (!r.clash.length) return (tw ? "人聲 " : zh ? "人声 " : es ? "VOZ " : "VOX ") + n +
 			(tw ? "小節" : zh ? "小节" : es ? " comp" : " bars")
 		if (d === root.scGuideB && r.overlap && r.delayBars > 0)
@@ -182,12 +203,22 @@
 		}
 		const n = Math.min(r.voiceA.length, r.voiceB.length)
 		if (r.ready !== (n === pair.bars) || r.clash.length !== n) return null
+		const meter = (level, why, deck, playing, row) => level === undefined ||
+			(Number.isInteger(level) && level >= 0 && level <= 100 && why === "native" && !row.length &&
+			 deck.canMeter && !deck.live && playing === true && deck.playing)
+		if (!meter(r.nowA, r.reasonA, pair.a, r.playingA, r.voiceA) ||
+			!meter(r.nowB, r.reasonB, pair.b, r.playingB, r.voiceB)) return null
+		const hasA = r.voiceA.length || r.nowA !== undefined, hasB = r.voiceB.length || r.nowB !== undefined
+		const measured = r.nowA !== undefined || r.nowB !== undefined
+		if (measured && (!Number.isInteger(r.feedAt) || r.feedAt <= 0 || r.feedAt > r.at + 250 || r.at - r.feedAt > 1250)) return null
 		// Two drives can both have track #1 paused at 0:00. Wait for a new local
 		// mix sample after a URI/transport change rather than trusting that match.
-		if ((r.voiceA.length || r.voiceB.length) && root.scGuideSince &&
+		if ((hasA || hasB) && root.scGuideSince &&
 			(!Number.isInteger(r.feedAt) || r.feedAt < root.scGuideSince || r.feedAt > r.at + 250)) return null
-		if (r.voiceA.length && !aligned(pair.a, stamp.posA, stamp.speedA, r.positionA, r.trackA, r.liveIdA, r.playingA)) return null
-		if (r.voiceB.length && !aligned(pair.b, stamp.posB, stamp.speedB, r.positionB, r.trackB, r.liveIdB, r.playingB)) return null
+		if (hasA && !aligned(pair.a, stamp.posA, stamp.speedA, r.positionA, r.trackA, r.liveIdA, r.playingA)) return null
+		if (hasB && !aligned(pair.b, stamp.posB, stamp.speedB, r.positionB, r.trackB, r.liveIdB, r.playingB)) return null
+		// A delayed transport may still carry a valid forecast for the other side.
+		if (measured && Date.now() - r.at > 750) r.nowA = r.nowB = undefined
 		r.overlap = r.clash.filter(v => v >= 30).length
 		if (!r.ready || !Number.isInteger(r.delayBars) || r.delayBars < 0 || r.delayBars > pair.bars || !pair.a.playing || pair.b.playing)
 			r.delayBars = 0
@@ -223,7 +254,11 @@
 			}
 			root.scGuideNotice = radar ? {reasonA: radar.reasonA, reasonB: radar.reasonB, reason: radar.reason} :
 				{reason: x.status === 200 ? "stale" : "offline"}
-			if (radar && (radar.voiceA.length || radar.voiceB.length)) {
+			const current = radar && (radar.nowA !== undefined || radar.nowB !== undefined)
+			if (radar && (radar.voiceA.length || radar.voiceB.length || current)) {
+				// Reuse the existing clock and in-flight guard. Passive previews
+				// and decks without a fresh reading retain the 1.5 second cadence.
+				if (current) root.scGuideNextRadar = stamp.at + 500
 				radar.stamp = stamp
 				root.scGuideRadar = radar
 			} else root.scGuideRadar = null
@@ -240,7 +275,13 @@
 		if (!pair.bars) return
 		const now = Date.now()
 		if (now < root.scGuideSince) root.scGuideSince = now
-		if (root.scGuideRadar && !root.scGuideFresh(root.scGuideRadar.stamp, now)) root.scGuideRadar = null
+		const radar = root.scGuideRadar
+		if (radar && !root.scGuideFresh(radar.stamp, now)) root.scGuideRadar = null
+		else if (radar && (radar.nowA !== undefined || radar.nowB !== undefined) && now - radar.at > 750) {
+			// A delayed reply must not freeze the meter or hide a valid partner forecast.
+			root.scGuideRadar = radar.voiceA.length || radar.voiceB.length ?
+				Object.assign({}, radar, {nowA: undefined, nowB: undefined}) : null
+		}
 		if (root.scGuideQuery && !root.scGuideFresh(root.scGuideQuery.stamp, now)) {
 			root.scGuideNotice = {reason: now - root.scGuideQuery.stamp.at > 2600 ? "offline" : "stale"}
 			root.scGuideCancel()

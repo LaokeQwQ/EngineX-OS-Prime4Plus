@@ -61,8 +61,8 @@ class PrimePerformanceGuide(unittest.TestCase):
         cap = bp.cue_capsule("", "fixture.deckIndex", 22, 16, badge=True)
         self.assertIn("root.scGuideColor(scGuideSlot.deckNo, index)", cap)
         self.assertIn("width >= 50 && width < 68 && configured && root.scVocalRadar", cap)
-        self.assertIn('text: scGuideSlot.compactRadar ? "" : root.scGuideText', cap)
-        self.assertIn("scGuideSlot.compactRadar ? voice.length > 0", cap)
+        self.assertIn("text: root.scGuideText(scGuideSlot.deckNo, scGuideSlot.compactRadar)", cap)
+        self.assertIn('hasHint: hint.text !== "" || (scGuideSlot.compactRadar && voice.length > 0)', cap)
 
     def test_remote_display_churn_does_not_reset_local_session(self):
         # Qt notifies dependents only when these typed bindings change value.
@@ -183,6 +183,110 @@ for (const bad of [{ready:true}, {clash:[40]}, {clash:[40,50,20]}, {playingB:tru
 a["Track/TrackPosition"].unnormalized += 96000;
 now += 100; scGuideTick();
 assert.equal(root.scGuideRadar, null); // even a short row must disappear on seek
+""")
+
+    def test_native_meter_is_separate_from_forecasts_and_adapts_the_shared_clock(self):
+        self.js(r"""
+root.scVocalRadar = true;
+root.scDropGuide = false;
+root.scRadarBars = 8;
+a["Track/Stemmed"] = {state:true};
+a["Stems/VocalState"] = {state:false}; // File ready before the availability lamp
+a["Stems/VocalBackgroundActive"] = {state:true};
+root.scGuideSession = scGuidePair();
+root.scGuideSince = now;
+scGuideTick();
+const stamp = root.scGuideQuery.stamp;
+const sample = {ready:false, a:1, b:2, at:now, feedAt:now, bars:8, trackA:1, trackB:2,
+                playingA:true, playingB:false, positionA:2, positionB:2, reasonA:"native", nowA:0,
+                voiceB:[0,75,10], reasonB:"short", delayBars:4};
+for (const bad of [{nowA:-1}, {nowA:101}, {nowA:"3"}, {nowA:1.5}, {nowA:null}, {reasonA:"missing"},
+                   {reasonA:"muted"}, {playingA:false}, {playingA:undefined}, {voiceA:[20],clash:[20]},
+                   {liveIdA:99}, {trackA:5}, {positionA:45}, {feedAt:now-1}, {feedAt:undefined}, {feedAt:now+251}])
+    assert.equal(scGuideReadRadar(stamp, {...sample, ...bad}), null);
+calls[0].answer(sample);
+assert.equal(scGuideNow(1), 0);
+assert.equal(scGuideNow(2), -1);
+assert.equal(scGuideNow(3), -1);
+assert.equal(scGuideText(1), "VOX NOW 0");
+assert.equal(scGuideText(1, true), "NOW 0");
+assert.equal(scGuideText(2), "VOX 3 bars");
+assert.equal(scGuideText(2, true), ""); // compact forecasts use just the strip
+assert.deepEqual(scGuideVoice(1), []);
+assert.equal(scGuideColor(1, 0), "transparent");
+assert.equal(scGuideColor(2, 1), "#56e8d8");
+assert.equal(root.scGuideRadar.overlap, 0);
+assert.equal(root.scGuideRadar.delayBars, 0);
+assert.deepEqual(root.scGuideRadar.clash, []);
+for (const [lang, msg] of [["en","Vocals now 0/100"], ["zh-Hans","当前人声 0/100"],
+                           ["zh-Hant","目前人聲 0/100"], ["es","Voz ahora 0/100"]]) {
+    root.scLang = lang;
+    assert.ok(scGuideStatus(1).includes(msg));
+}
+root.scLang = "en";
+advance(499); scGuideTick();
+assert.equal(calls.length, 1);
+advance(1); scGuideTick();
+assert.equal(calls.length, 2);
+advance(500); scGuideTick(); // stale level, valid partner and a pending request
+assert.equal(scGuideNow(1), -1);
+assert.equal(scGuideText(1), "");
+assert.equal(scGuideText(2), "VOX 3 bars");
+assert.equal(calls.length, 2);
+calls[1].answer({...sample, nowA:undefined, positionA:3, at:now, feedAt:now});
+assert.match(scGuideStatus(1), /no forecast/i);
+advance(999); scGuideTick();
+assert.equal(calls.length, 2);
+advance(1); scGuideTick();
+assert.equal(calls.length, 3); // 1.5 seconds since the last dispatch without a reading
+advance(751);
+calls[2].answer({...sample, nowA:90, at:now-751, feedAt:now-751, positionA:4});
+assert.equal(scGuideNow(1), -1); // late reply cannot restart the meter
+assert.equal(scGuideText(2), "VOX 3 bars"); // independent, still valid forecast
+""")
+
+    def test_two_native_levels_clear_on_transport_and_identity_changes(self):
+        self.js(r"""
+root.scVocalRadar = root.scGuidePreview = true;
+root.scRadarBars = 8;
+b.PlayState.state = true;
+for (const deck of [a,b]) {
+    deck["Track/Stemmed"] = {state:true};
+    deck["Stems/VocalBackgroundActive"] = {state:true};
+}
+root.scGuideSession = scGuidePair();
+scGuideTick();
+const sample = {ready:false, a:1, b:2, at:now, feedAt:now, bars:8, trackA:1, trackB:2,
+                playingA:true, playingB:true, positionA:2, positionB:2, reasonA:"native", reasonB:"native",
+                nowA:64, nowB:100};
+calls[0].answer(sample);
+assert.equal(scGuideText(1), "VOX NOW 64");
+assert.equal(scGuideText(2), "VOX NOW 100");
+assert.deepEqual(scGuideVoice(2), []);
+assert.equal(root.scGuideRadar.ready, false);
+assert.equal(root.scGuideRadar.overlap, 0);
+b["Track/TrackPosition"].unnormalized += 44100; // a seek ends the snapshot
+scGuideTick();
+assert.equal(root.scGuideRadar, null);
+b["Track/TrackPosition"].unnormalized -= 44100;
+for (const [key,value] of [["Stems/VocalBackgroundActive",false], ["Track/Stemmed",false],
+                           ["Track/SongLoading",true], ["Track/SongLoaded",false], ["PlayState",false]]) {
+    const old = b[key];
+    b[key] = {state:value};
+    const pair = scGuidePair();
+    const stamp = {pair, at:now, posA:2, posB:2, speedA:1, speedB:1.25};
+    assert.equal(scGuideReadRadar(stamp, {...sample}), null, key);
+    if (key === "Stems/VocalBackgroundActive") assert.equal(pair.b.reason, "muted");
+    b[key] = old;
+}
+advance(500);
+b["Track/TrackPosition"].unnormalized += 44100 * .625;
+scGuideTick();
+assert.equal(calls.length, 2);
+b["Track/TrackNetworkPath"] = {string:"net://bbb/library/different.wav"};
+root.scGuideSession = scGuidePair(); // track ID and position match, volume changed
+calls[1].answer({...sample, at:now, feedAt:now, positionA:2.5, positionB:2.625});
+assert.equal(root.scGuideRadar, null);
 """)
 
     def test_missing_analysis_is_not_a_clear_voice_strip(self):

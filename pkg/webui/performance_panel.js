@@ -43,7 +43,10 @@
     delay: ['Try starting B {0} bars later.','建议将 B 盘推迟 {0} 小节进入。','建議將 B 盤延後 {0} 小節進入。','Prueba a iniciar B {0} compases más tarde.'],
     pending: ['Reading vocal analysis…','正在读取人声分析…','正在讀取人聲分析…','Leyendo el análisis de voz…'],
     missing: ['No matching Stems. Load a track with EngineX Stems or use Instant Stems.','没有匹配的分轨。请载入有 EngineX 分轨的曲目，或使用即时分轨。','沒有相符的分軌。請載入有 EngineX 分軌的曲目，或使用即時分軌。','No hay stems coincidentes. Carga una pista con stems de EngineX o usa stems instantáneos.'],
-    native: ['The original Stems file has no EngineX vocal analysis. Use a track with analyzed EngineX Stems.','原厂分轨不含 EngineX 人声分析。请使用带分析的 EngineX 分轨曲目。','原廠分軌不含 EngineX 人聲分析。請使用帶分析的 EngineX 分軌曲目。','El archivo original no contiene el análisis vocal de EngineX. Usa una pista con stems de EngineX analizados.'],
+    native: ['The original Stems file has no forecast. Play with Vocal Radar on to see current vocals.','原厂分轨没有预览。开启人声雷达并播放，可查看当前人声。','原廠分軌沒有預覽。開啟人聲雷達並播放，可查看目前人聲。','Los Stems originales no tienen previsión. Reproduce con el radar activo para ver la voz actual.'],
+    nativeNow: ['Vocals now: {0}/100','当前人声：{0}/100','目前人聲：{0}/100','Voz ahora: {0}/100'],
+    nativeOnly: ['Original Stems show the current level only · No overlap forecast','原厂分轨仅显示当前强度，不预测人声重叠','原廠分軌僅顯示目前強度，不預測人聲重疊','Los Stems originales solo muestran el nivel actual · Sin previsión de cruce'],
+    nativeTime: ['Snapshot at {0} · Refresh to update.','{0} 快照 · 点刷新更新。','{0} 快照 · 點按重新整理以更新。','Lectura de las {0} · Pulsa Actualizar para renovarla.'],
     analysis: ['Vocal analysis missing or unreadable. Analyze the track with the updated computer helper.','人声分析缺失或无法读取。请用新版电脑助手分析这首歌。','人聲分析缺少或無法讀取。請用新版電腦助手分析這首歌。','Falta el análisis vocal o no se puede leer. Analiza la pista con el asistente actualizado en el ordenador.'],
     short: ['Not enough complete bars left. Shorten the preview or move earlier in the track.','剩余完整小节不足，请缩短预览或移至曲目更早的位置。','剩餘完整小節不足，請縮短預覽或移到曲目較早的位置。','No quedan suficientes compases completos. Acorta la vista previa o retrocede en la pista.'],
     rendering: ['Waiting for Instant Stems. Keep the paired computer online.','正在等待即时分轨，请保持配对电脑在线。','正在等候即時分軌，請保持配對電腦在線。','Esperando los stems instantáneos. Mantén conectado el ordenador vinculado.'],
@@ -124,6 +127,7 @@
       '#performancePanel .chip {flex:1 1 auto;justify-content:center;padding:8px;min-height:44px}',
       '#performancePanel summary {cursor:pointer;padding:8px 0;overflow-wrap:anywhere}',
       '#performancePanel .pm-grid .pm-unknown {background:repeating-linear-gradient(135deg,transparent 0 3px,var(--dim) 3px 5px);height:100%;opacity:.45}',
+      '#performancePanel .pm-grid .pm-current {height:auto;min-height:32px;color:var(--a);align-items:center;font-weight:600}',
       '#performancePanel .pm-grid .pm-none {height:auto;min-height:32px;font-size:14px;color:var(--dim);align-items:center}',
       '#performancePanel .pm-grid {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:6px 10px;margin:12px 0;font-variant-numeric:tabular-nums}',
       '#performancePanel .pm-grid div {display:flex;align-items:flex-end;gap:1px;height:32px}',
@@ -295,12 +299,18 @@
   // Each row is a prefix of *known* bars. A missing cell is not zero.
   function radarResults(data) {
     const { a, b, bars } = selected;
-    const { voiceA = [], voiceB = [], clash = [], reasonA, reasonB, reason } = data;
+    const { voiceA = [], voiceB = [], clash = [], reasonA, reasonB, reason, nowA, nowB } = data;
+    const current = nowA !== undefined || nowB !== undefined;
+    const validMeter = (v, why, playing, series) => v === undefined ||
+      (why === 'native' && playing === true && !series.length && Number.isInteger(v) && v >= 0 && v <= 100);
     const valid = series => Array.isArray(series) && series.length <= bars &&
       series.every(v => Number.isInteger(v) && v >= 0 && v <= 100);
     if (typeof data.ready !== 'boolean' || (data.a ?? a) !== a || (data.b ?? b) !== b || (data.bars ?? bars) !== bars ||
         ![voiceA, voiceB, clash].every(valid) || clash.length !== Math.min(voiceA.length, voiceB.length) ||
-        data.ready !== (clash.length === bars)) {
+        data.ready !== (clash.length === bars) || !validMeter(nowA, reasonA, data.playingA, voiceA) ||
+        !validMeter(nowB, reasonB, data.playingB, voiceB) ||
+        (current && (!Number.isInteger(data.at) || data.at <= 0 || data.at > 8640000000000000 ||
+          !Number.isInteger(data.feedAt) || data.feedAt <= 0 || data.feedAt > data.at + 250 || data.at - data.feedAt > 1250))) {
       status.textContent = tr('failed');
       return false;
     }
@@ -308,8 +318,14 @@
     const hot = [];
     const known = ['stale', 'tempo', 'muted', 'transport', 'pending', 'rendering', 'short', 'native', 'analysis', 'missing'];
     const why = code => tr(known.includes(code) ? code : 'failed');
-    function draw(name, series, issue) {
+    function draw(name, series, issue, level) {
       small(grid, name);
+      // Keep native readings separate from the forecast cells, even when
+      // the other deck has a full analysis. A measured zero is valid.
+      if (level !== undefined) {
+        add(grid, 'div', tr('nativeNow', level), 'pm-current');
+        return;
+      }
       if (!series.length) {
         add(grid, 'div', why(issue), 'pm-none');
         return;
@@ -346,16 +362,18 @@
       return reason === 'pending' || reason === 'rendering';
     }
     const grid = add(results, 'div', undefined, 'pm-grid');
-    draw('A · D' + a, voiceA, reasonA);
-    draw('B · D' + b, voiceB, reasonB);
+    draw('A · D' + a, voiceA, reasonA, nowA);
+    draw('B · D' + b, voiceB, reasonB, nowB);
     if (clash.length) draw(tr('overlap'), clash);
     const incomplete = [voiceA, voiceB].some(s => s.length && s.length < bars);
-    status.textContent = join(!either && tr('noRadar'), either && !clash.length && tr('singleRadar'),
+    status.textContent = join(current && tr('nativeOnly'), !current && !either && tr('noRadar'),
+      !current && either && !clash.length && tr('singleRadar'),
       incomplete && tr('partialRadar'), hot.length ? tr('clash', hot.join(', ')) : data.ready && tr('clear'));
     if (data.ready && Number.isInteger(data.delayBars) && data.delayBars > 0 && data.delayBars <= 8) {
       add(results, 'b', tr('delay', data.delayBars));
     }
-    if (either) small(results, tr('forecast', new Date(data.at || Date.now()).toLocaleTimeString(document.documentElement.lang)));
+    if (either || current) small(results, tr(either ? 'forecast' : 'nativeTime',
+      new Date(data.at || Date.now()).toLocaleTimeString(document.documentElement.lang)));
     return [reasonA, reasonB].some(code => code === 'pending' || code === 'rendering');
   }
 

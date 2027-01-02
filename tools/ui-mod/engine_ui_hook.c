@@ -136,6 +136,7 @@ static struct sc_tap4_shm *live_tap4; // 4ch master bus SHM ring; mapped by live
 #if !defined(__aarch64__)
 #include "stem_roll_control.h"
 #include "stem_roll.h"
+#include "stem_native_meter.h"
 #endif
 #include "sync_phase.h"
 #include "stem_solo.h"
@@ -2851,7 +2852,7 @@ static void stems_look(void);
 #else
 // #511 Stems FX pads (stems_fx=1), see install_stem_fx. sfx_ready: the memory is there, from the first time the setting is on.
 // Both modes use the same render path. Only Echo may intercept FX pads and EQ turns.
-enum { SFX_ECHO = 1, SFX_ROLL_ONLY = 2 };
+enum { SFX_ECHO = 1, SFX_ROLL_ONLY = 2, SFX_METER_ONLY = 3 };
 static int sfx_enabled, sfx_ready;
 enum {
     SFX_REFILL = 5876,      // what Engine reads again after a jump, until it was seen on this deck (measured on both 32-bit 5.4.0 Engines)
@@ -5206,7 +5207,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
     float mic_beats = 0.5f, mic_echo = 0.0f;
 #if !defined(__aarch64__)
     unsigned roll_pads = 0;
-    int key_shift_pads = 1, key_play_vocal = 0, roll_shift_layer = 0;
+    int key_shift_pads = 1, key_play_vocal = 0, roll_shift_layer = 0, vocal_radar = 0;
     uint32_t rev_off_tail = SC_REVERB_OFF_STOCK;
     uint32_t j_curve = SC_JOG_CURVE_STOCK, j_max = SC_JOG_MAX_100;
 #endif
@@ -5240,6 +5241,7 @@ static void lim_poll_step(int fs_event, int inotify_active) {
             else if (!strncmp(line, "key_shift_pads=", 15)) key_shift_pads = stem_pad_bool(line + 15, 1);
             else if (!strncmp(line, "key_play_vocal=", 15)) key_play_vocal = stem_pad_bool(line + 15, 0);
             else if (!strncmp(line, "roll_shift_layer=", 17)) roll_shift_layer = stem_pad_bool(line + 17, 0);
+            else if (!strncmp(line, "vocal_radar=", 12)) vocal_radar = stem_pad_bool(line + 12, 0);
 #endif
             else if (!strncmp(line, "stems_eq_past=only", 18)) stems_solo = 1;
             else if (!strcmp(line, "auto_mix=1\n") || !strcmp(line, "auto_mix=1")) auto_mix = 1;
@@ -5361,15 +5363,17 @@ static void lim_poll_step(int fs_event, int inotify_active) {
         mic_fx_settings(mic_type, mic_amount, mic2_type, mic2_amount, mic_beats);
         mic_echo_settings(mic_echo);
 #if !defined(__aarch64__)
-        // Merge after custom_pads=, regardless of file order. Shift + ROLL
-        // permits fixed lengths only, never Key Play or other custom effects.
-        const int layer = roll_shift_layer && readable && hf_on(HF_STEMS) && hf_on(HF_DSP_GUARDS) &&
+        // Merge after custom_pads=, regardless of file order. A plain ROLL
+        // never enables Echo, Last Word or Key Play. Radar is read-only.
+        const int prime = (roll_shift_layer || vocal_radar) && readable && hf_on(HF_STEMS) && hf_on(HF_DSP_GUARDS) &&
                           alsa_read_trimmed_line(product_code_path, code, sizeof code) && !strcmp(code, "JC11S");
+        const int layer = prime && roll_shift_layer, meter = prime && vocal_radar;
         if (key_shift_pads && key_play_vocal) roll_pads |= SC_ROLL_KEY;
         if (!stems_fx || !readable) roll_pads = 0;
-        if (layer) roll_pads |= SC_ROLL_FIXED;
-        stem_fx_settings(stems_fx ? SFX_ECHO : layer ? SFX_ROLL_ONLY : 0);
+        if (layer) roll_pads |= SC_ROLL_FIXED | SC_ROLL_BUILD;
+        stem_fx_settings(stems_fx ? SFX_ECHO : layer ? SFX_ROLL_ONLY : meter ? SFX_METER_ONLY : 0);
         stem_roll_settings(roll_pads);
+        sc_nv_enable(meter && __atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE));
 #endif
         stem_solo_settings(stems_solo);
         song_sound_settings(song_sound);
@@ -9236,6 +9240,9 @@ struct sfx_roll {
     int on, is_live;
     unsigned modes;
     unsigned ready, checked; /* cached voices and the last output block checked */
+    /* A new hit can land one block before Engine has a file page. Limit
+     * the grace to the cold edge. A previously wet voice never re-arms. */
+    struct { uint32_t serial, frames; } cold[2];
     uint64_t generation; /* the same Live Stems mapping may get another song */
     /* Without key lock, the next 64 source frames are rendered before Echo
      * needs them. Hand those same frames to its tape, never read them twice. */
@@ -9261,6 +9268,7 @@ struct sfx_source { /* where a deck's separated parts are */
     const struct ls_shm_region *shm; /* the Live Stems */
     size_t bytes;
     struct sfx_deck *deck;
+    const void *file_sas; /* Engine's own file reader; never the shared Live ring */
     const void *roll_sas; /* only a successful stereo block read */
     float *roll_l, *roll_r;
 };
@@ -9281,6 +9289,9 @@ struct sfx_deck {
     int64_t turn;
     const void *track, *id;
     unsigned ticks, cuts_done, loads_seen;
+    int64_t warm_until; /* render thread: limit native cache hints in source time */
+    unsigned warm_tick; /* short loops may never cross warm_until */
+    uint32_t warm_load; /* main thread checks the hint is still for this load */
     int backwards, taped;
     const struct ls_map_slot *live; /* the Live Stems of the frame that is played now, without key lock */
     int64_t start; /* of the block that is read now */
@@ -9355,13 +9366,16 @@ static void sfx_roll_drop(struct sfx_deck *d) {
     if (!r || !r->on) return;
     for (unsigned i = 0; i < 2; i++)
         sc_roll_forget(&r->voice[i], sc_roll_command_for((unsigned)(d - sfx_decks), i * 2).serial);
+    r->cold[0].serial = r->cold[1].serial = 0;
     r->output[0].fade = r->output[1].fade = 0;
     r->ready = 0;
 }
 
 static void sfx_stopped(struct sfx_deck *d) { // nothing old may go on ringing, or be repeated
+    sc_nv_drop((unsigned)(d - sfx_decks));
     sfx_roll_drop(d);
     if (d->roll) d->roll->count = 0;
+    d->warm_until = 0;
     d->tape.total += d->pending;
     d->pending = 0;
     sc_sfx_forget(&d->tape);
@@ -9430,7 +9444,10 @@ static unsigned sfx_fetch_raw(void *from, int64_t at, uint32_t n, float *const t
     n -= before;
     if (!n) return (1u << SC_SFX_PARTS) - 1;
     if (src->stems) return ((ls_stem_read_fn)(*(uintptr_t *const *)src->stems)[2])(src->stems, ch, 2 * SC_SFX_PARTS, at, n) ? (1u << SC_SFX_PARTS) - 1 : 0;
-    for (unsigned k = 0; k < SC_SFX_PARTS; k++) {
+    // A Live Roll uses just the vocal and drums. The other two tapes
+    // are reported absent, so changing back to Echo never uses old audio.
+    const int rolls_only = __atomic_load_n(&sfx_enabled, __ATOMIC_RELAXED) == SFX_ROLL_ONLY;
+    for (unsigned k = 0; k < SC_SFX_PARTS; k += rolls_only ? 2 : 1) {
         if (!to[2 * k] || !ls_read_part(src->shm, src->bytes, k, at, n, d->pair)) continue;
         for (uint32_t i = 0; i < n; i++) {
             ch[2 * k][i] = d->pair[i][0];
@@ -9455,7 +9472,7 @@ static struct sc_roll_command sfx_pad_command(const struct sfx_deck *d, unsigned
 
 // The source frame from QML is relative to the track, not Engine's leading
 // padding or the separately encoded Stems. Do not touch Echo's input planes.
-static void sfx_roll_mix(struct sfx_deck *d, const void *sas, int64_t at, uint32_t n, unsigned got,
+static void sfx_roll_mix(struct sfx_deck *d, const void *sas, int64_t at, uint32_t n, unsigned got, int file,
                          float *const part[2 * SC_SFX_PARTS], float *l, float *r) {
     const int64_t start = SFX_FIELD(sas, build->ls_sas_start_sample_off, int64_t);
     const int64_t frame = (int64_t)((uint64_t)at - (uint64_t)start);
@@ -9470,6 +9487,32 @@ static void sfx_roll_mix(struct sfx_deck *d, const void *sas, int64_t at, uint32
         float gain = SFX_FIELD(sas, build->ls_sas_gain_off[k], float);
         struct sfx_roll *bank = d->roll;
         struct sc_roll_voice *v = &bank->voice[i];
+        if (bank->cold[i].serial != cmd.serial || !cmd.div) bank->cold[i].serial = 0;
+        if (file && !got && cmd.div && cmd.serial && cmd.serial != v->serial && !v->period &&
+            !v->wet && !v->bridge && !(bank->ready & (1u << i)) && gain > 0.0f && gain <= 4.0f &&
+            frame >= 0 && frame <= UINT32_MAX && rate >= 8000.0 && rate <= 192000.0 &&
+            (sc_roll_action(cmd.div, k == 2) & (SC_ROLL_FIXED | SC_ROLL_BUILD))) {
+            if (!bank->cold[i].serial) {
+                bank->cold[i].serial = cmd.serial;
+                bank->cold[i].frames = 0;
+            }
+            bank->cold[i].frames += n;
+            if (bank->cold[i].frames <= (uint32_t)(rate * 0.100)) {
+                sc_roll_forget(v, 0); /* forget history, not the new press */
+                continue;
+            }
+        }
+        if (bank->cold[i].serial) {
+            // If a quantized onset was inside the hole, never play missing
+            // samples. Start at the next intact repeat of that same phase.
+            if (got && cmd.start != UINT32_MAX && frame > cmd.start && frame - cmd.start <= SC_ROLL_LATE) {
+                const unsigned div = cmd.div >> 12 == 1 ? 2u : cmd.div;
+                const uint32_t period = sc_roll_period(bpm, rate, div);
+                if (period && frame <= (int64_t)UINT32_MAX - period - 1)
+                    cmd.start += ((uint32_t)(frame - cmd.start) + period - 1u) / period * period;
+            }
+            bank->cold[i].serial = 0;
+        }
         // The published level is a target, not a hard cut. On a mute,
         // retire only an already-wet correction over the part's short ramp.
         if (gain == 0.0f && v->wet) {
@@ -9483,6 +9526,14 @@ static void sfx_roll_mix(struct sfx_deck *d, const void *sas, int64_t at, uint32
         } else if (l) {
             bank->output[i].gain = gain;
             sc_roll_render(v, &bank->store[i], cmd, frame, n, bpm, rate, gain, part[2 * k], part[2 * k + 1], l, r);
+        } else if (!cmd.div && !v->wet && !v->bridge && !(bank->ready & (1u << i))) {
+            // No correction can be generated. Still validate continuity, record
+            // the raw history and consume releases. Don't zero two unused planes
+            // on every 64-frame read of every idle part.
+            float (*a)[SFX_SINGLE + 1] = bank->output[i].add;
+            sc_roll_render(v, &bank->store[i], cmd, frame, n, bpm, rate, 1.0f,
+                           part[2 * k], part[2 * k + 1], a[0] + 1, a[1] + 1);
+            bank->output[i].fade = 0;
         } else {
             // Two independent interpolation pairs: releasing one voice must
             // never silence or keep alive the other.
@@ -9505,7 +9556,7 @@ static void sfx_roll_mix(struct sfx_deck *d, const void *sas, int64_t at, uint32
     }
 }
 
-static unsigned sfx_fetch(void *from, int64_t at, uint32_t n, float *const to[2 * SC_SFX_PARTS]) {
+static unsigned sfx_fetch_cached(void *from, int64_t at, uint32_t n, float *const to[2 * SC_SFX_PARTS]) {
     struct sfx_source *src = from;
     struct sfx_deck *d = src->deck;
     const struct sfx_roll *r = d->roll;
@@ -9525,7 +9576,47 @@ static unsigned sfx_fetch(void *from, int64_t at, uint32_t n, float *const to[2 
     const unsigned got = sfx_fetch_raw(src, at, n, to);
     if (src->roll_sas) {
         const uint32_t offset = (uint32_t)(at - d->start);
-        sfx_roll_mix(d, src->roll_sas, at, n, got, to, src->roll_l + offset, src->roll_r + offset);
+        sfx_roll_mix(d, src->roll_sas, at, n, got, src->file_sas != NULL, to, src->roll_l + offset, src->roll_r + offset);
+    }
+    return got;
+}
+
+/* The file reader returns only cache-resident planes. An ordinary Stems
+ * button fills the cache when it mutes a part (#513), but a Roll deliberately
+ * never mutes it. On a cold file ask the UI thread for the same ahead hint,
+ * at most once per source second while moving. Never seek from the callback.
+ * The radar observes this very block; it never opens or decodes a Stems file. */
+static unsigned sfx_fetch(void *from, int64_t at, uint32_t n, float *const to[2 * SC_SFX_PARTS]) {
+    struct sfx_source *src = from;
+    struct sfx_deck *d = src->deck;
+    const unsigned got = sfx_fetch_cached(from, at, n, to);
+    const void *sas = src->file_sas;
+    if (!sas || !src->track || !src->id || d->backwards) return got;
+    const unsigned i = (unsigned)(d - sfx_decks);
+    const unsigned meter = __atomic_load_n(&sc_nv_epoch, __ATOMIC_RELAXED) & 1u;
+    if (!got && stems_keep && (meter || (d->roll && d->roll->on)) && at >= 0 && at < INT32_MAX &&
+        !SFX_FIELD(sas, build->ls_sas_active_src_off, uint32_t)) {
+        const double rate = sfx_rate(sas);
+        const unsigned elapsed = d->ticks - d->warm_tick;
+        // A seek may land behind the last hint, and a loop shorter than
+        // one second never reaches it. Bound retries on the output clock
+        // as well; two arms of a short loop must not flood the UI thread.
+        if (rate >= 8000.0 && rate <= 192000.0 &&
+            (!d->warm_until || elapsed >= 5 * SFX_STOOD_STILL ||
+             (elapsed >= SFX_STOOD_STILL && (at >= d->warm_until || d->warm_until - at > (int32_t)rate)))) {
+            d->warm_until = at + (int32_t)rate;
+            d->warm_tick = d->ticks;
+            __atomic_store_n(&d->warm_load, d->loads_seen, __ATOMIC_RELAXED);
+            __atomic_fetch_or(&stems_wanted, 0x100u << i, __ATOMIC_RELEASE);
+        }
+    }
+    if (meter) {
+        const float gain = SFX_FIELD(sas, build->ls_sas_gain_off[0], float);
+        if ((got & 1u) && to[0] && to[1] && gain > 0.0f && gain <= 4.0f &&
+            d->loads_seen == __atomic_load_n(&d->loads, __ATOMIC_ACQUIRE)) {
+            const int64_t first = SFX_FIELD(sas, build->ls_sas_start_sample_off, int64_t);
+            sc_nv_feed(i, d->loads_seen, (int64_t)((uint64_t)at - (uint64_t)first), sfx_rate(sas), n, to[0], to[1]);
+        } else sc_nv_drop(i);
     }
     return got;
 }
@@ -9542,7 +9633,7 @@ static const void *sfx_loaded(const void *reader) {
 static int sfx_stems(const void *sas, struct sfx_source *src, int *mixing) {
     void *stems = SFX_FIELD(sas, build->ls_sas_active_src_off + 12, void *); // the second of its two readers
     const int64_t *first = &SFX_FIELD(sas, build->ls_sas_start_sample_off, int64_t); // where the track starts, then where its Stems do
-    *src = (struct sfx_source){.track = sfx_loaded(SFX_FIELD(sas, build->ls_sas_active_src_off + 8, const void *)), .id = sfx_loaded(stems), .stems = stems,
+    *src = (struct sfx_source){.track = sfx_loaded(SFX_FIELD(sas, build->ls_sas_active_src_off + 8, const void *)), .id = sfx_loaded(stems), .stems = stems, .file_sas = sas,
                                .zero = first[0] - first[1]};
     *mixing = SFX_FIELD(sas, build->ls_sas_active_src_off, uint32_t) || SFX_FIELD(sas, build->ls_sas_pending_src_off, uint32_t);
     return src->id != NULL;
@@ -9582,6 +9673,8 @@ static void sfx_tape(struct sfx_deck *d, struct sfx_source *src, int64_t at, uin
         }
     }
     if (loads != d->loads_seen || src->id != d->id || src->track != d->track) { // another track
+        d->warm_until = 0;
+        sc_nv_drop((unsigned)(d - sfx_decks));
         sfx_roll_drop(d);
         if (d->roll) d->roll->count = 0;
         for (unsigned k = 0; k < SC_SFX_PARTS; k++) sc_sfx_drop(&d->part[k]);
@@ -9596,7 +9689,14 @@ static void sfx_tape(struct sfx_deck *d, struct sfx_source *src, int64_t at, uin
         sfx_roll_drop(d);
         src->roll_sas = NULL;
     }
-    sc_sfx_hear(&d->tape, d->part, at, frames, src->id && __atomic_load_n(&sfx_enabled, __ATOMIC_RELAXED) ? sfx_fetch : NULL, src);
+    const int mode = __atomic_load_n(&sfx_enabled, __ATOMIC_RELAXED);
+    const unsigned deck = (unsigned)(d - sfx_decks);
+    const int monitoring = mode == SFX_METER_ONLY || sc_nv_windows[deck].epoch;
+    const int audible = monitoring && src->file_sas && src->track && !d->backwards && at != SC_SFX_NOWHERE &&
+        SFX_FIELD(src->file_sas, build->ls_sas_gain_off[0], float) > 0.0f;
+    const int read = mode && src->id && (mode != SFX_METER_ONLY || audible);
+    if (monitoring && (!audible || !read)) sc_nv_drop(deck);
+    sc_sfx_hear(&d->tape, d->part, at, frames, read ? sfx_fetch : NULL, src);
 }
 
 // Without key lock: the frames of the track since the last time.
@@ -9656,6 +9756,8 @@ static void sfx_read_begin(struct sfx_deck *d, const void *sas, int64_t start, u
 // Adds what rings of the parts that are out to a block of the deck; `now`: its first frame, in heard frames. mixing: Engine plays the parts.
 static void sfx_run(struct sfx_deck *d, const void *sas, int mixing, int64_t now, float *l, float *r, uint32_t frames) {
     const unsigned cuts = __atomic_load_n(&d->cuts, __ATOMIC_ACQUIRE);
+    if (cuts == d->cuts_done && __atomic_load_n(&sfx_enabled, __ATOMIC_RELAXED) != SFX_ECHO &&
+        !(d->part[0].beat | d->part[1].beat | d->part[2].beat | d->part[3].beat | d->sum.beat)) return;
     unsigned want = __atomic_load_n(&d->want, __ATOMIC_ACQUIRE);
     // Below 0: the press came after this block had begun, and another block was counted in between (a second sound device has a thread of its own).
     if (want && (int)(d->ticks - __atomic_load_n(&d->want_tick, __ATOMIC_RELAXED)) > 2 * SFX_STOOD_STILL) { // that press never took the part out
@@ -9690,6 +9792,7 @@ static int hook_sfx_read(void *self, float *const *channels, uint32_t num_channe
         struct sfx_source src;
         int mixing;
         const int stems = sfx_stems(self, &src, &mixing);
+        if (!ret) src.file_sas = NULL; // no meter or prefetch for an unplayed block
         if (d->roll && d->roll->on && stems && ret && num_channels >= 2 && channels && channels[0] && channels[1]) {
             src.roll_sas = self;
             src.roll_l = channels[0];
@@ -9729,7 +9832,7 @@ static void sfx_roll_ahead(struct sfx_deck *d, const void *sas, struct sfx_sourc
     r->count = SFX_SINGLE;
     src->deck = d;
     r->got = sfx_fetch_raw(src, r->at, SFX_SINGLE, to);
-    sfx_roll_mix(d, sas, r->at, SFX_SINGLE, r->got, to, NULL, NULL);
+    sfx_roll_mix(d, sas, r->at, SFX_SINGLE, r->got, src->file_sas != NULL, to, NULL, NULL);
 }
 
 /* Without key lock Engine asks for one output frame after the other, anywhere between two frames of the track. The echo is rendered SFX_SINGLE
@@ -9796,10 +9899,21 @@ static void sfx_roll_single(struct sfx_deck *d, const void *sas, unsigned j, flo
                 sc_roll_forget(v, cmd.serial);
                 r->ready &= ~(1u << i);
                 r->output[i].fade = 0;
-            } else if (gain == 0.0f || !cmd.div || cmd.serial != v->serial) {
+            } else if (gain == 0.0f || !cmd.div ||
+                       (cmd.serial != v->serial && cmd.serial != v->scheduled &&
+                        !sc_roll_future_fixed(v, cmd, v->next - SFX_SINGLE - 1 + j, bpm, rate))) {
+                if (v->scheduled) { /* a release or mute can finish before the next source read */
+                    v->serial = v->scheduled;
+                    v->scheduled = v->div = 0;
+                }
                 if (!(r->ready & (1u << i))) v->period = v->div = 0;
                 else if (!r->output[i].fade) r->output[i].fade = SC_ROLL_FADE;
-            } else r->output[i].gain = gain;
+            } else {
+                // add[0] is the frame preceding this piece. Keep the old
+                // correction until the source renderer takes over on-grid.
+                if (cmd.serial != v->serial) v->scheduled = cmd.serial;
+                r->output[i].gain = gain;
+            }
         }
     }
     for (unsigned i = 0; i < 2; i++) {
@@ -9856,6 +9970,7 @@ static void sfx_single(struct sfx_deck *d, const void *sas, double at, float *ou
             sc_sfx_hear(&d->tape, d->part, SC_SFX_NOWHERE, (uint32_t)-step, NULL, NULL);
         } else if (step) sfx_passed(d, sas, place, 1);
     }
+    if (!d->backwards && at < d->was) sc_nv_drop((unsigned)(d - sfx_decks));
     d->backwards = at < d->was;
     d->was = at;
     for (; d->tape.total + d->pending >= d->ready_at + SFX_SINGLE; sfx_render(d, sas)) d->ready_at += SFX_SINGLE;
@@ -9949,14 +10064,19 @@ static void stems_ahead(void) {
     const unsigned want = __atomic_exchange_n(&stems_wanted, 0, __ATOMIC_ACQUIRE);
     for (unsigned i = 0; i < LS_INDEX_DECKS; i++) {
         const struct ls_hook_deck *d = &ls_hook_decks[i];
-        void *sas = want >> i & 1u ? __atomic_load_n(&d->sas, __ATOMIC_ACQUIRE) : NULL;
-        if (!sas || SFX_FIELD(sas, build->ls_sas_active_src_off, uint32_t)) continue; // its parts are what plays
+        const int pad = !!(want & (1u << i)), hint = !!(want & (0x100u << i));
+        void *sas = pad || hint ? __atomic_load_n(&d->sas, __ATOMIC_ACQUIRE) : NULL;
+        if (!sas || !stems_keep || SFX_FIELD(sas, build->ls_sas_active_src_off, uint32_t)) continue; // its parts are what plays
+        if (!pad && (!__atomic_load_n(&sfx_enabled, __ATOMIC_ACQUIRE) || ls_in_reverse(sas) ||
+            (!sc_roll_ready() && !(__atomic_load_n(&sc_nv_epoch, __ATOMIC_RELAXED) & 1u)) ||
+            __atomic_load_n(&sfx_decks[i].warm_load, __ATOMIC_RELAXED) != __atomic_load_n(&sfx_decks[i].loads, __ATOMIC_ACQUIRE))) continue;
         if (__atomic_load_n(&sfx_ticks, __ATOMIC_RELAXED) - __atomic_load_n(&d->place_tick, __ATOMIC_ACQUIRE) > SFX_STOOD_STILL) continue; // it stands
         const double rate = sfx_rate(sas);
         const int32_t second = rate >= 8000.0 && rate <= 200000.0 ? (int32_t)rate : 44100;
         const int back = ls_in_reverse(sas);
         const int32_t place = stems_track_place(sas, __atomic_load_n(&d->place, __ATOMIC_RELAXED), back);
-        stems_keep(sas, place + (back ? -second : second), STEMS_COMING);
+        const int64_t next = (int64_t)place + (back ? -second : second);
+        if (next >= INT32_MIN && next <= INT32_MAX) stems_keep(sas, (int32_t)next, STEMS_COMING);
     }
 }
 
@@ -10688,6 +10808,12 @@ static void *ls_poll_thread(void *arg) {
     for (;;) {
         ls_poll_once(LS_DECK_INDEX_PATH);
         stems_watch();
+#if !defined(__aarch64__)
+        uint32_t loads[4];
+        _Static_assert(LS_INDEX_DECKS == 4, "one native vocal meter per deck");
+        for (unsigned i = 0; i < 4; ++i) loads[i] = __atomic_load_n(&sfx_decks[i].loads, __ATOMIC_ACQUIRE);
+        sc_nv_poll(loads);
+#endif
         nanosleep(&ts, NULL);
     }
     return NULL;

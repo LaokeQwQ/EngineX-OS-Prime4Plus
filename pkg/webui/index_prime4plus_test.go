@@ -73,6 +73,7 @@ ctx.fetch=async(url,opts={})=>{
   assert(part.includes('data-go="'+section+'.'+k+'"')&&part.includes('data-pg="'+k+'"'),k);
  }
  run('showUI('+JSON.stringify(ui)+')');
+ assert.equal(el('bootStockLabel').textContent,run("t('bootStockPlus')"));
  for(const k of ['fanMode','perfProfile','githubMirror','stagelinqTimeout','keyShiftCue'])assert.equal(el(k).value,String(ui[k]),k);
  for(const k of ['imeFuzzy','keyShiftPads','autoSched','autoGc','stageLinqRelay','playlistButtons','showStemsSource'])assert(toggle(k).checked&&typeof toggle(k).onchange==='function',k);
  assert(html.includes('data-seg="imeMode"')&&modes[1].on&&!modes[0].on);
@@ -163,7 +164,7 @@ ctx.fetch=async(url,opts={})=>{
   assert(el('customPadsRow').hidden&&!el('performanceSettings').hidden);
   for(const [title,terms] of [
    ['tVocalRadar',['人声雷达','双盘雷达','A/B Radar']],
-   ['tRollShiftLayer',['鼓组Roll','Vocal Roll','Drum Roll']],
+   ['tRollShiftLayer',['鼓组Roll','Vocal Roll','Drum Roll','自动加花','AutoBuildUp']],
    ['tInstantStems',['即时分轨','Instant Stems']],
    ['tPadModeSlot1',['模式键','Mode keys']],
    ['tPadModeSlot4',['模式鍵','Pad modes']]
@@ -188,6 +189,8 @@ ctx.fetch=async(url,opts={})=>{
  ui.rollShiftLayer=true;ui.stemsFx=false;paintPrefs();
  assert(toggle('rollShiftLayer').checked&&!el('rollShiftMap').hidden&&el('rollShiftNotice').hidden);
  assert(el('customPadsRow').hidden);
+ assert(!el('buildCurveRow').hidden&&!el('buildSpaceRow').hidden);
+ assert(el('wordPitchRow').hidden&&el('wordDecayRow').hidden&&el('relaySettings').hidden);
  for(const [key,value,msg] of [['performanceMode','club','rollLayerStandard'],['featuresOff',['stems'],'cpStemRollOff'],
                                ['featuresOff',['dsp-guards'],'cpStemRollDsp'],['safeMode',true,'safeModeApply']]){
   ui[key]=value;paintPrefs();
@@ -197,6 +200,7 @@ ctx.fetch=async(url,opts={})=>{
  }
  ui.rollShiftLayer=false;paintPrefs();
  assert(el('rollShiftMap').hidden&&el('rollShiftNotice').hidden);
+ assert(el('buildCurveRow').hidden&&el('buildSpaceRow').hidden);
  Object.assign(ui,{dropGuide:true,vocalRadar:true,keyShiftPads:false,keyPlayVocal:true,mixMemory:false,gigMemory:false,streamStemsAuto:false});paintPrefs();
  assert(el('keyShiftCueRow').hidden&&el('keyPlayScaleRow').hidden&&!el('guideCueARow').hidden&&!el('guideCueBRow').hidden&&!el('radarBarsRow').hidden);
  for(const k of ['mixMemory','gigMemory','streamStemsAuto'])assert.equal(toggle(k).checked,false,k);
@@ -290,7 +294,9 @@ ctx.fetch=async(url,opts={})=>{
  ui.featuresOff=['stems'];select(3);
  assert.equal(picker[3].textContent,run("t('cpStemRollOff')"));
  ui.rollShiftLayer=true;ui.board='PRIME4';select(3);
+ assert.equal(el('bootStockLabel').textContent,run("t('bootStock')"));
  assert(el('rollShiftLayerRow').hidden&&el('rollShiftMap').hidden&&el('performanceTabs').hidden);
+ assert(el('buildCurveRow').hidden&&el('buildSpaceRow').hidden);
  assert(!pick('cpBuildUp')&&!pick('cpLastWord')&&!pick('cpRelay'));
  assert(el('performancePanel').hidden&&el('performanceScenes').hidden&&el('keyPlayHoldRow').hidden&&el('streamStemsAutoRow').hidden);
  assert(!pick('cpDrumRoll')&&!pick('cpVocalRoll')&&pick('cpRoll')&&pick('cpFx'));

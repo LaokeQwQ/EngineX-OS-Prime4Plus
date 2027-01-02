@@ -362,10 +362,54 @@ static void test_film_switch(void) {
     setenv("ENGINEX_BOOTVID_FIRST", "0", 1);
 
     assert(bv_film_on(root) == 1); /* no settings.conf */
+    char snapshot[256];
+    snprintf(snapshot, sizeof(snapshot), "%s/boot-splash-config.qml", root);
+    write_file(snapshot, "import QtQml\nQtObject { readonly property string bootAnim: \"custom\" }\n", 0644);
+    assert(!bv_film_on(root)); /* interrupted update with no settings */
+    assert(unlink(snapshot) == 0);
     write_file(conf, "lang=en\nboot_film_old=0\n", 0644);
     assert(bv_film_on(root) == 1);
     write_file(conf, "boot_film=1\nboot_film=0\n", 0644);
     assert(bv_film_on(root) == 0); /* the last line wins */
+    /* PRIME 4+: the film switch does not elect the built-in film over a
+     * custom image or another scene. No decoder, even before HTTP is up. */
+    const char *modes[] = {"custom", "cyber", "vinyl", "minimal"};
+    for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); i++) {
+        char choice[96];
+        snprintf(choice, sizeof(choice), "boot_anim=stock\nboot_anim=%s\r\nboot_film=1\n", modes[i]);
+        write_file(conf, choice, 0644);
+        memset(&g_bv, 0, sizeof(g_bv));
+        assert(!bv_film_on(root) && !bootvid_boot(root, 1));
+        assert(!g_bv.child_pid && switch_says_off(sw) == 1);
+    }
+    write_file(conf, "boot_anim=custom\nboot_anim=stock", 0644);
+    assert(bv_film_on(root));
+    write_file(conf, "boot_anim=custom\nboot_anim=not-a-mode\n", 0644);
+    assert(!bv_film_on(root));
+    write_file(conf, "boot_film=0\nboot_anim=stock\n", 0644);
+    assert(!bv_film_on(root));
+    write_file(conf, "custom_pads=LONG\nboot_anim_old=custom\n", 0644);
+    assert(bv_film_on(root));
+    /* A continuation of a long settings line is never a new key. */
+    char longline[200];
+    memset(longline, 'a', 127);
+    strcpy(longline + 127, "boot_anim=custom\n");
+    write_file(conf, longline, 0644);
+    assert(bv_film_on(root));
+    assert(unlink(conf) == 0 && mkdir(conf, 0700) == 0);
+    assert(!bv_film_on(root)); /* read failure is not an opt-in to the movie */
+    assert(rmdir(conf) == 0);
+    assert(mkfifo(conf, 0600) == 0);
+    assert(!bv_film_on(root)); /* do not wait for a writer */
+    assert(unlink(conf) == 0);
+    write_file(conf, "boot_film=FALSE\n", 0644);
+    assert(!bv_film_on(root));
+    write_file(conf, "\t \r\n    boot_ani\n  boot_film=0 \t\r\nboot_anim=\n", 0644);
+    assert(!bv_film_on(root));
+    write_file(conf, " \tboot_anim=custom\t\n\tboot_film=1\n", 0644);
+    assert(!bv_film_on(root));
+    write_file(conf, " \tboot_anim=stock\t\n  boot_film=on\r\n", 0644);
+    assert(bv_film_on(root));
 
     write_file(conf, "lang=en\nboot_film=0\n", 0644);
     memset(&g_bv, 0, sizeof(g_bv));
@@ -459,7 +503,7 @@ static void *comes_late(void *none) { usleep(120000); write_file(fpath("sentinel
 static void test_start_film(void) {
     install_mocks();
     snprintf(fdir, sizeof(fdir), "/tmp/bv-unit-start-%d", (int)getpid());
-    char cmd[256];
+    char cmd[4 * sizeof(fdir) + 128]; /* mock player script embeds the directory four times */
     snprintf(cmd, sizeof(cmd), "mkdir -p %s/ui/icons/splash/1280x800", fdir);
     assert(system(cmd) == 0);
     /* The player: says what it was given and what it has open. */
@@ -498,8 +542,8 @@ static void test_start_film(void) {
     assert(bv_film_start(fdir) == 0); /* no clip (another model, an older pack) */
     write_file(fpath("ui/icons/splash/1280x800/start.mp4"), "x", 0600);
     write_file(fpath("stop"), "", 0600); write_file(fpath("shm"), "", 0600); write_file(fpath("sentinel.png"), "", 0600);
-    for (int still = 0; still < 2; still++) {
-        write_file(fpath("ui/settings.conf"), still ? "boot_film=0\n" : "lang=en\n", 0600);
+    for (int still = 0; still < 3; still++) {
+        write_file(fpath("ui/settings.conf"), still == 2 ? "boot_anim=custom\n" : still ? "boot_film=0\n" : "lang=en\n", 0600);
         unlink(fpath("args"));
         const pid_t p = bv_film_start(fdir);
         int status;

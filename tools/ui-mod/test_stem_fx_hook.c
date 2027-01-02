@@ -14,6 +14,7 @@ int main(void) { puts("32-bit only: the 64-bit models have Engine's own Stems FX
 #else
 #define CHECK(c, ...) do { if (!(c)) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); puts(""); failed++; } } while (0)
 static int failed;
+#include "test_stem_native_meter.h"
 
 enum { BEAT = 24000, READ = 558, LONG = 48000 * 16, AHEAD = 5643, BEFORE = 512, /* measured in both 32-bit Engines */ VOCAL = 0, BASS, DRUMS, MELODY, ARM, END };
 
@@ -1562,6 +1563,77 @@ static void test_roll(void) {
     puts("Roll: Vocal, Drums, both, release, grid, latency, Live Stems, pitch, lost context and Echo");
 }
 
+#include "test_roll_single_handoff.h"
+
+/* Synthetic Engine eight-channel file reader, never a Live Stems sidecar. */
+static unsigned cold_case;
+static void s_roll_cold(unsigned d, struct song *s) {
+    play(d, s, P, READ);
+    if (hooked) {
+        memset(&kept, 0, sizeof kept);
+        stems_wanted = 0;
+    }
+    const uint32_t serial = ++roll_serial;
+    const unsigned grid = cold_case == 1 ? AT + P : UINT32_MAX;
+    roll_cmd(d, DRUMS, serial, 8, grid);
+    stems_a.refuse = 1;
+    play(d, s, READ, READ);
+    if (hooked) {
+        CHECK(!kept.n && stems_wanted == (0x100u << d), "file reader did not defer one cache hint: %x", stems_wanted);
+        main_thread();
+        CHECK(kept.n == 1 && kept.sas == sas[d] && !stems_wanted, "cold cache did not warm on the UI thread");
+    }
+    if (cold_case == 2) roll_cmd(d, DRUMS, serial, 0, 0);
+    play(d, s, (cold_case == 3 ? 10 : 1) * READ, READ);
+    if (hooked) CHECK(!stems_wanted && kept.n == 1, "repeated the prefetch in the same second");
+    stems_a.refuse = 0;
+    play(d, s, BEAT, READ);
+    if (hooked && cold_case == 1)
+        CHECK(sfx_decks[d].roll->voice[1].first == AT + P + BEAT / 8, "late native cache lost the quantized phase");
+    roll_cmd(d, DRUMS, serial, 0, 0);
+    play(d, s, READ, READ);
+}
+
+static void s_native_level(unsigned d, struct song *s) {
+    if (cold_case) live_deck(d);
+    play(d, s, P, READ);
+    if (!hooked) return;
+    struct sc_nv_message level = {0};
+    const int active = sc_nv_snapshot(&sc_nv_latest[d], 0, &level) && level.epoch == sc_nv_epoch;
+    if (!cold_case) {
+        CHECK(active && level.loads == sfx_decks[d].loads_seen && level.level > 0 && level.level <= 100,
+              "no valid meter from the original file reader: level=%u epoch=%u", level.level, level.epoch);
+        sfx_stopped(&sfx_decks[d]);
+        CHECK(!sc_nv_latest[d].epoch, "meter survived stop");
+    } else CHECK(!active, "Live Stems incorrectly advertised as Engine file meter");
+}
+
+static void test_native_reader(void) {
+    single = 0;
+    stem_fx_settings(SFX_ROLL_ONLY);
+    stem_roll_settings(SC_ROLL_FIXED | SC_ROLL_BUILD);
+    for (cold_case = 0; cold_case < 4; ++cold_case) {
+        sfx_decks[1].single = 0;
+        both(s_roll_cold);
+        CHECK(!stems_a.back && same(0, P + 2 * READ) && same(heard.n - 128, heard.n),
+              "cold case %u sought back or leaked on release", cold_case);
+        if (cold_case < 2)
+            CHECK(most(P + BEAT / 2, P + BEAT) > 0.04f, "one cold read permanently lost press %u", cold_case);
+        else CHECK(same(0, heard.n), "released or expired cold press %u revived", cold_case);
+    }
+    stem_roll_settings(0);
+    stem_fx_settings(SFX_METER_ONLY);
+    sc_nv_enable(1);
+    live_make(4);
+    for (cold_case = 0; cold_case < 2; ++cold_case) {
+        both(s_native_level);
+        CHECK(same(0, heard.n), "read-only meter changed audio (live=%u)", cold_case);
+    }
+    sc_nv_enable(0);
+    stem_fx_settings(SFX_ECHO);
+    puts("Original Stems: cold cache, bounded prefetch, press lifetime and read-only native meter");
+}
+
 /* New stem pads use the existing feed and the same two render paths. Compare
  * the COMPLETE stereo difference on a four-part synthetic signal. A whole-
  * track key change or a mute of an unrelated part fails the comparison. */
@@ -1688,6 +1760,63 @@ static void pad_feed(struct sc_roll_voice *v, struct sc_roll_storage *m, struct 
     }
 }
 
+/* Drive the production DSP with irregular block boundaries. The correction
+ * must remain on the first attack up to and after a quantised change. */
+static void test_roll_timing(struct sc_roll_storage *m, float *y) {
+    struct sc_roll_voice v = {0};
+    const struct sc_roll_command off = {0}, half = {1, 2, UINT32_MAX};
+    const uint32_t first = 12000, wait = 1301;
+    pad_feed(&v, m, off, first, 120.0, y);
+    pad_feed(&v, m, half, 33000, 120.0, y);
+    const uint32_t at = (uint32_t)v.next;
+    const struct sc_roll_command eighth = {2, 8, at + wait};
+    pad_feed(&v, m, eighth, wait + 7000, 120.0, y);
+    float err = 0.0f;
+    for (unsigned i = 0; i < wait + 7000; i++) {
+        const uint32_t phase = i < wait ? (at + i - first) % 12000u : (i - wait) % 3000u;
+        if (i >= wait && (i - wait < SC_ROLL_FADE || phase >= 3000u - SC_ROLL_FADE)) continue;
+        const float diff = y[i] - (wave[VOCAL][first + phase] - wave[VOCAL][at + i]);
+        err = isfinite(diff) ? fmaxf(err, fabsf(diff)) : 1.0f;
+    }
+    CHECK(v.wet && v.serial == 2 && v.period == 3000 && v.phase == 1000 && err < 0.000003f,
+          "gap or lost attack across quantized handoff, phase=%u err=%.6f", v.phase, err);
+
+    /* Longer than the whole original capture. Only the recent ring can
+     * provide the preceding beat; don't silence this beat to fill it. */
+    const uint32_t step = (uint32_t)v.next;
+    const struct sc_roll_command longer = {3, 1, step};
+    pad_feed(&v, m, longer, 17003, 120.0, y);
+    err = 0.0f;
+    for (unsigned i = SC_ROLL_FADE; i < 17003; ++i) {
+        const float diff = y[i] - (wave[VOCAL][step - BEAT + i] - wave[VOCAL][step + i]);
+        err = isfinite(diff) ? fmaxf(err, fabsf(diff)) : 1.0f;
+    }
+    CHECK(v.wet && v.serial == 3 && v.period == BEAT && err < 0.000003f,
+          "longer handoff lost in history wrap: %.6f", err);
+
+    const struct sc_roll_command pending = {4, 4, (uint32_t)v.next + 2200};
+    pad_feed(&v, m, pending, 1100, 120.0, y);
+    CHECK(v.serial == 3 && v.scheduled == 4 && v.wet == SC_ROLL_FADE, "first Roll did not hold to the grid");
+    pad_feed(&v, m, off, 2000, 120.0, y);
+    pad_feed(&v, m, pending, 9000, 120.0, y);
+    CHECK(v.serial == 4 && !v.div && !v.wet && !v.scheduled && !v.period, "release before grid revived a pad");
+
+    /* Hundreds of non-integral cycles in noisy audio, both signs of the
+     * rounding error. A beat-by-beat rounded loop drifts by many samples. */
+    const double tempi[] = {123.456, 127.25, 134.8, 140.625};
+    const uint32_t elapsed = 700001;
+    for (unsigned j = 0; j < sizeof tempi / sizeof *tempi; ++j) {
+        const double bpm = tempi[j], exact = 48000.0 * 60.0 / (bpm * 32.0);
+        struct sc_roll_voice a = {0};
+        pad_feed(&a, m, (struct sc_roll_command){42, 32, 0}, elapsed, bpm, y);
+        const int reference = (int)elapsed - (int)floor(floor((elapsed + 0.4999999) / exact) * exact + 0.5);
+        const int delta = abs((int)a.phase - reference);
+        CHECK(a.wet == SC_ROLL_FADE && a.phase < a.cycle && (delta <= 1 || fabs(delta - exact) <= 1.0),
+              "1/32 drift at %.3f BPM: phase %u expected %d", bpm, a.phase, reference);
+    }
+    puts("Roll: non-integral grid, queued legato handoff, history wrap and release before grid");
+}
+
 static void test_stem_actions(void) {
     CHECK(!sfx_word_banks, "Last Word storage allocated by fixed Roll");
     stem_roll_settings(SC_ROLL_BUILD | SC_ROLL_KEY);
@@ -1698,6 +1827,7 @@ static void test_stem_actions(void) {
     struct sc_roll_storage *m = calloc(1, sizeof *m);
     float *y = calloc(TRACK, sizeof *y);
     assert(m && y);
+    test_roll_timing(m, y);
     const struct sc_roll_command off = {0};
     const uint32_t quarter[] = {1, 2, 4, 8, 12, 16};
     m->word = &sfx_word_banks[0];
@@ -1819,9 +1949,18 @@ static void test_stem_actions(void) {
             check_stem_action(0x300c, shared);
         }
     }
+    /* Shift + 5 works without enabling Echo or mapping a custom pad. */
+    stem_fx_settings(SFX_ROLL_ONLY);
+    stem_roll_settings(SC_ROLL_FIXED | SC_ROLL_BUILD);
+    for (unsigned direct = 0; direct <= 1; ++direct) {
+        single = direct ? 1.0 : 0.0;
+        check_stem_action(0x1004, 0);
+        check_stem_action(0x1004, 1);
+    }
     single = 0;
     make_track();
     stem_roll_settings(0);
+    stem_fx_settings(SFX_ECHO);
     puts("Stem pads: Auto Build Up timing, Last Word history and decay, Vocal Key Play without changing the mix");
 }
 
@@ -1862,16 +2001,22 @@ static void test_settings(void) {
     assert(b && fputs("JC11S\n", b) >= 0 && !fclose(b));
     const uint64_t saved = hf_disabled();
     const struct { const char *text; int on; unsigned modes; uint64_t disabled; } layer[] = {
-        {"roll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED, 0},
-        {"roll_shift_layer=1\ncustom_pads=LAST_WORD_1/2,AUTO_BUILD_UP_16\nkey_play_vocal=1\nstems_fx=0\n", SFX_ROLL_ONLY, SC_ROLL_FIXED, 0},
-        {"stems_fx=0\ncustom_pads=NONE\nroll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED, 0},
+        {"roll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED | SC_ROLL_BUILD, 0},
+        {"roll_shift_layer=1\ncustom_pads=LAST_WORD_1/2,AUTO_BUILD_UP_16\nkey_play_vocal=1\nstems_fx=0\n", SFX_ROLL_ONLY, SC_ROLL_FIXED | SC_ROLL_BUILD, 0},
+        {"stems_fx=0\ncustom_pads=NONE\nroll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED | SC_ROLL_BUILD, 0},
         {"roll_shift_layer=0\n", 0, 0, 0},
         {"roll_shift_layer=1x\n", 0, 0, 0},
         {"roll_shift_layer=1\n", 0, 0, UINT64_C(1) << HF_STEMS},
         {"roll_shift_layer=1\n", 0, 0, UINT64_C(1) << HF_DSP_GUARDS},
-        {"roll_shift_layer=1\nstems_fx=1\ncustom_pads=LAST_WORD_1/2\n", SFX_ECHO, SC_ROLL_FIXED | SC_ROLL_WORD, 0},
+        {"roll_shift_layer=1\nstems_fx=1\ncustom_pads=LAST_WORD_1/2\n", SFX_ECHO, SC_ROLL_FIXED | SC_ROLL_BUILD | SC_ROLL_WORD, 0},
         {"roll_shift_layer=0\nstems_fx=1\ncustom_pads=LAST_WORD_1/2\n", SFX_ECHO, SC_ROLL_WORD, 0},
-        {"roll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED, 0},
+        {"roll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED | SC_ROLL_BUILD, 0},
+        {"vocal_radar=1\n", SFX_METER_ONLY, 0, 0},
+        {"vocal_radar=1\nstems_fx=1\n", SFX_ECHO, 0, 0},
+        {"vocal_radar=1\nroll_shift_layer=1\n", SFX_ROLL_ONLY, SC_ROLL_FIXED | SC_ROLL_BUILD, 0},
+        {"vocal_radar=0\n", 0, 0, 0},
+        {"vocal_radar=1\n", 0, 0, UINT64_C(1) << HF_STEMS},
+        {"vocal_radar=1\n", 0, 0, UINT64_C(1) << HF_DSP_GUARDS},
         {"", 0, 0, 0}
     };
     struct sfx_deck *d = &sfx_decks[1];
@@ -1883,6 +2028,8 @@ static void test_settings(void) {
         read_fx_settings(path, layer[i].text);
         CHECK(sfx_enabled == layer[i].on && sc_roll_ready() == !!layer[i].modes && sfx_roll_modes == layer[i].modes,
               "wrong Shift + ROLL gate for case %u: %s", i, layer[i].text);
+        CHECK((sc_nv_epoch & 1u) == (layer[i].on && strstr(layer[i].text, "vocal_radar=1\n")),
+              "wrong native meter gate for case %u", i);
         if (!i) CHECK(!d->want && !d->stood && !d->armed_ms && d->cuts != cuts, "Echo left armed when only ROLL remains");
     }
     __atomic_store_n(&hf_mask, saved, __ATOMIC_RELEASE);
@@ -2044,7 +2191,10 @@ int main(int argc, char **argv) {
     test_without_the_count();
     test_watch();
     test_roll();
+    test_roll_single_handoff();
     test_stem_actions();
+    test_stem_native_meter();
+    test_native_reader();
     test_settings();
     for (int i = 1; i < argc; i++) test_site(argv[i]);
     if (argc < 2) puts("no Engine given: site test skipped");

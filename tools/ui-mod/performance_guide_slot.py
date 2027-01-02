@@ -28,7 +28,7 @@ def performance_guide_slot(q: str, deck_expr: str) -> str:
         sourceComponent: Item {
             Component.onCompleted: { root.scGuideViewers++ }
             Component.onDestruction: { if (typeof root !== "undefined" && root && root.scGuideViewers > 0) root.scGuideViewers-- }
-            readonly property bool hasHint: scGuideSlot.compactRadar ? voice.length > 0 : hint.text !== ""
+            readonly property bool hasHint: hint.text !== "" || (scGuideSlot.compactRadar && voice.length > 0)
             readonly property var radar: root.scGuideRadar
             readonly property var voice: root.scGuideVoice(scGuideSlot.deckNo)
             readonly property int bars: radar && voice.length ? radar.bars : 0
@@ -36,7 +36,7 @@ def performance_guide_slot(q: str, deck_expr: str) -> str:
                 id: hint
                 width: parent.width
                 height: parent.height - (parent.bars ? 4 : 0)
-                text: scGuideSlot.compactRadar ? "" : root.scGuideText(scGuideSlot.deckNo)
+                text: root.scGuideText(scGuideSlot.deckNo, scGuideSlot.compactRadar)
                 textFormat: Text.PlainText
                 font.pixelSize: 14
                 minimumPixelSize: 10

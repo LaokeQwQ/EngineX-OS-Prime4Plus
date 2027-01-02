@@ -895,7 +895,8 @@ class XMLHttpRequest {{
         if (typeof this.onreadystatechange === "function") this.onreadystatechange();
     }}
 }}
-const ctx = {{ bootAnim: "stock", customSplashUrl: "", Qt, Component, XMLHttpRequest, JSON, String }};
+const ctx = {{ bootAnim: "stock", customSplashUrl: "", Qt, Component, XMLHttpRequest, JSON, String,
+    Image: {{ Ready: 1 }}, scBootFilmSwitch: {{ status: 1, implicitHeight: 2 }} }};
 vm.createContext(ctx);
 vm.runInContext({json.dumps(m_apply.group(0))}, ctx);
 vm.runInContext({json.dumps(m_cfg.group(0))}, ctx);
@@ -922,10 +923,28 @@ assert.deepEqual(outputs("stock", "", false, true), [false, true]);
 assert.deepEqual(outputs("stock", "", false, false, true), [false, true]);
 assert.deepEqual(outputs("stock", "", false), [true, false]);
 
-// Missing config & offline HTTP -> stock
+// Engine-only restart: no early player. A valid 1x1 switch must not
+// bring back the old landscape or a second decoder over the JC11S poster.
+ctx.scBootFilmSwitch.implicitHeight = 1;
+assert.deepEqual(outputs("stock", "", false), [false, true]);
+assert.deepEqual(outputs("custom", "boot-splash.gif", true), [false, false]);
+ctx.scBootFilmSwitch.implicitHeight = 2;
+// A failed refresh preserves the custom mode already selected above.
+ctx.scBootFilmSwitch.status = 3;
+ctx.readBootSplashConfig();
+assert.equal(ctx.bootAnim, "custom");
+assert.equal(ctx.customSplashUrl, "file:///data/enginex/ui/boot-splash.gif");
+// A fresh splash starts at the QML defaults, not the preceding custom fixture.
+// No local snapshot, no loopback response and no switch: still, never the film.
+ctx.bootAnim = "stock";
+ctx.customSplashUrl = "";
+ctx.bootFilmRequested = true;
 ctx.readBootSplashConfig();
 assert.equal(ctx.bootAnim, "stock");
 assert.equal(ctx.customSplashUrl, "");
+assert.deepEqual(outputs("stock", "", false), [false, true]);
+assert.deepEqual(outputs("custom", "boot-splash.gif", true), [false, false]);
+ctx.scBootFilmSwitch.status = 1;
 
 // 0ms local boot-splash-config.qml works even before stream-sync HTTP responds
 localObj = {{ bootAnim: "cyber", customSplashFile: "", destroy() {{}} }};

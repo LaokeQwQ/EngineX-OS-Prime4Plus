@@ -845,6 +845,7 @@ static int run_fbdev(int argc, char **argv) {
 /* ========================================================================== */
 
 #include "start_film.h"
+#include "boot_error.h"
 
 int main(int argc, char **argv) {
     signal(SIGTERM, on_signal);
@@ -852,6 +853,9 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     av_log_set_level(AV_LOG_QUIET);
 
+    if (argc >= 2 && strcmp(argv[1], "boot-error") == 0) {
+        return run_boot_error(argc, argv);
+    }
     if (argc >= 2 && strcmp(argv[1], "shm") == 0) {
         return run_shm(argc, argv);
     }
@@ -861,6 +865,6 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "start") == 0) {
         return run_start(argc, argv);
     }
-    fprintf(stderr, "enginex-bootvid: mode must be 'shm', 'fbdev' or 'start'\n");
+    fprintf(stderr, "enginex-bootvid: mode must be 'shm', 'fbdev', 'start' or 'boot-error'\n");
     return 2;
 }

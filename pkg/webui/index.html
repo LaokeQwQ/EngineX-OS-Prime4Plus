@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en" data-light="night"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" id="themeColor" content="#0b1519">
-<title>EngineX OS · Console</title><link rel="icon" href="/icons/enginex">
+<title>EngineX OS · Console</title><link rel="icon" href="/icons/enginex?v=white1">
 <script id="early">try{var l=localStorage.getItem('enginex-console-light');if(l){document.documentElement.setAttribute('data-light',l);if(l==='day'||l==='auto'&&matchMedia('(prefers-color-scheme:light)').matches)document.getElementById('themeColor').content='#f6e9c3'}}catch(e){}</script>
 <script defer src="/performance_panel.js"></script>
 <script defer src="/performance_scenes.js"></script>
@@ -124,7 +124,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
 <template id="ringT"><svg class="ring" viewBox="0 0 56 56" aria-hidden="true"><g><circle cx="28" cy="28" r="8.6"/><circle cx="28" cy="28" r="13.8"/><circle cx="28" cy="28" r="19"/><circle cx="28" cy="28" r="24.2"/></g><g transform="rotate(-90 28 28)"><circle class="v" cx="28" cy="28" r="8.6"/><circle class="v" cx="28" cy="28" r="13.8"/><circle class="v" cx="28" cy="28" r="19"/><circle class="v" cx="28" cy="28" r="24.2"/></g><circle class="o" cx="28" cy="28" r="3.6"/><path class="x" d="m20 20 16 16M36 20 20 36"/></svg></template>
 <template id="iconT"><svg class="i" aria-hidden="true"><use href='#i-r'/></svg></template>
 <header>
- <h1 class="brand"><a href="#"><img src="/icons/enginex" width="46" height="46" alt=""><span><b>EngineX OS</b><small><span class="dot"></span><span id="linkText" role="status"></span><span id="model"></span></small></span></a></h1>
+ <h1 class="brand"><a href="#"><img src="/icons/enginex?v=white1" width="46" height="46" alt=""><span><b>EngineX OS</b><small><span class="dot"></span><span id="linkText" role="status"></span><span id="model"></span></small></span></a></h1>
  <button class="rd" id="findBtn" type="button" data-i18n-aria="nFind"><svg class="i" aria-hidden="true"><use href='#i-find'/></svg></button><button class="rd" id="langBtn" type="button" data-i18n-aria="nLanguage">EN</button><button class="rd" type="button" data-go="s-help" data-i18n-aria="nHelp">?</button>
 </header>
 <div class="rib" aria-hidden="true"></div><div class="fan" aria-hidden="true"></div>
@@ -132,6 +132,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
 <div class="band"><div id="bandIn"><button id="back" type="button" data-i18n-aria="nBack" hidden><svg class="i" aria-hidden="true"><use href='#i-l'/></svg></button><h2 id="bandT" tabindex="-1"></h2></div></div>
 <div class="wrap">
 <p id="bootFallback" role="status" hidden></p>
+<a class="btn" style="margin:-6px 0 16px" id="bootErrorLink" href="/boot-error" hidden data-i18n="bootErrorDetails"></a>
 <p class="note" id="safeNote" data-i18n="safeMode" hidden></p>
 <div id="bootRetryActions" hidden><button class="btn ink" id="bootRetry" data-i18n="bootRetry"></button><a class="btn" href="/api/boot-report" download data-i18n="bootReport"></a></div>
 <p id="settingsUnsaved" role="status" data-i18n="settingsUnsaved" hidden></p>
@@ -443,6 +444,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
     <div class="roll-map">
      <span data-i18n="cpVocalRoll"></span><span>1 · 1/8</span><span>2 · 1/4</span><span>3 · 1/2</span><span>4 · 1</span>
      <span data-i18n="cpDrumRoll"></span><span>5 · 1/8</span><span>6 · 1/4</span><span>7 · 1/2</span><span>8 · 1</span>
+     <span data-i18n="rollLayerBuild"></span><span>5 · 4</span><span>6 · 8</span><span>7 · 16</span><span>8 · 32</span>
     </div>
     <small data-i18n="rollLayerHold"></small>
    </div>
@@ -580,7 +582,7 @@ body:not(.home) .nav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:f
    <div class="cfx-head">
     <div class="txt"><b data-i18n="themeBootTitle"></b><span class="sub" data-i18n="themeBootSub"></span><span class="sub" id="bsState"></span></div>
     <select id="bootAnim" data-i18n-aria="themeBootTitle">
-     <option value="stock" data-i18n="bootStock"></option>
+     <option value="stock" data-i18n="bootStock" id="bootStockLabel"></option>
      <option value="cyber" data-i18n="bootCyber"></option>
      <option value="vinyl" data-i18n="bootVinyl"></option>
      <option value="minimal" data-i18n="bootMinimal"></option>
@@ -826,7 +828,7 @@ sDropGuide:['Compare the time left to the selected Hot Cue on each deck.','对�
 tGuideCueA:['A · Hot Cue','A 盘 · Hot Cue','A 盤 · Hot Cue','A · Hot Cue'],
 tGuideCueB:['B · Hot Cue','B 盘 · Hot Cue','B 盤 · Hot Cue','B · Hot Cue'],
 tVocalRadar:['Vocal Radar','人声雷达','人聲雷達','Radar vocal'],
-sVocalRadar:['On deck: Profile → Playback → A/B Radar. Select decks under Deck pair. One paused deck is enough. You need a beat grid and vocal analysis, not just playable Stems.','机身：配置 → 播放 → 双盘雷达。在「双盘组合」中选盘，单盘暂停也可预览。需有节拍网格和人声分析，能播放分轨不代表已有分析。','機身：設定檔 → 播放 → 雙盤雷達。在「雙盤組合」中選盤，單盤暫停也可預覽。需有節拍網格與人聲分析，能播放分軌不代表已有分析。','En el equipo: Perfil → Reproducción → Radar A/B. Elige los decks en Par de decks. Basta uno en pausa. Hace falta una rejilla de ritmo y un análisis vocal, no solo Stems reproducibles.'],
+sVocalRadar:['On deck: Profile → Playback → A/B Radar. Select a deck pair. Engine DJ Stems show current vocal level (0–100) during playback when available, not a forecast. Preview needs a beat grid and vocal analysis; one paused deck is enough.','机身：配置 → 播放 → 双盘雷达，在「双盘组合」选盘。Engine DJ 原厂分轨在播放时可显示当前人声强度（0–100），不预测后续人声。预览需要节拍网格和人声分析，单盘暂停也可看。','機身：設定檔 → 播放 → 雙盤雷達，在「雙盤組合」選盤。Engine DJ 原廠分軌在播放時可顯示目前人聲強度（0–100），不預測後續人聲。預覽需要節拍網格與人聲分析，單盤暫停也可看。','En el equipo: Perfil → Reproducción → Radar A/B. Elige el par de decks. Los Stems de Engine DJ pueden mostrar el nivel vocal actual (0–100) durante la reproducción, sin predicción. La vista previa requiere rejilla de ritmo y análisis vocal; basta un deck en pausa.'],
 tRadarBars:['Look ahead · Bars','预览小节数','預覽小節數','Anticipación · Compases'],
 tMixMemory:['Mix History','混音记录','混音記錄','Historial de mezclas'],
 sMixMemory:['Automatically log transitions and pad actions. On the deck: Profile → Playback.','自动记录接歌过程和打击垫操作。机身：配置 → 播放 → 混音记录。','自動記錄接歌過程和打擊墊操作。機身：設定檔 → 播放 → 混音記錄。','Registra transiciones y acciones de pads. En el equipo: Perfil → Reproducción.'],
@@ -889,8 +891,9 @@ wpCropCancel:['Cancel','取消','取消','Cancelar'],
 wpCropConfirm:['Crop & Upload (1280×800)','确认剪裁并上传','確認剪裁並上傳','Recortar y subir'],
 wpCropErr:['Could not decode image file.','无法解码所选图片，请更换 PNG/JPG/WebP。','無法解碼所選圖片，請更換 PNG/JPG/WebP。','No se pudo decodificar la imagen.'],
 themeBootTitle:['Boot Animation','开机动画','開機動畫','Animación de arranque'],
-themeBootSub:['Plays while Engine starts. Custom upload supports GIF / WebP / PNG / JPG (max 12 MB).','在 Engine 启动期间播放。自定义上传支持 GIF / WebP / PNG / JPG（最大 12 MB）。','在 Engine 啟動期間播放。自訂上傳支援 GIF / WebP / PNG / JPG（最大 12 MB）。','Se muestra al iniciar Engine. La subida personalizada admite GIF / WebP / PNG / JPG (máx. 12 MB).'],
+themeBootSub:['Plays while Engine starts. Animation: GIF or animated WebP. Still: PNG, JPEG or WebP. Up to 12 MiB. 16:10 recommended for PRIME 4+. No MP4.','Engine 启动期间播放。动画：GIF、动态 WebP；静态图：PNG、JPEG、WebP。最大 12 MiB，PRIME 4+ 推荐 16:10，不支持 MP4。','Engine 啟動期間播放。動畫：GIF、動態 WebP；靜態圖：PNG、JPEG、WebP。最大 12 MiB，PRIME 4+ 建議 16:10，不支援 MP4。','Se muestra al iniciar Engine. Animación: GIF o WebP animado. Imagen fija: PNG, JPEG o WebP. Máximo 12 MiB. Se recomienda 16:10 en PRIME 4+. No admite MP4.'],
 bootStock:['Denon Stock','原厂默认','原廠預設','Original Denon'],
+bootStockPlus:['Built-in · Hatsune Miku','内置默认 · 初音未来','內建預設 · 初音未來','Integrada · Hatsune Miku'],
 bootCyber:['Cyber Pulse','赛博脉冲','賽博脈衝','Pulso Ciber'],
 bootVinyl:['Vinyl Spin','黑胶唱盘','黑膠唱盤','Giro Vinilo'],
 bootMinimal:['Minimal Dark','极简暗夜','極簡暗夜','Minimal Oscuro'],
@@ -902,7 +905,7 @@ themeBsAlt:['Boot splash preview','开机画面预览','開機畫面預覽','Vis
 themeBsSaved:['Boot media uploaded and activated.','开机动画/图片已上传并设为自定义。','開機動畫/圖片已上傳並設為自訂。','Animación de arranque subida y activada.'],
 themeBsRemoved:['Custom boot media removed.','已移除自定义开机动画/图片。','已移除自訂開機動畫/圖片。','Animación personalizada eliminada.'],
 themeBsNone:['No custom boot media uploaded','未上传自定义开机动画/图片','未上傳自訂開機動畫/圖片','Sin animación personalizada subida'],
-themeBsTooBig:['Boot media exceeds 12 MB limit.','开机文件大小超过 12 MB 限制。','開機檔案大小超過 12 MB 限制。','El archivo supera el límite de 12 MB.'],
+themeBsTooBig:['Boot media exceeds 12 MiB limit.','开机文件大小超过 12 MiB 限制。','開機檔案大小超過 12 MiB 限制。','El archivo supera el límite de 12 MiB.'],
 themeRemove:['Remove','移除','移除','Eliminar'],
 themeUploading:['Uploading {0}...','正在上传 {0}…','正在上傳 {0}…','Subiendo {0}...'],
 netTitle:['StageLinQ & Network Diagnostics','StageLinQ 与网络诊断','StageLinQ 與網路診斷','StageLinQ y diagnóstico de red'],
@@ -1393,9 +1396,10 @@ pRollKeys:['Roll and Key Play','Roll 与变调','Roll 與變調','Roll y Key Pla
 pModePads:['Mode buttons and custom pads','模式键与自定义打击垫','模式鍵與自訂打擊墊','Botones de modo y pads personalizados'],
 sModePads:['Only for custom mappings. Choose Custom for a mode key, then assign pads. On the deck: Layout → Mode keys / Custom pads.','仅自定义映射需要。将一个模式键设为“自定义”，再分配打击垫。机身：布局 → 模式键 / 自定义垫。','僅自訂對應需要。將一個模式鍵設為「自訂」，再分配打擊墊。機身：版面 → 模式鍵 / 自訂墊。','Solo para mapas personalizados. Asigna Personalizado a una tecla de modo antes de editar los pads. En el equipo: Disposición → Teclas de modo / Pads personalizados.'],
 tRollShiftLayer:['Shift + ROLL stem layer','Shift + ROLL 分轨二层','Shift + ROLL 分軌二層','Capa de stems de Shift + ROLL'],
-sRollShiftLayer:['Off: original. On: Shift + ROLL adds Vocal Roll above and Drum Roll below. ROLL alone is unchanged. No mapping or Echo required. On deck: Profile → Playback → Roll.','关：原版。开：Shift + ROLL 上排人声 Roll、下排鼓组 Roll。单按 ROLL 不变，不用改键或启用 Echo。机身：配置 → 播放 → Roll。','關：原版。開：Shift + ROLL 上排人聲 Roll、下排鼓組 Roll。單按 ROLL 不變，不用改鍵或啟用 Echo。機身：設定檔 → 播放 → Roll。','Desactivada: original. Activa: Shift + ROLL añade voz arriba y batería abajo. ROLL solo no cambia. No requiere reasignar pads ni usar Echo. En el equipo: Perfil → Reproducción → Roll.'],
-rollLayerStart:['Play a track with Stems. Keep the target stem audible. Press Shift + ROLL, release Shift, then hold a pad.','播放已有分轨的曲目，确保目标声部未静音。按 Shift + ROLL，松开 Shift，再按住打击垫。','播放已有分軌的曲目，確保目標聲部未靜音。按 Shift + ROLL，放開 Shift，再按住打擊墊。','Reproduce una pista con stems y la parte deseada activa. Pulsa Shift + ROLL, suelta Shift y mantén un pad pulsado.'],
-rollLayerHold:['Pad · beats. Follows Cue/Loop Quantize. Release to rejoin the track. Press Shift + ROLL again or another mode to exit.','垫号 · 拍长。跟随 Cue/Loop 量化，松手回到歌曲当前进度。再按 Shift + ROLL 或切换模式退出。','墊號 · 拍長。跟隨 Cue/Loop 量化，放開後回到歌曲目前進度。再按 Shift + ROLL 或切換模式退出。','Pad · tiempos. Sigue la cuantización Cue/Loop. Suelta para volver al punto actual. Pulsa Shift + ROLL de nuevo u otro modo para salir.'],
+sRollShiftLayer:['Off: original. On: Shift + ROLL adds Vocal Roll, Drum Roll and AutoBuildUp. ROLL alone stays unchanged. No remapping or Echo needed. On deck: Profile → Playback → Roll.','关：原版。开：Shift + ROLL 进入人声 Roll、鼓组 Roll 和自动加花。单按 ROLL 不变，无需改键或开启 Echo。机身：配置 → 播放 → Roll。','關：原版。開：Shift + ROLL 進入人聲 Roll、鼓組 Roll 和自動加花。單按 ROLL 不變，無需改鍵或開啟 Echo。機身：設定檔 → 播放 → Roll。','Desactivada: original. Shift + ROLL añade roll vocal, roll de batería y redoble progresivo. ROLL por sí solo no cambia. No hace falta reasignar pads ni activar Echo. En el equipo: Perfil → Reproducción → Roll.'],
+rollLayerStart:['Press Shift + ROLL, then release Shift. Hold a pad for Roll. For AutoBuildUp, hold Shift again and a lower pad (5–8). Keep the target stem audible.','按 Shift + ROLL 后松开 Shift，按住垫触发 Roll。自动加花：再按住 Shift 和下排任一垫（5–8）。目标声部需未静音。','按 Shift + ROLL 後放開 Shift，按住墊觸發 Roll。自動加花：再按住 Shift 和下排任一墊（5–8）。目標聲部需未靜音。','Pulsa Shift + ROLL y suelta Shift. Mantén un pad para Roll. Para el redoble progresivo, vuelve a mantener Shift y pulsa un pad inferior (5–8). El stem debe estar audible.'],
+rollLayerBuild:['Shift · AutoBuildUp','Shift · 自动加花','Shift · 自動加花','Shift · Redoble'],
+rollLayerHold:['Pad · beats. Follows Cue/Loop Quantize. Release the pad to cancel and rejoin the track. Press Shift + ROLL again or change mode to exit.','垫号 · 拍数。跟随 Cue/Loop 量化，松垫撤销效果并回到歌曲当前进度。再按 Shift + ROLL 或切换模式退出。','墊號 · 拍數。跟隨 Cue/Loop 量化，放開墊即取消效果並回到歌曲目前進度。再按 Shift + ROLL 或切換模式退出。','Pad · tiempos. Sigue la cuantización Cue/Loop. Suelta el pad para cancelar el efecto y volver al punto actual. Pulsa Shift + ROLL de nuevo o cambia de modo para salir.'],
 rollLayerStandard:['Stop playback. Select Standard in Settings → Device → Performance. In Ultra, use the first row of Device instead.','停播后在设置 → 设备 → 性能中选标准。极速模式下，直接点设备页首行「性能模式」。','停播後在設定 → 裝置 → 效能中選標準。極速模式下，直接點裝置頁首列「效能模式」。','Detén la reproducción. Elige Estándar en Ajustes → Dispositivo → Rendimiento. En Ultra usa la primera fila de Dispositivo.'],
 tRollHideTriplets:['Roll pad: hide triplets','Roll 打击垫：隐藏三连音','Roll 打擊墊：隱藏三連音','Pad Roll: ocultar tresillos'],
 sRollHideTriplets:['Hides 1/4T, 1/2T, 1T Roll pads; restarts Engine.','隐藏 1/4T、1/2T、1T Roll 打击垫；需重启 Engine。','隱藏 1/4T、1/2T、1T Roll 打擊墊；需重新啟動 Engine。','Oculta los pads Roll 1/4T, 1/2T, 1T; reinicia Engine.'],
@@ -1405,7 +1409,7 @@ tPadModeSlot3:['Pad mode slot 3','打击垫模式槽位 3','打擊墊模式槽�
 tPadModeSlot4:['Pad mode slot 4','打击垫模式槽位 4','打擊墊模式槽位 4','Ranura de modo de pad 4'],
 findBeatFx:['beat fx','节拍效果','節拍效果','efectos de ritmo'],
 findInstant:['instant stems','即时 stems 即时分轨','即時 stems 即時分軌','stems instantáneos'],
-findRoll:['vocal roll drum roll shift+roll shift + roll','人声roll 鼓组roll 人声 roll 鼓组 roll','人聲roll 鼓組roll 人聲 roll 鼓組 roll','roll vocal roll de batería'],
+findRoll:['vocal roll drum roll shift+roll shift + roll autobuildup auto build up','人声roll 鼓组roll 人声 roll 鼓组 roll 自动加花','人聲roll 鼓組roll 人聲 roll 鼓組 roll 自動加花','roll vocal roll de batería redoble progresivo'],
 findModes:['mode keys pad modes','模式键','模式鍵','botones de modo'],
 findRadar:['vocal radar a/b radar','人声雷达 双盘雷达','人聲雷達 雙盤雷達','radar vocal radar a/b'],
 findMix:['mix history mix memory','混音记录 混音记忆','混音記錄 混音記憶','historial de mezclas'],
@@ -1645,6 +1649,7 @@ jDone:['ready to load','可加载播放','可載入播放','lista para cargar'],
 jError:['failed','失败','失敗','error'],
 degraded:['limited','受限','受限','limitado'],
 lowPrio:['Works in the background while you play','在后台进行，不影响播放','在背景進行，不影響播放','Trabaja en segundo plano mientras pinchas'],
+bootErrorDetails:['Startup details','查看启动异常','查看啟動異常','Detalles del arranque'],
 bootRetryStarted:['EngineX retry requested. Reload this page after Engine restarts.','已请求重试 EngineX，请待 Engine 重启后刷新页面。','已要求重試 EngineX，請待 Engine 重新啟動後重新整理頁面。','Reintento de EngineX solicitado. Vuelve a cargar esta página cuando Engine se reinicie.'],
 bootRetry:['Retry EngineX','重试 EngineX','重試 EngineX','Reintentar EngineX'],
 bootReport:['Download boot report','下载启动报告','下載啟動報告','Descargar informe de arranque'],
@@ -2342,7 +2347,11 @@ function cpSet(job){const list=lastUI.customPads.slice();list[cpAt]=job;return c
 function renderCustomPads(v){
  const caps=v.capabilities||{},pads=Array.isArray(v.customPads)&&v.customPads.length===16?v.customPads:null,on=!!pads&&(v.padModeSlots||[]).includes('CUSTOM'),split=on&&!!v.customPadsSplit&&caps.mixer!==false,four=caps.pads===4;
  const uses=prefix=>on&&canStemAction(v)&&pads.some((job,i)=>(i<8||split)&&job.startsWith(prefix));
- $('buildCurveRow').hidden=$('buildSpaceRow').hidden=!uses('AUTO_BUILD_UP_');
+ // Keep the shared controls beside the active trigger, even without custom pads.
+ const shift=rollLayerEnabled(v),host=$(shift?'rollShiftLayerRow':'customPadsRow');
+ const curve=$('buildCurveRow'),space=$('buildSpaceRow');
+ curve.hidden=space.hidden=!shift&&!uses('AUTO_BUILD_UP_');
+ if(host.nextElementSibling!==curve)host.after(curve,space);
  $('wordPitchRow').hidden=$('wordDecayRow').hidden=!uses('LAST_WORD_');
  $('relaySettings').hidden=!uses('STEM_RELAY_');
  $('customPadsRow').hidden=!on;$('customSplitRow').hidden=!on||caps.mixer===false;
@@ -2391,8 +2400,12 @@ function dvsTooLoud(v){const d=(Array.isArray(v&&v.decks)?v.decks:[]).filter(x=>
 setInterval(()=>{if(lastUI&&!document.hidden)showDvsStatus().catch(()=>{})},1000)
 // PRIME 4+ performance controls. Keep hidden selections when their parent mode is off.
 const playDefaults={keyPlayScale:'chromatic',keyPlayGlide:'off',buildCurve:'even',wordPitch:0,guideA:1,guideB:2,guideCueA:1,guideCueB:1,radarBars:16};
+// Hardware reason: only JC11S exposes the Shift + ROLL layer and its lower-row Build gesture.
+function rollLayerEnabled(v){
+ return v.board==='PRIME4PLUS'&&!!v.rollShiftLayer
+}
 function showRollLayer(v){
- const plus=v.board==='PRIME4PLUS',on=plus&&!!v.rollShiftLayer;
+ const plus=v.board==='PRIME4PLUS',on=rollLayerEnabled(v);
  const pads=$('handsPads'),motion=$('handsMotion');
  // Change the actual reading and keyboard order once, never on a routine repaint.
  if(pads.parentElement&&motion.parentElement===pads.parentElement){
@@ -2442,6 +2455,10 @@ let lastHttps=null;
 // The deck numbers its answers: an older one that arrives last does not paint over a newer one.
 function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastUI.rev)v=lastUI;if(v.settingsUnsaved&&lastUI&&!quiet)setTimeout(()=>notice(t('settingsUnsaved')),0);lastUI=v;
  for(const name of ['googledrive','onedrive'])document.querySelector('[data-provider="'+name+'"]').style.display=(v.cloudAvailable||[]).includes(name)?'':'none';
+ // Hardware reason: only the JC11S bundle carries the silent PRIME 4+ film.
+ const stockName=t(v.board==='PRIME4PLUS'?'bootStockPlus':'bootStock');
+ const stockOption=$('bootStockLabel');
+ if(stockOption&&stockOption.textContent!==stockName)stockOption.textContent=stockName;
  const httpsOn=!!v.consoleHttps;
  const link=$('consoleHttpsLink');
  if(httpsOn){const h=location.hostname.includes(':')&&!location.hostname.startsWith('[')?'['+location.hostname+']':location.hostname;const u='https://'+h+':'+(v.httpsPort||8443);link.href=u;link.textContent=u;link.hidden=false}else{link.hidden=true;link.removeAttribute('href');link.textContent=''}
@@ -2566,7 +2583,7 @@ function showUI(v,quiet){if(lastUI&&v.epoch&&v.epoch===lastUI.epoch&&v.rev<lastU
 function why(e,m){const txt=e.closest('.setting').querySelector('.txt');let w=txt.querySelector('.why');if(!m){if(w)w.remove();return}if(!w){w=document.createElement('span');w.className='sub why';txt.append(w)}w.textContent=/rekordbox usb export/i.test(m)?t('needRbUsb'):m}
 $('rbxShare').onchange=()=>action(async()=>showUI(await post('ui?rekordboxShare='+encodeURIComponent($('rbxShare').value.trim()))));
 $('bootRetry').onclick=()=>action(async()=>{if(!await confirm(t('restartAsk'),'perfRestart'))return;await post('boot-reset');$('bootRetryActions').hidden=true;notice(t('bootRetryStarted'))});
-async function showBootStatus(){if(document.hidden)return;try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();$('bootFallback').hidden=!v.fallback;$('bootFallback').textContent=t(v.driveAvailable?'bootFallbackSaved':v.reportSaved?'bootFallbackNoDrive':'bootFallbackNoReport')+' '+t('safeModeApply');paint()}catch{}}
+async function showBootStatus(){if(document.hidden)return;try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();$('bootErrorLink').hidden=$('bootFallback').hidden=v.fallback!==true;$('bootFallback').textContent=t(v.driveAvailable?'bootFallbackSaved':v.reportSaved?'bootFallbackNoDrive':'bootFallbackNoReport')+' '+t('safeModeApply');paint()}catch{}}
 showBootStatus();setInterval(showBootStatus,5000);
 for(const e of document.querySelectorAll('[data-toggle]'))e.onchange=async()=>{
  // Hide Roll Triplets is read by EngineX when Engine starts. Safe mode runs stock Engine without EngineX, so a restart

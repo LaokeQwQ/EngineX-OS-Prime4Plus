@@ -446,6 +446,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.uiMu.Lock()
 	s.migrateLinkedViewLocked()
 	initUI := s.loadUI()
+	s.syncBootSplashConfigLocked(initUI.BootAnim)
 	s.uiMu.Unlock()
 	if isDeckStateDir(cfg.StateDir) && slices.Contains(initUI.Sources, "spotify") && !HookFeatureOff("gateway") { // on the deck, not in tests
 		go ensureSpotifyConnectService("/etc/avahi/services")
@@ -556,6 +557,7 @@ func New(cfg Config, jobs *Jobs) *Server {
 	s.mux.HandleFunc("PATCH /api/prepare/{id}", s.handlePrepareItem)
 	s.mux.HandleFunc("POST /api/prepare/{id}/load", s.handlePrepareItem)
 	s.mux.HandleFunc("GET /boot-status", s.bootStatus)
+	s.mux.HandleFunc("GET /boot-error", serveBootError)
 	s.mux.HandleFunc("POST /api/boot-reset", s.bootReset)
 	s.mux.HandleFunc("GET /api/boot-reset", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "POST")
@@ -1627,7 +1629,7 @@ func inputBounded(w http.ResponseWriter, r *http.Request, v any, limit int64) bo
 
 // consoleLoginPage is the console's first sight: the logo under its five stripes, and the code. fontFace stands where
 // index puts the console's own @font-face line.
-const consoleLoginPage = `<!doctype html><html lang="en" data-light="night"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1519"><title>EngineX OS</title><link rel="icon" href="/icons/enginex">
+const consoleLoginPage = `<!doctype html><html lang="en" data-light="night"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b1519"><title>EngineX OS</title><link rel="icon" href="/icons/enginex?v=white1">
 <script id="early">try{var m=localStorage.getItem('enginex-console-light');if(m)document.documentElement.setAttribute('data-light',m)}catch(e){}</script>
 <style>
 /*fontFace*/
@@ -1641,10 +1643,11 @@ main{max-width:440px;margin:auto;padding:0 0 32px;overflow:hidden}h1,label,butto
 form,main>p{margin:0 20px 14px}label{display:block;font-size:21px;font-weight:720;line-height:1.2;letter-spacing:-.035em;margin:0 0 10px}
 #token{display:block;width:100%;height:62px;padding:0 16px;border:2px solid var(--e);border-radius:14px;background:var(--f);color:var(--tx);font-size:23px;font-weight:720;letter-spacing:.02em}#token::placeholder{color:var(--dim);opacity:.75}#token:focus{outline:0;border-color:var(--c0);box-shadow:0 0 0 2px var(--c0)}
 button{width:100%;min-height:54px;margin:12px 0 0;border:0;border-radius:16px 16px 34px 16px;background:var(--c0);color:#0f1a1e;font-size:16px;font-weight:720;letter-spacing:-.02em;cursor:pointer}button:focus-visible{outline:3px solid var(--tx);outline-offset:3px}button:disabled{opacity:.5}
+#bootErrorLink{display:block;margin:-10px 20px 14px;padding:11px 0;color:var(--tx);font-weight:650;text-underline-offset:.2em}
 #loginError,#bootFallback{background:var(--c2);color:#0f1a1e;font-weight:600;border-radius:16px 16px 38px 16px;padding:14px 18px}#loginError{margin:12px 0 0}#hint{color:var(--dim);font-size:15px}#other{background:none;color:var(--tx);border:2px solid var(--e)}
 </style>
-<main><div class="arch"><svg viewBox="0 0 390 432" aria-hidden="true"><path style="stroke:var(--c0)" d="M-13 432V230a208 208 0 0 1 416 0v202"/><path style="stroke:var(--c1)" d="M11.6 432V230a183.4 183.4 0 0 1 366.8 0v202"/><path style="stroke:var(--c2)" d="M36.2 432V230a158.8 158.8 0 0 1 317.6 0v202"/><path style="stroke:var(--c3)" d="M60.8 432V230a134.2 134.2 0 0 1 268.4 0v202"/><path style="stroke:var(--c4)" d="M85.4 432V230a109.6 109.6 0 0 1 219.2 0v202"/></svg><img src="/icons/enginex" width="146" height="146" alt=""><h1>EngineX OS</h1></div>
-<p id="bootFallback" role="status" hidden></p><form id="login" method="post" action="/login"><label for="token" id="label">Console Access Code</label><input id="token" name="token" type="text" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required><p id="loginError" role="alert" hidden></p><button id="submit">Sign in</button><button id="other" type="button" hidden></button></form><p id="hint">The Console Access Code is shown on the deck screen under Settings → About.</p></main><script>const l=(navigator.language||'en').toLowerCase();const t=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?['控制台存取碼','登入','控制台存取碼顯示在碟機螢幕的「設定 → 關於」中。']:['控制台访问码','登录','控制台访问码显示在碟机屏幕的「设置 → 关于」中。']):l.startsWith('es')?['Código de acceso a la consola','Iniciar sesión','El código de acceso a la consola se muestra en la pantalla del deck en Ajustes → Acerca de.']:null;if(t){document.documentElement.lang=l;document.getElementById('label').textContent=t[0];document.getElementById('submit').textContent=t[1];document.getElementById('hint').textContent=t[2]}` + consoleLoginScript + bootLoginNoticeScript + `</script></html>`
+<main><div class="arch"><svg viewBox="0 0 390 432" aria-hidden="true"><path style="stroke:var(--c0)" d="M-13 432V230a208 208 0 0 1 416 0v202"/><path style="stroke:var(--c1)" d="M11.6 432V230a183.4 183.4 0 0 1 366.8 0v202"/><path style="stroke:var(--c2)" d="M36.2 432V230a158.8 158.8 0 0 1 317.6 0v202"/><path style="stroke:var(--c3)" d="M60.8 432V230a134.2 134.2 0 0 1 268.4 0v202"/><path style="stroke:var(--c4)" d="M85.4 432V230a109.6 109.6 0 0 1 219.2 0v202"/></svg><img src="/icons/enginex?v=white1" width="146" height="146" alt=""><h1>EngineX OS</h1></div>
+<p id="bootFallback" role="status" hidden></p><a id="bootErrorLink" href="/boot-error" hidden></a><form id="login" method="post" action="/login"><label for="token" id="label">Console Access Code</label><input id="token" name="token" type="text" placeholder="XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" required><p id="loginError" role="alert" hidden></p><button id="submit">Sign in</button><button id="other" type="button" hidden></button></form><p id="hint">The Console Access Code is shown on the deck screen under Settings → About.</p></main><script>const l=(navigator.language||'en').toLowerCase();const t=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?['控制台存取碼','登入','控制台存取碼顯示在碟機螢幕的「設定 → 關於」中。']:['控制台访问码','登录','控制台访问码显示在碟机屏幕的「设置 → 关于」中。']):l.startsWith('es')?['Código de acceso a la consola','Iniciar sesión','El código de acceso a la consola se muestra en la pantalla del deck en Ajustes → Acerca de.']:null;if(t){document.documentElement.lang=l;document.getElementById('label').textContent=t[0];document.getElementById('submit').textContent=t[1];document.getElementById('hint').textContent=t[2]}` + consoleLoginScript + bootLoginNoticeScript + `</script></html>`
 
 // consoleFont is the @font-face line of the console page, so that the sign-in page shows the same letters without a
 // second copy of them.
@@ -2626,7 +2629,8 @@ const bootNotices=[
 ['EngineX fell back to stock Engine. A boot report was saved locally; a writable USB/SD drive is unavailable. Insert one to export the report.','EngineX 已回退至原厂 Engine。启动报告已保存在本机；当前没有可写的 U 盘或 SD 卡，插入后将自动导出。','EngineX 已退回原廠 Engine。啟動報告已儲存在本機；目前沒有可寫入的隨身碟或 SD 卡，插入後將自動匯出。','EngineX ha vuelto al Engine original. El informe de arranque se ha guardado en el deck; no hay ninguna unidad USB/SD con escritura. Inserta una para exportarlo.'],
 ['EngineX fell back to stock Engine. The boot report is currently unavailable.','EngineX 已回退至原厂 Engine，启动报告暂不可用。','EngineX 已退回原廠 Engine，啟動報告暫時無法使用。','EngineX ha vuelto al Engine original. El informe de arranque no está disponible ahora mismo.']];
 const bootNoCodeHints=['No access code is needed to collect the report from your USB/SD drive.','从 U 盘或 SD 卡拷取报告无需访问码。','從隨身碟或 SD 卡取得報告不需存取碼。','No hace falta código de acceso para recoger el informe de tu unidad USB/SD.'];
+const bootErrorLabels=['Startup details','查看启动异常','查看啟動異常','Detalles del arranque'];
 const bootNormalHint=document.getElementById('hint').textContent;
-async function showBootNotice(){try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();const e=document.getElementById('bootFallback');e.hidden=!v.fallback;const i=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?2:1):l.startsWith('es')?3:0;e.textContent=bootNotices[v.driveAvailable?0:v.reportSaved?1:2][i];document.getElementById('hint').textContent=v.fallback?bootNoCodeHints[i]:bootNormalHint}catch{}}
+async function showBootNotice(){try{const r=await fetch('/boot-status',{cache:'no-store'});if(!r.ok)return;const v=await r.json();const e=document.getElementById('bootFallback'),link=document.getElementById('bootErrorLink');e.hidden=link.hidden=v.fallback!==true;const i=l.startsWith('zh')?(l.includes('hant')||/-(tw|hk|mo)/.test(l)?2:1):l.startsWith('es')?3:0;link.textContent=bootErrorLabels[i];e.textContent=bootNotices[v.driveAvailable?0:v.reportSaved?1:2][i];document.getElementById('hint').textContent=v.fallback?bootNoCodeHints[i]:bootNormalHint}catch{}}
 showBootNotice();setInterval(showBootNotice,5000);
 `

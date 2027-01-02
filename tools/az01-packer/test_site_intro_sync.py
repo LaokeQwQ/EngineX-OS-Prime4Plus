@@ -188,12 +188,42 @@ console.log(JSON.stringify(out));
         named = re.findall(r'(?:href|src|content)="(?:https://enginexdj\.com/|/)?((?:site|assets)[\w./-]+)(?:\?v=\d+)?"', page)
         named += re.findall(r"(site/header-mark-\d+\.png)", page)
         named += re.findall(r'"/(site/[\w./-]+)', (docs / "404.html").read_text(encoding="utf-8"))
-        named += [i["src"].lstrip("/") for i in json.loads((docs / "site.webmanifest").read_text(encoding="utf-8"))["icons"]]
+        # A cached manifest must not bring back the old icons. Its paths should also resolve
+        # when the guide is hosted in a subdirectory instead of at the site root.
+        version = re.search(r'site\.webmanifest\?v=(\d+)', page)[1]
+        self.assertGreater(int(version), 50)
+        for icon in json.loads((docs / "site.webmanifest").read_text(encoding="utf-8"))["icons"]:
+            path, _, query = icon["src"].partition("?")
+            self.assertTrue(path.startswith("site/"), path)
+            self.assertEqual(query, f"v={version}")
+            named.append(path)
         self.assertGreater(len(named), 12)
         for n in named:
             self.assertTrue((docs / n).is_file(), f"docs/{n} is named on the page and does not exist")
         self.assertEqual(page.count("<!-- logo -->"), 1, "the place of the mark in the header")
         self.assertEqual(page.count("<!-- /logo -->"), 1, "the place of the mark in the header")
+
+    def test_site_marks_match_the_console(self):
+        from PIL import Image, ImageChops, ImageStat
+
+        docs = REPO_ROOT / "docs"
+        with Image.open(REPO_ROOT / "pkg/webui/logo.jpg") as logo:
+            mark = logo.convert("RGB")
+        # Compare pixels, not encoded bytes: the console uses JPEG, the guide uses PNG and ICO.
+        for name in ("favicon.ico", "favicon-32.png", "apple-touch-icon.png",
+                     "header-mark-32.png", "header-mark-64.png", "header-mark-96.png",
+                     "icon-192.png", "icon-512.png", "icon-512-maskable.png"):
+            with self.subTest(icon=name), Image.open(docs / "site" / name) as image:
+                if name == "favicon.ico":
+                    self.assertEqual(image.info["sizes"], {(16, 16), (32, 32), (48, 48)})
+                if name.endswith("-maskable.png"):
+                    # The same mark at 80% scale leaves room for a circular crop.
+                    expected = Image.new("RGB", (512, 512), (10, 10, 10))
+                    expected.paste(mark.resize((410, 410)), (51, 51))
+                else:
+                    expected = mark.resize(image.size)
+                diff = ImageChops.difference(image.convert("RGB"), expected)
+                self.assertLess(max(ImageStat.Stat(diff).mean), 5)
 
     def test_turntables_come_first_and_every_link_leads_into_the_guide(self):
         ids = [f["id"] for f in self.intro["features"]]

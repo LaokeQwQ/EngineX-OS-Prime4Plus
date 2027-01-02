@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b1519">
+<link rel="icon" href="data:,">
+<title>EngineX OS · Startup status</title>
+<style>
+:root{color-scheme:dark;background:#0b1519;color:#fbf0cd;font:16px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;padding:clamp(16px,5vw,40px)}
+main{max-width:560px;margin:auto;overflow-wrap:anywhere}
+header,nav,dl{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,dl{justify-content:space-between}
+header{margin-bottom:clamp(20px,7vh,60px)}
+header img{width:clamp(130px,41vw,168px);height:auto}
+select,a{font:inherit;color:inherit;border:1px solid #567276;background:#13252a;border-radius:12px;padding:9px 14px;min-height:44px}
+a:focus-visible,select:focus-visible{outline:3px solid #fbf0cd;outline-offset:4px}
+section{background:#14262b;border-radius:20px 20px 46px 20px;padding:clamp(18px,5vw,30px)}
+h1{font-size:clamp(26px,6vw,36px);line-height:1.18;letter-spacing:-.025em;margin:0}
+.fallback h1,dd{color:#ffb95b}
+p{margin:12px 0 0;color:#dae1d8;font-size:17px}
+dl{margin:20px 0 0;border-top:1px solid #385257;padding-top:16px;gap:4px 16px}
+dt{color:#b9c6bd}
+dd{font-weight:700;margin:0}
+ol{margin:24px 0;padding-left:1.65em}
+li+li{margin-top:10px}
+li::marker{color:#ffb95b;font-weight:750}
+nav{margin-top:24px}
+a{flex:1 1 auto;text-decoration:none;text-align:center;font-weight:700;padding:13px 17px;border-radius:14px 14px 28px 14px}
+a:first-child{background:#efd58a;border-color:transparent;color:#0b1519}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <!-- Original white mark: tools/ui-mod/icons/splash/1280x800/logo.png, excluding the version. -->
+ <img alt="EngineX OS" width="168" height="27" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAVAAAAA2CAQAAAA7OwmhAAAQZ0lEQVR42u2de5QU1Z3HP/fe6h4YBsUAosD6WjW+1l0f7K4JEl8nJGtcTLLmKHoSEEXNGmNWN8iKZ8XI+ogedB2MJkqIrkdxNQiJwahsNJqosCGijKhRI7oIIyryGIaZrlu//aPv1FR11wxdNd0wYv/uYZjp7rr9u7/7rd/9ve4tJSSSwQIwms9zAoexH8NoBNpoZTUtLOE5WgGFdp+sU51qQCoBoF2gG88kTmLPHq5cyxPczW8BQ4DURVmnHQNQTQCcxEzGAhAgKBTKvS8IgnZ/L+Zafh9eVac61RigBksjP+TbDpo6BGYpCQEahXAjV2LrEK1T7QFqsOzHg4whQDARMAoggIKINgWLRrGEs2kN7dY6ZZoJdMntX6cSgBosh7OYv8DHC1+NQ7ULllFxFsjxIl9mXV2L1ql2ANUE7M3z7BOBZ+C0pbCG9/kIzRBGMMq9RwjSAjlWcDIfoeoQzaQ9hX05Bt9J2+M1WlB11zP0eUSJkbz8XkQK0kW+iIgslUvkaGmUrk82ybFyhSyPfELcVYsEMeHn6q3y5glyoUTpFvfqp751/WIEua4Mni/KBFHSDeLu342cLW/GINopIpfUIZoZoFPESodY9/PGOkC7wkVd1ueRXIYNrU2L4S6OYyGCcb68ODdJ42G5j79jfsQx8gi4lv0JYsZ+ndI4Sd1N1QXSZXni/PMbyTkvvQjP/+B82vEAGwvECwE+4PEBZzIvhKgiYDDfR+rCzWhr2UirW/IRgBoCxvBFAqc/LYYHuBKDwu/xSh+N5lyewDhxGgK+yYHYOkQzUB5DA8b9HFgXSNfCXKRzUVg0EKBZzYVot6R3Q7n4bhAJQBkCJvMiQ13Q3tLIOVyN6QXYlS95KhZxTaeLujnOSkHJ+KvHX5LmhEW86VYfQfE2YAFVFuJL6wEHNZVxz4pPJyq13sgkcCJKFEITqxjtxGMxnMfdeLHuuiOc8Vinh880rnfWa4DiZY7uc25eo6sA8WrcvjZxJKoqt+COWyODfjIG5czJZD6D5DiowXICv3HOTYDmbQ6nPdaVQjiKcQhP8kosPqeAIbzOsPDuDziKl/sUsi9atTkO4LOMSKkFAxpYyVMYLOM4ko4MWlRQbOY1XqHdjT2JP8NBHJyav1Ju87Q4bg/nFMdtQANLeQ5NwGDOIJfBrhcUlvdYyTuJk9/lORzIIYzAS/UNgsdaFvQa1R3Dl9gY0YkCbGBeD0BUKAK+zKExF9uniT8XgxlXhQGmgohcVxLi0IJc5gJKbXKWeyUaoLondv2UPoVItCD7yCxZGQlhpaP5ggx0XPWFXpfp0iREgmtd/I2SmfLHzPzF6UFB8oL8c+zVZvfq/n3sfYv8Qo4vmbHinA2Xf5Nl0pGx35ZeZlCJlpHyWMJV90tjQiBSiRbk+wmff1uOK0Lp4RBgVkROEhXpRAtyqFgR6ZQOEdkke8UG7ImSs8KIaEFEbsscDS1+7xR53zFopZCytUtB7hZkgCC3u7+ztC7wLZORsdEaQSZLa2b+yrmd66B4bshtuxTkBvfqvvKRFKQz4xis43NabEaMIBPkz+EY/JT9bpOC/G4784gg/y4i26TD8d8pnSLyjOyZoP6QZhHx3ecK0intIvKINAkeFsWo0D7QbOK1mHuggL9H45MDLIM5ml9FFoQAYUUYQVXAgX2wlyzXcYWLERQjg5JyaeteVjRexA3MsgD7HMsCTqDDLfQGy2XcFOOvr1auTuDWi/TrpVyAy2vOFNeznrlucTVYLuCOyBhI7TGY7YxbUGhm8jG3OLOxa9Eey5P8I2+HHo7BkuenTMSiHYYEywDuZTIWoxEaGBoxYNexvoxlExGRkC9hBt7ng8g1n8mYkTdYzuEKfAI8V8pnQ0+zsub16PcGWCz+dpvFd9xr8hT4W77nAnAGy9e5CRvyVwRxpb3Ge8/q8VfyfcVYqoRRgICb2ZsA7WzzZiw2lLGfQcZeBTeGx62cQ0dkz4WHz1/xDMe5eg+DZU8eZSJ+qFgEweNmvkmAxnpAjoZI1210JjgGKmYCl1I7be6+UcAANDZ1qYMiYC9mE4R6SVAYLFtT9OKT6+HzOrWT0RXbncxstqEJGMKtTjt0gV7v0LxZtqCTxmcI3+BWDD6NzMELVzxxYNuUQkdbPDZXIEEfj/t4lwcZEX6fh2U0T3AOj5CjwIEs4tBYeZJGcQm3oYshMq9MG/o9gLA36qSzz8I3+FzAsJBZQbGOm3mSDakWIc3msohbgOYefkPDditWFQG7MYkj3cKkgQM4gBZydDKJUZF0cIBmGYtYu11DRBGQZwCCpsBRTM7ol7/HNRXd+gqfv2EqDWEFrzCWW1EIEzgiBs8tzGZRwqrZe/8dFauL33IyizggnFeDZRAPMZW5HMsCRkfgaTF08C3mdwf4PPoL+XicEVYHBGjWcwotVek7QLOYByr+/D2sYGQk8DbUhc3PiExigGYGszJwc0pmgH7InSmu+D9ujPgGe7oxnBl6GAJ0MoH/qeGsFvBo4UQeYkwEogGGuxnLqeyJjcHzA87m8WgM3us34eSAAzk4YulaplYJnkVqwquo5l8wfMiLjCqxFS37cFS4vFsMP2eWc+NUKjt7cB9cqgH4Fa1vGsuSEu8BLLtzXDiGAMOMmsKzqHgM73AyP+OrIUSLK85kJ+1uBfUnvs7L8RSR12sarPdkXxb/rzeAHkbO3fGCYQN/yeXb4SAJXjlW8OsEy7BY4uJXXEBcTocyMPRIFQE3Zch4SZ8KQYpOUmUADSKWdDcdxLDQITZ00MjlPWSaer+F13B/CptVs5l/4sdMcVuEcDnL7qotH49lnM57JRnMHgFqnA1geoFvEMtJ9J1Gh4BXwB7clLGfBxMBmm4KkmhkGDIJ0KzjpU/gdutRKDcGBTRwdcZ+WlIAtJgCF85jPVfEMBbF4WLOZkN5+tXrEfW7sxetfNwDRH1gH3K8WcXapd3KeMhmyW6p0eR+hvi5AG1VXEF2FDWV8JxFxhbDxgwWtGY6b/BDdi8pUAkImMO0WECqpNyuvLtptLCcVVwV7uWMh5z25TFaWMEyPhc6Nsn7E9PWpvauxXYmmRLzn09s/W91yj7SQlQD97OmxEQRFB3cSwf5JFPDQ7Ex9oYBJnM9AI1cwwaaS6YmQPEwxwBwLI9wBB/EBu5TSJ0BAthWhZifARprNLnx2N/QT+Q262293nSVy7gpg4PncwgPc1iJQlMIg3iaSTxUan8WLxPOYngsUwSTCLB4WDTn01wyEW0cwDH4GKDAcMZzb/iVCmF/vsRjGSC6tqSeaFmGGIPFY0WN9O/6UHMoYG9G825qB2NnU2sMlJ08nyloZ1LHVzx8xvJzhkcSnxJKUxjEf3Mxc8qPUfKYzNySry/mgsTlmgeVTXfA0PDMEY0wrOR+GMIvOY3FqTSMAG9FhCcI57I680TUQre9ibiwTbE0eyLX0UChh4rRnpbYnbsl5i3aGYi4CI3mSp5lR+S/fL7C/TSVpDm6YyKC0MxQrnHRo4jAfpBQdS0VJgKLnduyLIZhRspsVACspNVdVczn3BkWS6RrpkZiXsXqUDYa4V85hg5XeV/agh5agaDCLExtxvAer4SbH8HjThqBXA1lrND4XMgCmsJNRUV4bo3UhhajQjO5Ey9+UIgXVjJVz2DWCCPIhzVAlcbWNrKEiS6zYAgYzzyuZE0/WRxzbONxpoZBGmEPFjOTJQkerZDroQZJ47MfO2+HQIFfcIzb3FOMPS/kElbV1Cmz/IAZkT3ExVjL75jCRXw3EhlV+ExlFGeypXv19Wp0p2bb6XIHE1FuYjUB32ICK/ggVSFDA0/QXIPtDALczpSQP4UwnGY62VxyIyqklyK5gIFV9KbTWo9wL9NoiMj4FP7AclpTmU85XmV6hekXmMO3I0F5weKxiIm0cSkbuNodQ9dlqZ7K43yNdV0Q7T+5eIvmGeYxiQK5MF03hC+k7qmd5hrYeQGaFfyIi0P+FEJAnqGfGBcpwPAWs7g2IuOAgXw+dU8rKwBoMa17D6dHykGKxXR3cRE+BmEm6/lPTAyix/EU3+Clok+v+9XOcM2lvEAurJk0JbvFt986sLTVkL/pPBvhT2GyneeyUyF6gyt1C0KDLJ2MO7EVlNt5WEaypAyemhmcj0VhETxuZwKbYjWjls+yhBOK1+l+dkzURk7ll3hoVwoc9GkyomKVPl8rCFs4lQUhf0UO0zap4OAGiawsWY9zSDoKQgiwnM2j5Koi495qUA/iCcbQiXajLp6JeBGzXL1FV83oo4ynFYPvnEtNgWH8itPx0Rr6mQ79kNM4l1VoPEzqFj30YGDsKIR8Kk4aMeQxGHKYiAbQbOJrTGEF2nmz6Zuu4OCGhnCid8PgOT6aUgbUPfcvj2FQxJbeymlczOqMMo721rPtOZ6lHAbkw8N8DG2cwR14sZvUx+N5TqQFzwU2FTlgIAu4nMCDfmYlKeCnzOd4xnEwe6S0kn0aWOHcgZd5lg53eE+edyoO3wvwvwyg022X8PgwvLbI31z+i89xPAexd+pNwZYRHF5yjQCredZ9o08Dr4ZQeoxBCIoAj7dSREVgI085l86SY3ksSCjM4V7GMY5DaEq5jlpyrOwVnsI4mmljQySuDR8zlaUJ2SIfwypOYi5HRDx9AS4jILbN0xeRpYK84H63IvKGIOeFuzZ9ETlRxrj3irs4vyvIn8JXiv+/KQPKNuxW3vr7CXl94++0mPTm7aTx1vY7B0lOlJhY6+1btXs33rTs1t80aPQEZ5W5nE0S4rPSh9iulGWvuzacpXV5cnQyLLbTsS3xO6UCTvoyimrJuCdqS8zn9fzIosBViJbSJq9GqTeh7ycW7UwepEZJVB/4agQ6wrvhX7IDR1EtGaepd+r9nChJvsarUWZ4Vz0j1HAqg939noUa+AdOC5N5BsVzn8Cq0lqpB0mKVrWTr/KBqYJlM4Vd7hBGhTCQuxjeZ/moMDXxKi/Uz/XvXdPdXpL477tFojHMw2aqCe3/emEjlkLK0Ha8qciZH1ezbZeUE9UrH5gOfCd2BEuWamodMXc7uJ7Zu6xe0OF++awV5sVqJ0OOOcyvP+t0e+IucDlvAAUEi/BhgrjjvmohAZxtBFiEArCMa8qOv92VrFCFKTsOJu1p9B6dXMXFde25fYB6aO5Ak0ORR/GjhMV7OQooUEADr8eOyikCtNn1kEPz48SzcncV2so22miPtSBV/r2dV2hmDNf2IcjzKVrifRS34XEBe7CG2SwsCaUEePyR2XzP2aozaOWvywIvP8HwHYbRyi3ct4s+gqqY2TkZr2x0uQpuyDx5BEWBLbTSWdUN27v4GfWCYja3MdQ9AV4SJuZfeJov4vMojydalznu4CcMp9Ul0thln8WxtkqGgtThWflDFASDT6vTqEmevGYhCx0UCz1UxFvWfQr0QrUenFCnVE/5sGFsrvvsnO4nJXYfDFvMBqiy/c6lPbBLPzuyTjscoN1a02BZ7x5K45Nnjdt/ZyMu0bthHA8Ub4TVfXWqU81TkgLcwFbyKPJscxtB41sfXuVO94BEj6d5rGxnZ53qVCUyVycVDa/mD+yN5SUu5cmEB4cofk2BPfiYB7iAtvqT5epUK/p/qJnJsJPfnqwAAAAASUVORK5CYII=">
+ <select id="language" aria-label="Language">
+  <option lang="en" value="en">English</option>
+  <option lang="zh-Hans" value="zh-Hans">简体中文</option>
+  <option lang="zh-Hant" value="zh-Hant">繁體中文</option>
+  <option lang="es" value="es">Español</option>
+ </select>
+</header>
+<section id="status" role="status" aria-live="polite" aria-atomic="true">
+ <h1 id="title">Startup status</h1>
+ <p id="summary"></p>
+ <dl id="report" hidden><dt id="label"></dt><dd id="saved"></dd></dl>
+</section>
+<noscript>Enable JavaScript to check the startup status.</noscript>
+<ol id="steps" hidden><li id="download"></li><li id="retry"></li></ol>
+<nav>
+ <a id="openConsole" href="/">Open console</a>
+ <a id="refresh" href="/boot-error">Refresh status</a>
+</nav>
+</main>
+<script>
+const byId=id=>document.getElementById(id);
+const languages=['en','zh-Hans','zh-Hant','es'];
+const ui={
+ language:['Language','语言','語言','Idioma'],
+ status:['Startup status','启动状态','啟動狀態','Estado del arranque'],
+ error:['EngineX startup error','EngineX 启动异常','EngineX 啟動異常','Error al iniciar EngineX'],
+ checking:['Checking startup status…','正在读取启动状态…','正在讀取啟動狀態…','Consultando el estado…'],
+ fallback:['EngineX could not start normally. The deck switched back to the original Engine software.','EngineX 未能正常启动，碟机已回退至原厂 Engine。','EngineX 未能正常啟動，碟機已退回原廠 Engine。','EngineX no pudo iniciarse con normalidad. El equipo ha vuelto al software Engine original.'],
+ preparing:['EngineX is still starting. Wait a moment, then refresh the status.','EngineX 正在启动，请稍后刷新状态。','EngineX 正在啟動，請稍後重新整理狀態。','EngineX se está iniciando. Espera un momento y actualiza el estado.'],
+ normal:['No startup fallback detected.','未检测到启动回退。','未偵測到啟動回退。','No se ha detectado una vuelta al software original.'],
+ offline:['Cannot read the startup status. Check the connection to the deck and try again.','无法读取启动状态。请检查与碟机的连接，再刷新状态。','無法讀取啟動狀態。請檢查與碟機的連線，再重新整理狀態。','No se puede consultar el estado. Comprueba la conexión con el equipo e inténtalo de nuevo.'],
+ label:['Boot report','启动报告','啟動報告','Informe de arranque'],
+ exported:['Copied to USB or SD','已导出至 U 盘或 SD 卡','已匯出至隨身碟或 SD 卡','Copiado a USB o SD'],
+ local:['Saved on the deck','已保存在碟机上','已儲存在碟機上','Guardado en el equipo'],
+ missing:['Not available yet','暂不可用','暫時無法使用','Aún no disponible'],
+ download:['Open the console and sign in if prompted. Download the boot report if available before retrying.','打开控制台，按提示登录。若有启动报告，请在重试前先下载。','開啟控制台，依提示登入。若有啟動報告，請在重試前先下載。','Abre la consola e inicia sesión si se te solicita. Descarga el informe si está disponible antes de reintentar.'],
+ retry:['Wait until playback has stopped. Select “Retry EngineX” in the console and confirm to restart Engine.','等播放停止后，再在控制台点击「重试 EngineX」并确认。此操作会重启 Engine。','等播放停止後，再於控制台點選「重試 EngineX」並確認。此操作會重新啟動 Engine。','Espera a que termine la reproducción. En la consola, elige «Reintentar EngineX» y confirma para reiniciar Engine.'],
+ openConsole:['Open console','打开控制台','開啟控制台','Abrir consola'],
+ refresh:['Refresh status','刷新状态','重新整理狀態','Actualizar estado']
+};
+const picker=byId('language'),locale=navigator.language||'en';
+picker.value=/^zh-(tw|hk|mo|hant)/i.test(locale)?'zh-Hant':/^zh/i.test(locale)?'zh-Hans':/^es/i.test(locale)?'es':'en';
+let state='checking',report='missing';
+function render(){
+ const i=languages.indexOf(picker.value),fallback=state==='fallback';
+ document.documentElement.lang=languages[i];
+ picker.setAttribute('aria-label',ui.language[i]);
+ byId('status').classList.toggle('fallback',fallback);
+ byId('report').hidden=byId('steps').hidden=!fallback;
+ byId('title').textContent=ui[fallback?'error':'status'][i];
+ document.title='EngineX OS · '+byId('title').textContent;
+ byId('summary').textContent=ui[state][i];
+ byId('saved').textContent=ui[report][i];
+ for(const id of ['label','download','retry','openConsole','refresh'])byId(id).textContent=ui[id][i];
+}
+async function readStatus(){
+ try{
+  const r=await fetch('/boot-status',{cache:'no-store',credentials:'omit',redirect:'error'});
+  if(!r.ok)throw new Error();
+  const v=await r.json();
+  if(!['fallback','preparing','reportSaved','driveAvailable'].every(k=>typeof v[k]==='boolean')||v.fallback&&v.preparing)throw new Error();
+  state=v.fallback?'fallback':v.preparing?'preparing':'normal';
+  report=!v.reportSaved?'missing':v.driveAvailable?'exported':'local';
+ }catch{state='offline'}
+ render();
+}
+picker.onchange=render;
+render();
+readStatus();
+</script>
+</body>
+</html>

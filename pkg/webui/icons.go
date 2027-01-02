@@ -26,8 +26,8 @@ var serviceIcons = map[string]string{
 	"tidal":       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#000"/><g fill="#fff"><path d="M16 18l7 7-7 7-7-7z"/><path d="M32 18l7 7-7 7-7-7z"/><path d="M48 18l7 7-7 7-7-7z"/><path d="M32 34l7 7-7 7-7-7z"/></g></svg>`,
 }
 
-// consoleMark is the logo of the website, for the console and its sign-in page. The file is square; the pages round
-// its corners.
+// consoleMark uses the white headphones from tools/ui-mod/icons/splash/1280x800/logo.png.
+// The favicon and both headers request ?v=white1 to retire older cached artwork.
 //
 //go:embed logo.jpg
 var consoleMark []byte

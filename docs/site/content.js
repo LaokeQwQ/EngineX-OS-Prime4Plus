@@ -89,9 +89,9 @@
       nav: L("下载", "下載", "Downloads"),
       blocks: [
         { k: "note", tone: "warn", x: L(
-          "使用 <a href=\"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest\">PRIME 4+ 专版（JC11S）</a>？请从同一个专版发布页下载安装器和固件。下方是上游的多机型文件，即使文件名相同也不要混用。",
-          "使用 <a href=\"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest\">PRIME 4+ 專版（JC11S）</a>？請從同一個專版發行頁面下載安裝程式與韌體。下方是上游的多機型檔案，即使檔名相同也請勿混用。",
-          "Using the <a href=\"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest\">PRIME 4+ edition (JC11S)</a>? Download both the installer and the firmware from one PRIME 4+ release. The files below are from the upstream project, even when the names match."
+          "使用 <a href=\"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest\">PRIME 4+ 专版（JC11S）</a>？请从同一个专版发布页下载安装器和固件，例如 <a href=\"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.6-r4\">v5.4.0.6-r4</a>。下方是上游的多机型文件，即使文件名相同也不要混用。",
+          "使用 <a href=\"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest\">PRIME 4+ 專版（JC11S）</a>？請從同一個專版發行頁面下載安裝程式與韌體，例如 <a href=\"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.6-r4\">v5.4.0.6-r4</a>。下方是上游的多機型檔案，即使檔名相同也請勿混用。",
+          "Using the <a href=\"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/latest\">PRIME 4+ edition (JC11S)</a>? Download the installer and firmware from the same PRIME 4+ release, such as <a href=\"https://github.com/LaokeQwQ/EngineX-OS-Prime4Plus/releases/tag/v5.4.0.6-r4\">v5.4.0.6-r4</a>. The files below are from the upstream project, even when the names match."
         ) },
         { k: "p", x: L(
           `当前版本：**EngineX OS ${TAG.slice(1).replace("-", " ")}**（基于官方 Engine OS 5.4.0）。16 款机型统一使用 \`*-Update.img\` 升级包。`,
@@ -1123,9 +1123,9 @@
         ) },
         { k: "h", id: "start", x: L("接线与开启", "接線與開啟", "Connect and switch on") },
         { k: "note", x: L(
-          "PRIME 4+ 专版 r3：在 `设置 → 混音台 → DVS` 选择碟轨，下图为其他机型。",
-          "PRIME 4+ 專版 r3：在 `設定 → 混音器 → DVS` 選擇碟軌，下圖為其他機型。",
-          "PRIME 4+ edition r3: choose your decks under `Settings → Mixer → DVS`. The screenshot below shows another model."
+          "PRIME 4+ 专版 r4：在 `设置 → 混音台 → DVS` 选择碟轨，下图为其他机型。",
+          "PRIME 4+ 專版 r4：在 `設定 → 混音器 → DVS` 選擇碟軌，下圖為其他機型。",
+          "PRIME 4+ edition r4: choose your decks under `Settings → Mixer → DVS`. The screenshot below shows another model."
         ) },
         { k: "steps", items: [
           {
@@ -1333,9 +1333,9 @@
         ] },
         { k: "h", id: "mode", x: L("选择分轨方式", "選擇分軌方式", "Choose where Stems render") },
         { k: "note", x: L(
-          "PRIME 4+ 专版 r3：以下步骤里「服务」中的分轨方式、音质和即时 Stems 都已移到 `配置 → 曲库 → 分轨`。",
-          "PRIME 4+ 專版 r3：以下步驟裡「服務」中的分軌方式、音質和即時 Stems 都已移到 `設定檔 → 曲庫 → 分軌`。",
-          "PRIME 4+ edition r3: for the instructions below, open `Profile → Library → Stems` instead of Services for Stems Processing, quality and Instant Stems."
+          "PRIME 4+ 专版 r4：以下步骤里「服务」中的分轨方式、音质和即时 Stems 都已移到 `配置 → 曲库 → 分轨`。",
+          "PRIME 4+ 專版 r4：以下步驟裡「服務」中的分軌方式、音質和即時 Stems 都已移到 `設定檔 → 曲庫 → 分軌`。",
+          "PRIME 4+ edition r4: for the instructions below, open `Profile → Library → Stems` instead of Services for Stems Processing, quality and Instant Stems."
         ) },
         { k: "p", x: L(
           "在 `设置 → 服务 → Stems 分轨方式`（`配置 → 曲库` 与网页控制台也有同一项）可以免重启切换：",
@@ -1378,9 +1378,9 @@
             "At the event the unit needs internet, and a phone's hotspot is enough. A five-minute song takes about 80 MB of data, most of it upload, so watch your mobile plan. The way goes through Cloudflare, free and without an account, and only who has the password can use your computer. When the computer can't be reached, the unit separates the song itself (basic quality).") },
         { k: "h", id: "instant", x: L("全碟轨即时 Stems", "全碟軌即時 Stems", "Instant Stems on every deck") },
         { k: "note", x: L(
-          "PRIME 4+ 专版 r3：请在 `配置 → 曲库 → 分轨` 选择分轨方式并开启即时 Stems。",
-          "PRIME 4+ 專版 r3：請在 `設定檔 → 曲庫 → 分軌` 選擇分軌方式並開啟即時 Stems。",
-          "PRIME 4+ edition r3: select the processing method and enable Instant Stems in `Profile → Library → Stems`."
+          "PRIME 4+ 专版 r4：请在 `配置 → 曲库 → 分轨` 选择分轨方式并开启即时 Stems。",
+          "PRIME 4+ 專版 r4：請在 `設定檔 → 曲庫 → 分軌` 選擇分軌方式並開啟即時 Stems。",
+          "PRIME 4+ edition r4: select the processing method and enable Instant Stems in `Profile → Library → Stems`."
         ) },
         { k: "p", x: L(
           "把 `Stems 分轨方式` 设为 `自动`、`局域网电脑` 或 `服务器`，并让负责分轨的电脑在线，就能在 `设置 → 服务 → 即时 Stems`（网页控制台里叫 `实时 Stems 分轨（滑块即听）`）开启即时分轨：曲目载入后马上可以控制各分轨。全系 16 款机型、所有碟轨都能同时使用。没有电脑或服务器时，请像上面那样先用 `本机分轨` 分好。第一次跳到歌曲里很远的位置时（例如很远的热 Cue），要等那里的分轨做好，大约半秒内听到的是整首歌；事先分好的歌没有这个等待。",
@@ -1644,9 +1644,9 @@
         ] },
         { k: "h", id: "ownfx", x: L("输出 EQ、麦克风效果与分轨效果打击垫", "輸出 EQ、麥克風效果與分軌效果打擊墊", "Output EQ, Mic FX & Stems FX Pads") },
         { k: "note", x: L(
-          "PRIME 4+ 专版 r3：输出 EQ 在 `设置 → 混音台 → 均衡器`；分轨效果打击垫在 `配置 → 播放 → 分轨效果`。",
-          "PRIME 4+ 專版 r3：輸出 EQ 在 `設定 → 混音器 → 等化器`；分軌效果打擊墊在 `設定檔 → 播放 → 分軌效果`。",
-          "PRIME 4+ edition r3: find Output EQ under `Settings → Mixer → EQ` and Stems FX Pads under `Profile → Playback → Stem FX`."
+          "PRIME 4+ 专版 r4：输出 EQ 在 `设置 → 混音台 → 均衡器`；分轨效果打击垫在 `配置 → 播放 → 分轨效果`。",
+          "PRIME 4+ 專版 r4：輸出 EQ 在 `設定 → 混音器 → 等化器`；分軌效果打擊墊在 `設定檔 → 播放 → 分軌效果`。",
+          "PRIME 4+ edition r4: find Output EQ under `Settings → Mixer → EQ` and Stems FX Pads under `Profile → Playback → Stem FX`."
         ) },
         { k: "p", x: L(
           "EngineX 自己的效果，用于没有对应原厂功能的机型。全部默认关闭，关闭时不改变任何声音。",
@@ -1672,21 +1672,30 @@
           { name: "39-settings-mic-fx.png", cap: L("设置 → 麦克风 / Aux：麦克风效果（SC LIVE 4）", "設定 → 麥克風 / Aux：麥克風效果（SC LIVE 4）", "Settings → Mic / Aux: Mic FX (SC LIVE 4)") },
           { name: "40-profile-playback-stems-fx.png", cap: L("配置 → 播放：分轨效果打击垫", "設定檔 → 播放：分軌效果打擊墊", "Profile → Playback: Stems FX Pads") },
         ] },
-        { k: "h", id: "prime4plus-roll", x: L("PRIME 4+ 专版 5.4.0.6-r3：分轨 Roll 与人声雷达", "PRIME 4+ 專版 5.4.0.6-r3：分軌 Roll 與人聲雷達", "PRIME 4+ edition 5.4.0.6-r3: Stem Roll & Vocal Radar") },
+        { k: "h", id: "prime4plus-roll", x: L("PRIME 4+ 专版 5.4.0.6-r4：分轨 Roll、自动加花与人声雷达", "PRIME 4+ 專版 5.4.0.6-r4：分軌 Roll、自動加花與人聲雷達", "PRIME 4+ edition 5.4.0.6-r4: Stem Roll, AutoBuildUp & Vocal Radar") },
         { k: "p", x: L(
           "从控制中心进入 `配置 → 播放 → Roll`。默认的 `原版` 保留按键映射。选 `Shift 二层` 后，单按 ROLL 仍按原来的方式工作，只有 `Shift + ROLL` 进入分轨层。无需改自定义垫，也不用打开分轨效果打击垫。",
           "從控制中心進入 `設定檔 → 播放 → Roll`。預設的 `原版` 保留按鍵對應。選 `Shift 第二層` 後，單按 ROLL 仍照原來的方式運作，只有 `Shift + ROLL` 進入分軌層。不必更動自訂墊，也不用開啟分軌效果打擊墊。",
           "In the Control Center, go to `Profile → Playback → Roll`. The default, `Original`, keeps your mappings. Choose `Shift layer` to use `Shift + ROLL` for stems. ROLL alone still works as before. You don't need to remap pads or enable Stems FX Pads."
         ) },
         { k: "shot", name: "prime4plus-performance-tools.png", cap: L(
-          "PRIME 4+ · 配置 → 播放 → Roll（模拟器截图）",
-          "PRIME 4+ · 設定檔 → 播放 → Roll（模擬器截圖）",
-          "PRIME 4+ · Profile → Playback → Roll (simulator)"
+          "PRIME 4+ · 配置 → 播放 → Roll：两排实体垫，第三行是 Shift + 下排（模拟器截图）",
+          "PRIME 4+ · 設定檔 → 播放 → Roll：兩排實體墊，第三列是 Shift + 下排（模擬器截圖）",
+          "PRIME 4+ · Profile → Playback → Roll. The third line shows Shift + bottom row, not extra pads (simulator)."
         ) },
         { k: "ul", x: [
-          L("**试一次 Roll**：停播后在 `设置 → 设备 → 性能` 选择标准模式，保持 DSP Guards 开启。播放已分轨的曲目，确保目标声部未静音。按 `Shift + ROLL`，松开 Shift，再按住打击垫。上排 1–4 是人声，下排 5–8 是鼓组，每排从左到右为 1/8、1/4、1/2、1 拍。触发跟随 Cue/Loop 量化，松手回到歌曲当前进度。再按组合键或切换模式即可退出。",
-            "**試一次 Roll**：停播後在 `設定 → 裝置 → 效能` 選擇標準模式，保持 DSP Guards 開啟。播放已分軌的曲目，確保目標聲部未靜音。按 `Shift + ROLL`，放開 Shift，再按住打擊墊。上排 1–4 是人聲，下排 5–8 是鼓組，每排從左到右為 1/8、1/4、1/2、1 拍。觸發跟隨 Cue/Loop 量化，放開後回到歌曲目前進度。再按組合鍵或切換模式即可退出。",
-            "**Try a Roll**: With playback stopped, select Standard in `Settings → Device → Performance`. Leave DSP Guards on. Play a track with Stems and keep the part audible. Press `Shift + ROLL`, release Shift, then hold a pad. The top row (1–4) plays Vocal Roll, the bottom row (5–8) Drum Roll. Each row runs left to right: 1/8, 1/4, 1/2, 1 beat. Rolls follow Cue/Loop Quantize. Release the pad to rejoin the track at its current position. Press the combination again or change mode to exit."),
+          L("**试一次 Roll**：停播后在 `设置 → 设备 → 性能` 选择标准模式，保持 DSP Guards 开启。播放已分轨的曲目，确保目标声部未静音。按 `Shift + ROLL`，松开 Shift，再按住打击垫。上排 1–4 是人声，下排 5–8 是鼓组，每排从左到右为 1/8、1/4、1/2、1 拍。松手回到歌曲当前进度。再按组合键或切换模式即可退出。",
+            "**試一次 Roll**：停播後在 `設定 → 裝置 → 效能` 選擇標準模式，保持 DSP Guards 開啟。播放已分軌的曲目，確保目標聲部未靜音。按 `Shift + ROLL`，放開 Shift，再按住打擊墊。上排 1–4 是人聲，下排 5–8 是鼓組，每排從左到右為 1/8、1/4、1/2、1 拍。放開後回到歌曲目前進度。再按組合鍵或切換模式即可退出。",
+            "**Try a Roll**: With playback stopped, select Standard in `Settings → Device → Performance`. Leave DSP Guards on. Play a track with Stems and keep the part audible. Press `Shift + ROLL`, release Shift, then hold a pad. The top row (1–4) plays Vocal Roll, the bottom row (5–8) Drum Roll. Each row runs left to right: 1/8, 1/4, 1/2, 1 beat. Release the pad to rejoin the track at its current position. Press the combination again or change mode to exit."),
+          L("**自动加花（AutoBuildUp）**：进入二层后，按住 Shift，再按住下排 5、6、7 或 8 号垫，分别加花 4、8、16 或 32 拍。比如单按 6 是 1/4 拍鼓组 Roll，Shift + 6 是 8 拍加花。加到 1/32 拍后保持，松垫即停；先松 Shift 不会变回鼓组 Roll。到 `配置 → 播放 → 分轨效果` 调整加速曲线和空间渐进。",
+            "**自動加花（AutoBuildUp）**：進入第二層後，按住 Shift，再按住下排 5、6、7 或 8 號墊，分別加花 4、8、16 或 32 拍。例如單按 6 是 1/4 拍鼓組 Roll，Shift + 6 是 8 拍加花。加到 1/32 拍後保持，放開打擊墊即停；先放開 Shift 不會變回鼓組 Roll。到 `設定檔 → 播放 → 分軌效果` 調整加速曲線和空間漸進。",
+            "**AutoBuildUp**: In the second layer, hold Shift, then hold pad 5, 6, 7 or 8 on the bottom row to build up over 4, 8, 16 or 32 beats respectively. Pad 6 alone repeats a quarter beat of drums. Shift + 6 builds for eight beats. The final 1/32 beat repeats until you release the pad. Releasing Shift first will not switch the build into Drum Roll. Set curve and space in `Profile → Playback → Stem FX`."),
+          L("**量化**：Roll 页直接显示全局 Quantize 状态和 Cue/Loop 精度。开启且网格有效时，Roll 和自动加花的起点按该精度对齐，垫上标的拍长不变。关闭或没有有效网格时按下即触发。暂停时不再显示“请播放曲目”，不会触发效果。",
+            "**量化**：Roll 頁直接顯示全域 Quantize 狀態與 Cue/Loop 精度。開啟且網格有效時，Roll 和自動加花的起點依該精度對齊，墊上標的拍長不變。關閉或沒有有效網格時按下即觸發。暫停時不再顯示「請播放曲目」，不會觸發效果。",
+            "**Quantize**: The Roll page shows the global Quantize status and Cue/Loop resolution. On a valid grid this aligns the start of Rolls and builds without changing the length on the pad. With Quantize off or no usable grid, they start immediately. Paused pads no longer say “Play track” and do not trigger audio."),
+          L("**原厂 Stems**：播放机身已载入并解码的 Engine DJ 分轨文件，保持目标声部有声即可用 Roll 和自动加花。没有预览分析时，双盘雷达可显示正在播放、未静音的人声强度（0–100）。这只是当前读数，不能预测后面几小节，也不参与双盘重叠预测。空白不等于 0。",
+            "**原廠 Stems**：播放機身已載入並解碼的 Engine DJ 分軌檔案，保持目標聲部有聲即可用 Roll 和自動加花。沒有預覽分析時，雙盤雷達可顯示正在播放、未靜音的人聲強度（0–100）。這只是目前讀數，無法預測接下來幾小節，也不參與雙盤重疊預測。空白不等於 0。",
+            "**Original Engine DJ Stems**: Rolls and builds use parts the deck has already loaded and decoded. Play the track and unmute the part. Without preview analysis, A/B Radar can show the current vocal level (0–100) during playback with vocals unmuted. That reading is not a forecast and cannot predict overlaps. A missing reading is not a zero."),
           L("**人声雷达**：在 `配置 → 播放 → 双盘雷达` 打开并选盘。载入有节拍网格和人声分析的 EngineX 分轨，保持人声未静音，单盘暂停也能预览。青色表示人声，橙红色表示双盘人声重叠。即时分轨只显示已分析的范围；空白不代表无人声，请看每盘的状态提示。",
             "**人聲雷達**：在 `設定檔 → 播放 → 雙盤雷達` 開啟並選盤。載入有節拍網格與人聲分析的 EngineX 分軌，保持人聲未靜音，單盤暫停也能預覽。青色表示人聲，橘紅色表示雙盤人聲重疊。即時分軌只顯示已分析的範圍；空白不代表沒有人聲，請查看各盤的狀態提示。",
             "**Vocal Radar**: Enable it and choose decks under `Profile → Playback → A/B Radar`. Load EngineX Stems with a beat grid and vocal analysis. Keep vocals unmuted. You can preview a single deck even when paused. Teal marks vocals, orange-red marks overlapping vocals on two decks. Instant Stems shows only the portion already analyzed. A blank area doesn't rule out vocals: check each deck's status."),
@@ -1699,15 +1708,18 @@
           L("**自定义垫**：要自行分配自动加花、尾词回抓或分轨接力，在 `布局 → 模式键` 选自定义，再到 `布局 → 自定义垫` 选功能。",
             "**自訂墊**：要自行指派自動加花、尾詞回抓或分軌接力，在 `版面 → 模式鍵` 選自訂，再到 `版面 → 自訂墊` 選功能。",
             "**Custom pads**: To assign AutoBuildUp, Last Word or Stem Relay, choose Custom under `Layout → Mode keys`, then assign the effect under `Layout → Custom pads`."),
+          L("**开机与菜单**：自定义开机画面未就绪时先保留静态标志，不改播原厂短片。标准模式下拖动控制中心仍跟手，松开或反向时只为剩余距离播放过渡动画。演出前请在自己的设备上试听并检查按垫时机。",
+            "**開機與選單**：自訂開機畫面尚未就緒時先保留靜態標誌，不改播原廠短片。標準模式下拖曳控制中心仍跟隨手指，放開或反向時只為剩餘距離播放過渡動畫。演出前請在自己的裝置上試聽並檢查按墊時機。",
+            "**Startup and menus**: If the custom startup screen is not ready, the deck keeps the still logo instead of switching to the factory movie. In Standard mode, the Control Center follows your drag and animates only the remaining travel on release or reversal. Check the sound and pad timing on your own unit before playing live."),
           L("**网页控制台**：在 **碟机 → 打击垫、转盘与速度 → Shift + ROLL 分轨二层** 切换模式，在 **碟机 → 人声雷达与记录** 预览人声、选盘或查看记录。",
             "**網頁主控台**：在 **碟機 → 打擊墊、轉盤與速度 → Shift + ROLL 分軌二層** 切換模式，在 **碟機 → 人聲雷達與記錄** 預覽人聲、選盤或查看記錄。",
             "**Web Console**: Switch modes under **Deck → Pads, jog wheels & tempo → Shift + ROLL stem layer**. Open **Deck → Vocal Radar & history** to preview vocals, choose decks or view history."),
         ] },
         { k: "h", id: "trackgain", x: L("载入曲目增益（Track Gain on Load）", "載入曲目增益（Track Gain on Load）", "Track Gain on Load") },
         { k: "note", x: L(
-          "PRIME 4+ 专版 r3：载入曲目增益、响度分析和曲目声音在 `设置 → 混音台 → 增益与响度`。",
-          "PRIME 4+ 專版 r3：載入曲目增益、響度分析與曲目聲音在 `設定 → 混音器 → 增益與響度`。",
-          "PRIME 4+ edition r3: find Track Gain on Load, loudness analysis and Track Sound under `Settings → Mixer → Gain`."
+          "PRIME 4+ 专版 r4：载入曲目增益、响度分析和曲目声音在 `设置 → 混音台 → 增益与响度`。",
+          "PRIME 4+ 專版 r4：載入曲目增益、響度分析與曲目聲音在 `設定 → 混音器 → 增益與響度`。",
+          "PRIME 4+ edition r4: find Track Gain on Load, loudness analysis and Track Sound under `Settings → Mixer → Gain`."
         ) },
         { k: "p", x: L(
           "全系 16 款机型均支持。带混音台的一体机作用于通道 Trim（旋钮仍可手动微调），独立播放器（SC5000 / SC5000M / SC6000 / SC6000M）按碟轨数字施加。",
@@ -1804,9 +1816,9 @@
         ] },
         { k: "h", id: "perf", x: L("性能模式、碟机偏好与 Hot Cue 备注", "效能模式、播放機偏好與 Hot Cue 備註", "Performance Mode, preferences & Hot Cues") },
         { k: "note", x: L(
-          "PRIME 4+ 专版 r3：在 `设置 → 设备` 的「性能」切换模式，「连接」设置网络，「迁移」复制设置。极速模式下没有分组，停播后直接点设备页首行「性能模式」，选择「标准」并按提示重启。",
-          "PRIME 4+ 專版 r3：在 `設定 → 裝置` 的「效能」切換模式，「連線」設定網路，「移轉」複製設定。極速模式下沒有分組，停播後直接點裝置頁首列「效能模式」，選擇「標準」並依提示重新啟動。",
-          "PRIME 4+ edition r3: under `Settings → Device`, open Performance to change modes, Connections for networking and Transfer to copy settings. Ultra has no tabs. Stop playback, tap Performance Mode in the first row of Device, select Standard and follow any restart prompt."
+          "PRIME 4+ 专版 r4：在 `设置 → 设备` 的「性能」切换模式，「连接」设置网络，「迁移」复制设置。极速模式下没有分组，停播后直接点设备页首行「性能模式」，选择「标准」并按提示重启。",
+          "PRIME 4+ 專版 r4：在 `設定 → 裝置` 的「效能」切換模式，「連線」設定網路，「移轉」複製設定。極速模式下沒有分組，停播後直接點裝置頁首列「效能模式」，選擇「標準」並依提示重新啟動。",
+          "PRIME 4+ edition r4: under `Settings → Device`, open Performance to change modes, Connections for networking and Transfer to copy settings. Ultra has no tabs. Stop playback, tap Performance Mode in the first row of Device, select Standard and follow any restart prompt."
         ) },
         { k: "ul", x: [
           L("**性能模式（`设置 → 设备 → 性能模式`）**：`标准` 保留全部功能、按需启动可选服务并在浏览时让出后台算力；`俱乐部` 暂停下载、Stems、直播推流、EngineX 串流、批量分析与第三方 Mod；`精简` 在俱乐部模式基础上隐藏 EngineX 视觉扩展；`极速` 接近原厂 Engine，仅保留核心安全修复（重启 Engine 生效）。切换到 `俱乐部`、`精简` 或 `极速` 前会先确认并列出将暂停的功能，被暂停的功能会显示「已被性能模式暂停」。", "**效能模式（`設定 → 裝置 → 效能模式`）**：`標準` 保留全部功能、按需啟動選用服務並在瀏覽時讓出背景算力；`俱樂部` 暫停下載、Stems、直播推流、EngineX 串流、批次分析與第三方 Mod；`精簡` 在俱樂部模式基礎上隱藏 EngineX 視覺擴充；`極速` 接近原廠 Engine，僅保留核心安全修復（重啟 Engine 生效）。切換到 `俱樂部`、`精簡` 或 `極速` 前會先確認並列出將暫停的功能，被暫停的功能會顯示「已被效能模式暫停」。", "**Performance Mode (`Settings → Device → Performance Mode`)**: `Standard` (all features with on-demand services and UI-yielding workers), `Club` (pauses downloads, Stems, Live Stream, EngineX streaming, batch analysis, and Mods), `Minimal` (Club without EngineX visual extras), and `Ultra` (bare stock Engine plus essential EngineX fixes; applies on Engine restart). Switching to `Club`, `Minimal` or `Ultra` asks first and lists what will pause, and paused features show “Paused by Performance Mode”."),

@@ -1624,7 +1624,7 @@ for sf_src in bin/* lib/*; do
     [ -f "$sf_src" ] || continue
     stage_file "$sf_src" "$stage/bundle/$sf_src" "$dest/bundle/$sf_src"
 done
-for sf_name in SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh release-tag model; do
+for sf_name in SHA256SUMS version.txt alsa-dir boot-activate.sh 99-enginex.conf install.sh uninstall.sh release-tag model boot-error.mp4; do
     [ -f "$sf_name" ] || continue
     cp -p "$sf_name" "$stage/bundle/$sf_name" || exit 1
 done
@@ -2023,9 +2023,22 @@ def default_boot_clip(prefix):
     return SPLASH_CLIPS_DIR / 'gen2-960x600.mp4'
 
 
-def start_film_files(src, members, upright):
+def start_film_files(src, members, upright, *, prefix=None, prime_clip=None):
     """The start film (#475), which tools/bootvid/start_film.h shows before Engine does: the clip and the version for it. SYSTEM ONE's start picture stands
     upright, so it has its own."""
+    if prefix == 'PRIME4PLUS' and not upright:
+        # JC11S carries its title inside the film. The zero-sprite EXSTART1
+        # clears the old version badge. The same 2.20s still as the early
+        # player is the fallback while Engine waits for a custom scene.
+        prime = Path(prime_clip) if prime_clip else SPLASH_CLIPS_DIR / 'prime4plus-start.mp4'
+        still = SPLASH_CLIPS_DIR / 'prime4plus-still.png'
+        for asset in (prime, still):
+            if not asset.is_file() or not asset.stat().st_size:
+                fail(f'missing or empty PRIME 4+ boot asset: {asset.name}')
+        return {'icons/splash/1280x800/start.mp4': prime.read_bytes(),
+                'icons/splash/1280x800/start.ovl': b'EXSTART1' + bytes(4),
+                'packs/shared/Skins/Embedded/img/SplashScreen.png': still.read_bytes()}
+
     clip = SPLASH_CLIPS_DIR / ('az04-systemone-start.mp4' if upright else 'gen2-start.mp4')
     pictures = {m.name.lstrip('./'): m for m in members}
     new, badge = (pictures.get(f'icons/splash/{n}') for n in ('800x1280/version_grey.png' if upright else '1280x800/version_new.png', 'version.png'))
@@ -2045,7 +2058,7 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
     When prefix is set and the pack includes icons/splash/, drops opposite-orientation
     splash assets and installs the model-matched boot film clip (gen2-960x600.mp4,
     az04-prime4g2.mp4, or az04-systemone.mp4) at icons/splash/<orient>/intro.mp4,
-    and the start film beside it (start_film_files).
+    and the start film beside it (start_film_files). PRIME4PLUS uses just its own start film and still.
     """
     with tarfile.open(path) as src:
         members = src.getmembers()
@@ -2071,13 +2084,22 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
                 'packs/shared/Skins/Embedded/img/SplashScreen.png'
                 if is_port else 'packs/shared/Skins/Embedded/img/SplashScreen_portrait.png'
             )
-            clip_path = Path(boot_clip) if boot_clip else default_boot_clip(prefix)
-            if boot_clip and not clip_path.is_file():
-                fail(f'--boot-clip not found: {clip_path}')
-            if clip_path.is_file():
-                clip_arc = f'icons/splash/{"800x1280" if is_port else "1280x800"}/intro.mp4'
-                clip_bytes = clip_path.read_bytes()
+            # On JC11S there is one player: Engine takes over the running
+            # film. Do not ship the optional second, legacy field animation,
+            # even when an older input archive still contains a copy of it.
+            if prefix == 'PRIME4PLUS':
+                drop_exact.add('icons/splash/1280x800/intro.mp4')
+            else:
+                clip_path = Path(boot_clip) if boot_clip else default_boot_clip(prefix)
+                if boot_clip and not clip_path.is_file():
+                    fail(f'--boot-clip not found: {clip_path}')
+                if clip_path.is_file():
+                    clip_arc = f'icons/splash/{"800x1280" if is_port else "1280x800"}/intro.mp4'
+                    clip_bytes = clip_path.read_bytes()
 
+        film = start_film_files(src, members, prefix == 'SYSTEMONE', prefix=prefix,
+                                prime_clip=boot_clip) if prefix and has_splash else {}
+        drop_exact.update(film)
         out = io.BytesIO()
         wrote_clip = False
         with tarfile.open(fileobj=out, mode='w', format=tarfile.PAX_FORMAT) as dst:
@@ -2096,7 +2118,7 @@ def ui_packs_tar(path, prefix=None, boot_clip=None):
                 info = tarfile.TarInfo(clip_arc)
                 info.size, info.mode = len(clip_bytes), 0o644
                 dst.addfile(info, io.BytesIO(clip_bytes))
-            for name, data in (start_film_files(src, members, prefix == 'SYSTEMONE') if prefix and has_splash else {}).items():
+            for name, data in film.items():
                 info = tarfile.TarInfo(name)
                 info.size, info.mode = len(data), 0o644
                 dst.addfile(info, io.BytesIO(data))
@@ -2343,6 +2365,11 @@ def build(version, suite, hook, ui_packs, out, prefix='SCLIVE4', edisksd_hook=No
         if not script.is_file() or not script.stat().st_size:
             fail(f'missing or empty enginex-usb-audio script: {script}')
         files['bin/enginex-usb-audio'] = (script.read_bytes(), 0o755)
+        # Only the guard reads this static card set, never the normal UI.
+        cards = repo_root / 'tools/ui-mod/icons/splash/clips/prime4plus-boot-error.mp4'
+        if not cards.is_file() or not 0 < cards.stat().st_size <= 2 << 20:
+            fail('missing or invalid PRIME 4+ boot error cards')
+        files['boot-error.mp4'] = (cards.read_bytes(), 0o644)
     files['ui-packs.tar'] = (ui_packs_tar(ui_packs, prefix=prefix, boot_clip=boot_clip), 0o644)
     files['version.txt'] = (f'{version}\n'.encode(), 0o644)
     files['model'] = (f'{prefix}\n'.encode(), 0o644)  # install.sh refuses it on another model (BH-G2-1)
@@ -2414,7 +2441,7 @@ def main(argv=None):
     p.add_argument('--aacenc', type=Path, help='enginex-aacenc, the SHOUTcast AAC front end (default: next to --hook, if present)')
     p.add_argument('--avdec', type=Path, help='enginex-avdec, the streaming all-format audio decoder front end (default: next to --hook, if present)')
     p.add_argument('--bootvid', type=Path, help='static enginex-bootvid H.264 start-up video player (default: next to --hook, if present)')
-    p.add_argument('--boot-clip', type=Path, help='override model-specific intro.mp4 boot film clip (default: tools/ui-mod/icons/splash/clips/<model>.mp4)')
+    p.add_argument('--boot-clip', type=Path, help='override the PRIME4PLUS start film or another model’s intro.mp4 (default: tools/ui-mod/icons/splash/clips/<model>.mp4)')
     p.add_argument('--no-edisksd-hook', action='store_true',
                    help='leave the mount hook out (no rekordbox conversion or library heal when a stick is inserted)')
     p.add_argument('--ui-packs', required=True, type=Path, help='build_packs.py packs.tar(.gz)')

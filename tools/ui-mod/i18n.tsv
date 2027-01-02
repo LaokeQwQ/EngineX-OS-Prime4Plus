@@ -1247,6 +1247,12 @@ Shift vocal only	仅人声变调	僅人聲變調	Transponer solo la voz
 # PRIME 4+ / Grouped Control Center
 ROLL button	ROLL 键	ROLL 鍵	Botón ROLL
 Original	原版	原版	Original
+Shift: AutoBuildUp	Shift · 自动加花	Shift · 自動加花	Shift · AutoBuildUp
+Hold Shift + pads 5–8 for AutoBuildUp. Release the pad to stop.	按住 Shift + 下排 5–8 自动加花，松垫即停。	按住 Shift + 下排 5–8 自動加花，放開打擊墊即停。	Mantén Shift + pads 5–8 para AutoBuildUp. Suelta el pad para parar.
+Off · instant	关 · 立即触发	關 · 立即觸發	No · inmediato
+Shift + ROLL toggles the layer. Hold pads for Roll or Shift + pads 5–8 for AutoBuildUp.	Shift + ROLL 进出二层。按住垫触发 Roll，按住 Shift + 下排 5–8 自动加花。	Shift + ROLL 進出第二層。按住打擊墊觸發 Roll，按住 Shift + 下排 5–8 自動加花。	Shift + ROLL cambia de capa. Mantén un pad para Roll o Shift + pads 5–8 para AutoBuildUp.
+Choose Shift layer for vocal / drum Roll and AutoBuildUp without remapping pads.	选择「Shift 二层」即可使用人声、鼓组 Roll 和自动加花，无需改键。	選取「Shift 第二層」即可使用人聲、鼓組 Roll 和自動加花，不必改鍵。	Elige Capa Shift para Roll de voz y batería y AutoBuildUp sin reasignar pads.
+Hold to repeat. Release to return to the timeline.	按住循环，松垫回到当前进度。	按住循環，放開回到目前進度。	Mantén para repetir y suelta para volver al punto actual.
 Shift layer	Shift 二层	Shift 第二層	Capa Shift
 Check stems / DSP	检查分轨 / DSP	檢查分軌 / DSP	Revisa Stems / DSP
 Need stems	请加载分轨	請載入分軌	Carga Stems

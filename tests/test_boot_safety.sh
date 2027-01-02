@@ -204,6 +204,58 @@ BOOT_TEST_MODE=stock sh "$GUARD" launch "$W/bin/engine" > /dev/null 2>&1
 [ -e "$ENGINEX_UI_DIR/safe-mode" ] && [ "$(cat "$ENGINEX_UI_DIR/observed-preload")" = unset ] || fail '#514: crashes without Mods no longer reach the stock Engine'
 echo 'PASS #514 three crashes switch the Mods off, three more end in stock'
 
+# Run a copy of the installed guard with no real framebuffer. A private
+# /run, dummy player and real launch path exercise gating and one-shot logic.
+(
+    fixture error-page
+    mkdir -p "$W/cards/bin"
+    cp "$GUARD" "$W/cards/bin/engine-ui-guard"
+    printf 'stills\n' > "$W/cards/boot-error.mp4"
+    export ENGINEX_PRODUCT_CODE_FILE=$W/cards/board BOOT_CARD_LOG=$W/cards/shown
+    export ENGINEX_GUARD_RUN_DIR=$W/cards/run BOOT_TEST_MODE=stock
+    printf 'jc11s\0' > "$ENGINEX_PRODUCT_CODE_FILE"
+    printf 'boot_film=0\nlang=es\nlang=zh-Hans\n' > "$ENGINEX_UI_DIR/settings.conf"
+    cat > "$W/cards/bin/enginex-bootvid" <<'SH'
+#!/bin/sh
+[ -s "$2" ] && [ "$1" = boot-error ] && [ -z "${LD_PRELOAD:-}" ] || exit 2
+printf '%s %s\n' "$3" "$4" >> "$BOOT_CARD_LOG"
+exit 9
+SH
+    chmod +x "$W/cards/bin/enginex-bootvid"
+    card_launch() { sh "$W/cards/bin/engine-ui-guard" launch "$W/bin/engine"; }
+    # A still-film preference and a quarantined mod are not boot errors.
+    touch "$ENGINEX_UI_DIR/mods-quarantined"
+    card_launch
+    [ ! -e "$BOOT_CARD_LOG" ] || fail 'reported a working interface as a boot error'
+    printf 'ui-ready-timeout\n' > "$ENGINEX_UI_DIR/safe-mode"
+    card_launch
+    has_text '^zh-Hans E01$' "$BOOT_CARD_LOG"
+    card_launch
+    [ "$(cat "$ENGINEX_UI_DIR/observed-preload")" = unset ] || fail 'display changed stock launch'
+    export ENGINEX_GUARD_RUN_DIR=$W/cards/run2
+    mkdir -p "$ENGINEX_GUARD_RUN_DIR"
+    printf 'crash-loop\n' > "$ENGINEX_GUARD_RUN_DIR/safe-mode"
+    printf 'lang=es\n' > "$ENGINEX_UI_DIR/settings.conf"
+    card_launch
+    has_text '^es E02$' "$BOOT_CARD_LOG"
+    export ENGINEX_GUARD_RUN_DIR=$W/cards/run3
+    printf 'unexpected\n' > "$ENGINEX_UI_DIR/safe-mode"
+    card_launch
+    sleep .2
+    printf 'previous-fallback\n' > "$ENGINEX_UI_DIR/safe-mode"
+    printf 'JP24\n' > "$ENGINEX_PRODUCT_CODE_FILE"
+    card_launch
+    sleep .2
+    [ "$(wc -l < "$BOOT_CARD_LOG")" = 2 ] || fail 'duplicate, unknown or other-model card'
+    printf 'JC11S\n' > "$ENGINEX_PRODUCT_CODE_FILE"
+    printf 'lang=unknown\n' > "$ENGINEX_UI_DIR/settings.conf"
+    card_launch
+    has_text '^en E03$' "$BOOT_CARD_LOG"
+    [ "$(wc -l < "$BOOT_CARD_LOG")" = 3 ] || fail 'unexpected number of cards'
+    echo 'PASS JC11S: one independent diagnostic page per stock fallback boot'
+)
+
+
 # After an update the screens of the DJ's Mods are still those made for the interface before it. The guard has them made again before
 # Engine reads them, and only then: an ordinary start runs nothing for it. What cannot be made ready stays out of this start.
 fixture mods-fit

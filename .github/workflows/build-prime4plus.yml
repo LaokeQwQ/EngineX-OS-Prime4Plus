@@ -47,7 +47,7 @@ jobs:
         id: toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3 python3-pil python3-numpy python3-venv
+          sudo apt-get install -y gcc g++ qemu-user shellcheck libsqlite3-dev sqlite3 nodejs python3 python3-pil python3-numpy python3-venv ffmpeg
           # The overlay tests compare both shipped hooks byte-for-byte. Use the
           # signed Noble archive that supplied their GCC 13.3 and Binutils 2.42.
           snapshot="$RUNNER_TEMP/arm-toolchain.list"
@@ -120,6 +120,7 @@ jobs:
             tools/az01-packer/test_prime4plus_scheduler.py \
             tools/az01-packer/test_prime4plus_performance_pads.py \
             tools/az01-packer/test_prime4plus_roll_layer.py \
+            tools/az01-packer/test_prime4plus_start_film.py \
             tools/az01-packer/test_prime4plus_performance_page.py \
             tools/az01-packer/test_prime4plus_key_play.py \
             tools/az01-packer/test_prime4plus_relay.py \
@@ -191,6 +192,14 @@ jobs:
           qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_roll_control"
           arm-linux-gnueabihf-gcc -std=gnu11 -O2 -Wall -Wextra tools/ui-mod/test_stem_fx_hook.c -ldl -lpthread -lm -o "$RUNNER_TEMP/test_stem_fx_hook"
           qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_stem_fx_hook"
+      - name: Boot scene selection and fallback (native ARM and armhf)
+        if: ${{ !cancelled() && matrix.suite == 'effects' && steps.deps.outcome == 'success' }}
+        run: |
+          set -eu
+          gcc-14 -std=gnu11 -O2 tools/bootvid/test_bootvid_hook.c -ldl -lpthread -lm -o "$RUNNER_TEMP/test_bootvid_hook"
+          "$RUNNER_TEMP/test_bootvid_hook"
+          arm-linux-gnueabihf-gcc -std=gnu11 -O2 tools/bootvid/test_bootvid_hook.c -ldl -lpthread -lm -o "$RUNNER_TEMP/test_bootvid_hook32"
+          qemu-arm -L /usr/arm-linux-gnueabihf "$RUNNER_TEMP/test_bootvid_hook32"
       - name: ARMv7 feature switches and audio activity
         if: ${{ !cancelled() && matrix.suite == 'callbacks' && steps.deps.outcome == 'success' }}
         run: |
@@ -364,10 +373,12 @@ jobs:
             -ldl -lpthread -lm -o "$RUNNER_TEMP/rt-callback"
           "$RUNNER_TEMP/rt-callback"
           "$RUNNER_TEMP/rt-callback" selftest
+          gcc-14 -std=c11 -O2 -Wall -Wextra -Werror -pthread tools/ui-mod/test_rt_budget.c -lm -o "$RUNNER_TEMP/rt-budget"
+          "$RUNNER_TEMP/rt-budget" stem-roll
       - name: Browse races, allocations and latency (ARM64 host, not device timings)
         run: |
           set -eu
-          go test -race -run '^Test(Browse|StemRoll|RuntimeTuning|ReclaimSkips|FanOnly|AutoScheduler|SchedulerProc|SchedulerPlayback|SchedulerCPU|PerformancePadWire|StreamStems)' -count=3 ./pkg/webui
+          go test -race -run '^Test(Browse|StemRoll|NativeMeter|PerformanceRadarNative|ThemeBootSplash|RuntimeTuning|ReclaimSkips|FanOnly|AutoScheduler|SchedulerProc|SchedulerPlayback|SchedulerCPU|PerformancePadWire|StreamStems)' -count=3 ./pkg/webui
           go test -race -run '^TestLiveSchedulerDecode' -count=3 ./internal/stems
           go test -run '^$' -bench '^Benchmark(Browse(Disk|Warm)|RuntimeTuning|Scheduler(Playback|CPUWake)|Performance(Settings|NextRank))' -benchmem -count=3 ./pkg/webui
           go test -run '^$' -bench '^BenchmarkLiveSchedulerDecode$' -benchmem -count=3 ./internal/stems
@@ -468,7 +479,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             ca-certificates curl git xz-utils zstd patch file make cmake meson ninja-build pkg-config \
-            python3 bc flex bison libssl-dev libelf-dev \
+            python3 python3-pil ffmpeg bc flex bison libssl-dev libelf-dev \
             gcc g++ gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
             libc6-dev-armhf-cross libc6-armhf-cross linux-libc-dev-armhf-cross \
             e2fsprogs qemu-user qemu-user-binfmt
@@ -579,6 +590,7 @@ jobs:
           TOP=$(echo "$TMPV"/PRIME4PLUS-*-EngineX-OS-Data-Bundle)
           test -x "$TOP/bin/enginex-suite"
           test -x "$TOP/bin/enginex-usb-audio"
+          python3 -I tools/az01-packer/check_prime4plus_boot_error.py "$TOP"
           for name in enginex-aacenc enginex-avdec enginex-dvsd enginex-bootvid fsck.hfsplus; do
             test -x "$TOP/bin/$name"
             arm-linux-gnueabihf-readelf -h "$TOP/bin/$name" | grep -Eq 'Machine: +ARM$'

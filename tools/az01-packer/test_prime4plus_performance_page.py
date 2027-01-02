@@ -113,7 +113,8 @@ class PerformancePage(unittest.TestCase):
         self.assertEqual(rows["Shift layer"]["zh-Hans"], "Shift 二层")
         self.assertEqual(rows["Shift layer"]["zh-Hant"], "Shift 第二層")
         for key in ("ROLL button", "Original", "Shift layer", "Check stems / DSP", "Need stems", "Play track",
-                    "Unmute drums", "Unmute vocal", "Vocal Radar"):
+                    "Unmute drums", "Unmute vocal", "Vocal Radar", "Off · instant", "Shift: AutoBuildUp",
+                    "Hold Shift + pads 5–8 for AutoBuildUp. Release the pad to stop."):
             self.assertTrue(all(rows[key].values()))
         # The real selector uses labels for presentation and immutable job IDs for transport.
         groups = self.catalog()
